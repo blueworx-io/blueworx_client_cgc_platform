@@ -396,7 +396,8 @@ final class TeamRepository {
 			return self::already_on_team();
 		}
 
-		if ( (int) $member['guardian_of_player_id'] > 0 ) {
+		// Only while the player this invitee was invited for is still on the team.
+		if ( $guardian_of > 0 && in_array( $guardian_of, $joined_ids, true ) ) {
 			PlayerRepository::update( (int) $member['guardian_of_player_id'], array( 'guardian_player_id' => $player_id ), $tenant_id );
 		}
 		if ( $chosen !== $own ) {

@@ -2,7 +2,7 @@
 
 For the production dev team. Updated at the end of every milestone. Spec: `docs/BUILD_BRIEF.md`.
 
-Current state: **M2 Registration, teams and mock payment, v0.3.0.** Checked: 151 PHPUnit tests and 17 Playwright tests pass.
+Current state: **M2 Registration, teams and mock payment, v0.3.0.** Checked: 153 PHPUnit tests and 18 Playwright tests for M2 (22 with the earlier milestones) pass.
 
 ## What is real vs mocked
 

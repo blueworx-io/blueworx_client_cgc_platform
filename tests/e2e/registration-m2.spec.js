@@ -230,6 +230,38 @@ test( 'a parent who captains the team can enter with their under-18 child', asyn
 	await expect( kid.getByRole( 'button', { name: /I am the parent or guardian/ } ) ).toHaveCount( 0 );
 } );
 
+test( 'a parent invited for a player who has since left the team is not made that player\'s guardian', async ( { browser, baseURL } ) => {
+	const captain = await playerPage( browser, baseURL, 'cap3' );
+	await signUp( captain, { name: 'Cap Three', email: mail( 'cap3' ), dob: '1980-01-01' } );
+	await createTeam( captain, `Team Cap3 ${ uniq }` );
+	await captain.fill( '#cgc-iv-email', mail( 'kid3' ) );
+	await captain.selectOption( '#cgc-iv-role', 'player2' );
+	await captain.getByRole( 'button', { name: 'Send invite' } ).click();
+	const kidLink = await captain.locator( '.cgc-portal__invite-link' ).inputValue();
+	const kid = await playerPage( browser, baseURL, 'kid3' );
+	await signUp( kid, { name: 'Kid Three', email: mail( 'kid3' ), dob: '2010-09-09', url: kidLink } );
+	await kid.getByRole( 'button', { name: 'Accept' } ).click();
+	await expect( kid.locator( '.cgc-portal__notice--success' ) ).toContainText( 'You have joined the team' );
+
+	// The captain invites the child's parent, then the child leaves before the parent answers.
+	await captain.goto( S.portal );
+	await captain.fill( '#cgc-iv-email', mail( 'mum3' ) );
+	await captain.selectOption( '#cgc-iv-role', 'reserve' );
+	await captain.selectOption( '#cgc-iv-guardian', { label: 'Kid Three' } );
+	await captain.getByRole( 'button', { name: 'Send invite' } ).click();
+	const mumLink = await captain.locator( '.cgc-portal__invite-link' ).inputValue();
+	await captain.locator( '.cgc-portal__members li', { hasText: 'Kid Three' } ).getByRole( 'button', { name: 'Remove' } ).click();
+	await expect( captain.locator( '.cgc-portal__notice--success' ) ).toContainText( 'Removed from the team' );
+
+	const mum = await playerPage( browser, baseURL, 'mum3' );
+	await signUp( mum, { name: 'Mum Three', email: mail( 'mum3' ), dob: '1980-02-02', url: mumLink } );
+	await mum.getByRole( 'button', { name: 'Accept' } ).click();
+	await expect( mum.locator( '.cgc-portal__notice--success' ) ).toContainText( 'You have joined the team' );
+	const admin = await adminPage( browser, baseURL );
+	const kidRow = await ( await admin.request.get( '/?cgc_test_m2=player&name=Kid%20Three' ) ).json();
+	expect( Number( kidRow.guardian_player_id || 0 ) ).toBe( 0 );
+} );
+
 test( 'a player cannot be on a second team', async ( { browser, baseURL } ) => {
 	const b = await playerPage( browser, baseURL, 'b' );
 	await signUp( b, { name: 'Bea Captain', email: mail( 'b' ) } );

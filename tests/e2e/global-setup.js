@@ -190,6 +190,9 @@ add_action( 'init', function () {
 		$pay   = $team ? $wpdb->get_row( $wpdb->prepare( "SELECT id, status, provider, provider_ref, amount_pence, refunded_pence, refund_reason FROM {$wpdb->prefix}cgc_payments WHERE team_id = %d ORDER BY id DESC LIMIT 1", $team['id'] ), ARRAY_A ) : null;
 		$count = $team ? (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->prefix}cgc_team_members WHERE team_id = %d AND left_at IS NULL AND invite_status = 'accepted'", $team['id'] ) ) : 0;
 		$out   = array( 'team' => $team, 'payment' => $pay, 'active_members' => $count );
+	} elseif ( 'player' === $mode ) {
+		$name = sanitize_text_field( wp_unslash( $_GET['name'] ?? '' ) );
+		$out  = $wpdb->get_row( $wpdb->prepare( "SELECT id, guardian_player_id FROM {$wpdb->prefix}cgc_players WHERE display_name = %s ORDER BY id DESC LIMIT 1", $name ), ARRAY_A );
 	} elseif ( 'audit' === $mode ) {
 		$out = $wpdb->get_results( $wpdb->prepare( "SELECT action, entity_type, entity_id, reason, before_json, after_json FROM {$wpdb->prefix}cgc_audit_log WHERE entity_type = %s AND entity_id = %d ORDER BY id ASC", sanitize_key( wp_unslash( $_GET['entity'] ?? '' ) ), absint( $_GET['id'] ?? 0 ) ), ARRAY_A );
 	} elseif ( 'admin_email' === $mode ) {

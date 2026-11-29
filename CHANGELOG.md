@@ -2,6 +2,8 @@
 
 ## 0.3.0
 
+- Review fixes, round 5 (same version): a parent or guardian invited for a player who has left the team before the parent answered is no longer set as that player's guardian when they accept.
+
 - Review fixes, round 4 (same version): a guardian named on an invite is saved only for an invitee under 18 and never replaces a guardian already on the team; the invitee sees the named person before accepting, and the team list shows each under-18's guardian.
 - Review fixes, round 3 (same version): a captain can name the parent or guardian already on the team when inviting an under-18, so an under-18 can join a paid or approved team. The database version is now 7.
 - Review fixes, round 2 (same version): an under-18 can join a draft team as second player or reserve, and the captain can declare themselves the parent or guardian; a refused profile save no longer cancels a waiting verification; sending new evidence rechecks an approved team; the invite limit per address is counted per captain.
