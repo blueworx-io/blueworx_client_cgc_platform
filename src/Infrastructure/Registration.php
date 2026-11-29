@@ -127,9 +127,10 @@ final class Registration {
 	 * @param string $email       Invitee's email.
 	 * @param string $role        player2 or reserve.
 	 * @param int    $guardian_of Player this invitee is the parent or guardian of, or 0.
+	 * @param int    $guardian_is Adult already on the team who is this invitee's parent or guardian (the invitee is under 18), or 0.
 	 * @return array{link: string, email: string}|WP_Error The link, so the captain can also share it by hand.
 	 */
-	public static function invite( int $user_id, int $team_id, string $email, string $role, int $guardian_of = 0 ): array|WP_Error {
+	public static function invite( int $user_id, int $team_id, string $email, string $role, int $guardian_of = 0, int $guardian_is = 0 ): array|WP_Error {
 		$captain = self::captain_of( $user_id, $team_id );
 		if ( is_wp_error( $captain ) ) {
 			return $captain;
@@ -155,7 +156,21 @@ final class Registration {
 			}
 		}
 
-		$made = TeamRepository::invite( $team_id, $email, $role, $guardian_of );
+		if ( $guardian_is > 0 ) {
+			$team  = TeamRepository::get( $team_id );
+			$start = TournamentRepository::start_date( (int) ( $team['tournament_id'] ?? 0 ) );
+			$adult = false;
+			foreach ( TeamRepository::members( $team_id, true ) as $member ) {
+				if ( (int) $member['player_id'] === $guardian_is && ( Eligibility::age_on( (string) $member['dob'], $start ) ?? 0 ) >= Eligibility::ADULT_AGE ) {
+					$adult = true;
+				}
+			}
+			if ( ! $adult ) {
+				return new WP_Error( 'cgc_bad_guardian', __( 'Choose a player on your team who is 18 or over as the parent or guardian.', 'cgc' ) );
+			}
+		}
+
+		$made = TeamRepository::invite( $team_id, $email, $role, $guardian_of, $guardian_is );
 		if ( is_wp_error( $made ) ) {
 			return $made;
 		}

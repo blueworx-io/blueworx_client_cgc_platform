@@ -21,7 +21,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 const CGC_VERSION = '0.3.0';
 
 // Changes only when the database schema changes. Triggers dbDelta and data migrations.
-const CGC_DB_VERSION = '6';
+const CGC_DB_VERSION = '7';
 
 const CGC_PLUGIN_FILE = __FILE__;
 

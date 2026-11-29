@@ -168,7 +168,8 @@ final class PortalActions {
 			(int) ( $input['team_id'] ?? 0 ),
 			(string) ( $input['email'] ?? '' ),
 			(string) ( $input['role'] ?? '' ),
-			(int) ( $input['guardian_of'] ?? 0 )
+			(int) ( $input['guardian_of'] ?? 0 ),
+			(int) ( $input['guardian_is'] ?? 0 )
 		);
 		if ( is_wp_error( $sent ) ) {
 			self::finish( $sent );

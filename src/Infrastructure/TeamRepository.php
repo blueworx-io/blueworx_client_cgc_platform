@@ -202,10 +202,11 @@ final class TeamRepository {
 	 * @param string $email                Invitee's email.
 	 * @param string $role                 player2 or reserve.
 	 * @param int    $guardian_of_player_id Player this invitee is the parent or guardian of, or 0.
+	 * @param int    $intended_guardian_id Player already on the team who is the invitee's parent or guardian, or 0.
 	 * @param int    $tenant_id            Tenant.
 	 * @return array{member_id: int, token: string}|WP_Error The token is shown once and never stored.
 	 */
-	public static function invite( int $team_id, string $email, string $role, int $guardian_of_player_id = 0, int $tenant_id = 1 ): array|WP_Error {
+	public static function invite( int $team_id, string $email, string $role, int $guardian_of_player_id = 0, int $intended_guardian_id = 0, int $tenant_id = 1 ): array|WP_Error {
 		global $wpdb;
 
 		$team = self::get( $team_id, $tenant_id );
@@ -250,6 +251,7 @@ final class TeamRepository {
 				'team_id'               => $team_id,
 				'role'                  => $role,
 				'guardian_of_player_id' => $guardian_of_player_id > 0 ? $guardian_of_player_id : null,
+				'intended_guardian_id'  => $intended_guardian_id > 0 ? $intended_guardian_id : null,
 				'invite_email'          => strtolower( $email ),
 				'invite_token_hash'     => hash( 'sha256', $token ),
 				'invite_status'         => self::INVITED,
@@ -354,7 +356,7 @@ final class TeamRepository {
 			'role'               => (string) $member['role'],
 			'dob'                => (string) ( $player['dob'] ?? '' ),
 			'is_pro'             => (int) $player['is_pro'],
-			'guardian_player_id' => (int) ( $player['guardian_player_id'] ?? 0 ),
+			'guardian_player_id' => (int) $member['intended_guardian_id'] > 0 ? (int) $member['intended_guardian_id'] : (int) ( $player['guardian_player_id'] ?? 0 ),
 		);
 		$broken  = self::new_issue( self::roster_issues( (int) $member['team_id'], $tenant_id, $before ), self::roster_issues( (int) $member['team_id'], $tenant_id, $after ), (string) $team['status'] );
 		if ( null !== $broken ) {
@@ -386,6 +388,9 @@ final class TeamRepository {
 
 		if ( (int) $member['guardian_of_player_id'] > 0 ) {
 			PlayerRepository::update( (int) $member['guardian_of_player_id'], array( 'guardian_player_id' => $player_id ), $tenant_id );
+		}
+		if ( (int) $member['intended_guardian_id'] > 0 ) {
+			PlayerRepository::update( $player_id, array( 'guardian_player_id' => (int) $member['intended_guardian_id'] ), $tenant_id );
 		}
 		self::recheck_approval( (int) $member['team_id'], $tenant_id );
 		return true;

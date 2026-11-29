@@ -198,6 +198,7 @@ final class Schema {
 					'active_player_id'      => 'fkn',
 					'role'                  => 'status', // captain, player2, reserve.
 					'guardian_of_player_id' => 'fkn', // Set when this invite is for the parent or guardian of that player.
+					'intended_guardian_id'  => 'fkn', // Set when the invitee is under 18 and this team member is their parent or guardian.
 					'invite_email'          => 'strn',
 					'invite_token_hash'     => 'strn',
 					'invite_status'         => 'status',

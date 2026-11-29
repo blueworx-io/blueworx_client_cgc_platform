@@ -354,6 +354,16 @@ final class PortalView {
 			if ( array() !== $minors ) {
 				self::select( 'cgc-iv-guardian', 'guardian_of', __( 'Parent or guardian of', 'cgc' ), array( '0' => __( 'Not a parent or guardian', 'cgc' ) ) + $minors, '0', false );
 			}
+			// An invitee who is under 18 can name the adult already on the team who is their parent or guardian.
+			$adults = array();
+			foreach ( $members as $member ) {
+				if ( TeamRepository::ACCEPTED === $member['invite_status'] && ( Eligibility::age_on( (string) $member['dob'], $start ) ?? 0 ) >= Eligibility::ADULT_AGE ) {
+					$adults[ (string) $member['player_id'] ] = (string) $member['display_name'];
+				}
+			}
+			if ( array() !== $adults ) {
+				self::select( 'cgc-iv-guardian-is', 'guardian_is', __( 'If they are under 18: their parent or guardian on this team', 'cgc' ), array( '0' => __( 'Not needed', 'cgc' ) ) + $adults, '0', false );
+			}
 			echo '<button type="submit" class="cgc-portal__button">' . esc_html__( 'Send invite', 'cgc' ) . '</button></form>';
 			echo '<p class="cgc-portal__help">' . esc_html__( 'Players under 18 need a parent or guardian on the team. A pro needs an amateur partner.', 'cgc' ) . '</p>';
 		}
