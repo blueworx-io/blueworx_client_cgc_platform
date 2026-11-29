@@ -1,5 +1,5 @@
 const { test, expect } = require( '@playwright/test' );
-const { loginAsAdmin, PHP_PROBLEM } = require( './helpers' );
+const { PHP_PROBLEM } = require( './helpers' );
 
 // M2: sign-up, teams, eligibility, mock payment, handicap verification, the funnel and refunds,
 // on a real WordPress site. The tests run in order and share the players they create.
@@ -12,6 +12,24 @@ const PNG = Buffer.from( 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQV
 
 // Shared between tests: the portal page address and the pages of players who stay signed in.
 const S = { pages: {} };
+
+// Signs in as the admin. The sign-in page sometimes loses the typed password on this test site, so it tries again.
+async function login( page ) {
+	for ( let attempt = 1; attempt <= 3; attempt++ ) {
+		await page.goto( '/wp-login.php' );
+		await page.fill( '#user_login', process.env.WP_ADMIN_USER || 'admin' );
+		await page.fill( '#user_pass', process.env.WP_ADMIN_PASS || 'admin' );
+		await page.click( '#wp-submit' );
+		try {
+			await page.waitForURL( /wp-admin/, { timeout: 20000 } );
+			return;
+		} catch ( error ) {
+			if ( attempt === 3 ) {
+				throw error;
+			}
+		}
+	}
+}
 
 async function noPhpProblems( page ) {
 	expect( await page.content() ).not.toMatch( PHP_PROBLEM );
@@ -50,7 +68,7 @@ async function adminPage( browser, baseURL ) {
 	if ( ! S.admin ) {
 		const context = await browser.newContext( { baseURL } );
 		S.admin = await context.newPage();
-		await loginAsAdmin( S.admin );
+		await login( S.admin );
 	}
 	return S.admin;
 }
@@ -64,7 +82,7 @@ test.beforeAll( async ( { browser, baseURL } ) => {
 	// The portal is a block on an ordinary page. Make one the way an editor would.
 	const context = await browser.newContext( { baseURL } );
 	const page = await context.newPage();
-	await loginAsAdmin( page );
+	await login( page );
 	const nonce = await ( await page.request.get( '/wp-admin/admin-ajax.php?action=rest-nonce' ) ).text();
 	const res = await page.request.post( '/wp-json/wp/v2/pages', {
 		headers: { 'X-WP-Nonce': nonce },
@@ -106,7 +124,7 @@ test( 'a captain signs up, names a team, pays 150 pounds (demo) and gets a ticke
 } );
 
 test( 'a paid team shows as Paid (demo) in the admin payments and registrations screens', async ( { page } ) => {
-	await loginAsAdmin( page );
+	await login( page );
 	await page.goto( '/wp-admin/admin.php?page=cgc-payments' );
 	await noPhpProblems( page );
 	const row = page.locator( 'tr[data-payment]', { hasText: S.teamA } );
@@ -261,29 +279,29 @@ test( 'a profile shows the tier live, and a screenshot goes to the admin queue t
 		await expect( p.locator( '#cgc-profile' ) ).toContainText( 'Waiting for an organiser' );
 	}
 
-	await loginAsAdmin( page );
+	await login( page );
 	await page.goto( '/wp-admin/admin.php?page=cgc-handicaps' );
 	await noPhpProblems( page );
 	const rowFor = ( name ) => page.locator( 'tr[data-verification]', { hasText: name } );
-	await expect( rowFor( 'Alex Captain' ) ).toContainText( 'Index 12.4, 15 rounds' );
-	await expect( rowFor( 'Alex Captain' ) ).toContainText( 'T1' );
-	await expect( rowFor( 'Alex Captain' ).getByRole( 'link', { name: 'View screenshot' } ) ).toHaveAttribute( 'href', /cgc-handicap-[a-f0-9]{16}\.png/ );
+	await expect( rowFor( mail( 'a' ) ) ).toContainText( 'Index 12.4, 15 rounds' );
+	await expect( rowFor( mail( 'a' ) ) ).toContainText( 'T1' );
+	await expect( rowFor( mail( 'a' ) ).getByRole( 'link', { name: 'View screenshot' } ) ).toHaveAttribute( 'href', /cgc-handicap-[a-f0-9]{16}\.png/ );
 
 	// Approve.
-	await rowFor( 'Alex Captain' ).getByRole( 'button', { name: 'Approve' } ).click();
+	await rowFor( mail( 'a' ) ).getByRole( 'button', { name: 'Approve' } ).click();
 	await expect( page.locator( '.bw-notice--success' ) ).toContainText( 'Decision saved' );
-	await expect( rowFor( 'Alex Captain' ) ).toHaveCount( 0 );
+	await expect( rowFor( mail( 'a' ) ) ).toHaveCount( 0 );
 
 	// Reject needs a reason.
-	await rowFor( 'Dan Captain' ).getByRole( 'button', { name: 'Reject' } ).click();
+	await rowFor( mail( 'd' ) ).getByRole( 'button', { name: 'Reject' } ).click();
 	await expect( page.locator( '.bw-notice--danger' ) ).toContainText( 'Give a reason' );
-	await expect( rowFor( 'Dan Captain' ) ).toHaveCount( 1 );
-	await rowFor( 'Dan Captain' ).locator( 'input[name=reason]' ).fill( 'Screenshot does not show a name' );
-	await rowFor( 'Dan Captain' ).getByRole( 'button', { name: 'Reject' } ).click();
+	await expect( rowFor( mail( 'd' ) ) ).toHaveCount( 1 );
+	await rowFor( mail( 'd' ) ).locator( 'input[name=reason]' ).fill( 'Screenshot does not show a name' );
+	await rowFor( mail( 'd' ) ).getByRole( 'button', { name: 'Reject' } ).click();
 	await expect( page.locator( '.bw-notice--success' ) ).toContainText( 'Decision saved' );
 
 	// Adjust the index and rounds.
-	const row = rowFor( 'Parent E2E' );
+	const row = rowFor( mail( 'guardian' ) );
 	const verificationId = await row.getAttribute( 'data-verification' );
 	await row.locator( 'input[name=index]' ).fill( '18.4' );
 	await row.locator( 'input[name=rounds]' ).fill( '12' );
@@ -309,6 +327,31 @@ test( 'a profile shows the tier live, and a screenshot goes to the admin queue t
 	expect( JSON.parse( audit[ 0 ].after_json ) ).toMatchObject( { rounds_12m: 12, verification_status: 'verified' } );
 } );
 
+test( 'a paid team cannot take a player who breaks the entry rules, and a profile change cannot break them either', async ( { browser, baseURL } ) => {
+	// The paid minor team takes a second under-18 as a reserve: refused, as that player has no guardian on the team.
+	const minor = S.pages.minor;
+	await minor.goto( S.portal );
+	await minor.fill( '#cgc-iv-email', mail( 'minor2' ) );
+	await minor.selectOption( '#cgc-iv-role', 'reserve' );
+	await minor.getByRole( 'button', { name: 'Send invite' } ).click();
+	const link = await minor.locator( '.cgc-portal__invite-link' ).inputValue();
+	const second = await playerPage( browser, baseURL, 'minor2' );
+	await signUp( second, { name: 'Minor Two', email: mail( 'minor2' ), dob: '2010-07-07', url: link } );
+	await second.getByRole( 'button', { name: 'Accept' } ).click();
+	await expect( second.locator( '.cgc-portal__notice--error' ) ).toContainText( 'Players under 18 need a parent or guardian' );
+	const admin = await adminPage( browser, baseURL );
+	expect( ( await adminFind( admin, S.teamMinor ) ).active_members ).toBe( 2 );
+
+	// The parent cannot change their date of birth to under 18 while the minor depends on them.
+	const parent = S.pages.guardian;
+	await parent.goto( S.portal );
+	await parent.fill( '#cgc-pf-dob', '2010-01-01' );
+	await parent.getByRole( 'button', { name: 'Save profile' } ).click();
+	await expect( parent.locator( '.cgc-portal__notice--error' ) ).toContainText( 'Players under 18 need a parent or guardian' );
+	await parent.goto( S.portal );
+	await expect( parent.locator( '#cgc-pf-dob' ) ).toHaveValue( '1975-03-03' );
+} );
+
 test( 'changing the handicap details of a verified player cancels the verification', async () => {
 	const a = S.pages.a;
 	await a.goto( S.portal );
@@ -318,6 +361,8 @@ test( 'changing the handicap details of a verified player cancels the verificati
 } );
 
 test( 'a sign-in link works once, and a sign-up without a password emails one', async ( { browser, baseURL, page } ) => {
+	await login( page );
+	const adminEmail = ( await ( await page.request.get( '/?cgc_test_m2=admin_email' ) ).json() ).email;
 	const anon = await playerPage( browser, baseURL, 'magic' );
 	await anon.goto( S.portal );
 	await anon.fill( '#cgc-ml-email', mail( 'a' ) );
@@ -329,12 +374,17 @@ test( 'a sign-in link works once, and a sign-up without a password emails one', 
 	await anon.getByRole( 'button', { name: 'Email me a link' } ).click();
 	await expect( anon.locator( '.cgc-portal__notice--success' ) ).toContainText( 'sign-in link is on its way' );
 
-	await loginAsAdmin( page );
+	// Administrator accounts get no sign-in link, and the answer looks the same.
+	await anon.fill( '#cgc-ml-email', adminEmail );
+	await anon.getByRole( 'button', { name: 'Email me a link' } ).click();
+	await expect( anon.locator( '.cgc-portal__notice--success' ) ).toContainText( 'sign-in link is on its way' );
+
 	await page.goto( '/wp-admin/admin.php?page=cgc-emails' );
 	await noPhpProblems( page );
 	const body = await page.locator( 'tr', { hasText: mail( 'a' ) } ).first().locator( '[data-email-body]' ).innerText();
 	const link = body.match( /https?:\/\/\S+cgc_magic=[a-f0-9]{64}\S*/ )[ 0 ];
 	await expect( page.locator( 'tr', { hasText: mail( 'nobody' ) } ) ).toHaveCount( 0 );
+	await expect( page.locator( 'tr', { hasText: adminEmail } ) ).toHaveCount( 0 );
 
 	const first = await playerPage( browser, baseURL, 'magic1' );
 	await first.goto( link );
@@ -355,7 +405,7 @@ test( 'a sign-in link works once, and a sign-up without a password emails one', 
 } );
 
 test( 'the registration funnel counts match seeded data, and a verified paid team can be approved', async ( { page } ) => {
-	await loginAsAdmin( page );
+	await login( page );
 	const seeded = await ( await page.request.get( '/?cgc_test_m2=seed' ) ).json();
 	await page.goto( `/wp-admin/admin.php?page=cgc-registrations&tournament=${ seeded.tournament_id }` );
 	await noPhpProblems( page );
@@ -376,8 +426,17 @@ test( 'the registration funnel counts match seeded data, and a verified paid tea
 	expect( audit.map( ( r ) => r.action ) ).toEqual( [ 'team.approve' ] );
 } );
 
+test( 'removing a verified player from an approved team withdraws the approval', async ( { browser, baseURL } ) => {
+	const page = await adminPage( browser, baseURL );
+	const result = await ( await page.request.get( '/?cgc_test_m2=remove_second&name=Seed%20stage%206' ) ).json();
+	expect( result.removed ).toBe( true );
+	expect( result.status ).toBe( 'paid' );
+	const audit = await ( await page.request.get( `/?cgc_test_m2=audit&entity=team&id=${ result.team_id }` ) ).json();
+	expect( audit.map( ( r ) => r.action ) ).toEqual( [ 'team.approval_withdrawn' ] );
+} );
+
 test( 'a refund writes an audit row, changes the status and frees the players', async ( { page } ) => {
-	await loginAsAdmin( page );
+	await login( page );
 	const before = await adminFind( page, S.teamA );
 	expect( before.payment.status ).toBe( 'paid' );
 	const paymentId = before.payment.id;

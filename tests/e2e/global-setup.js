@@ -192,6 +192,15 @@ add_action( 'init', function () {
 		$out   = array( 'team' => $team, 'payment' => $pay, 'active_members' => $count );
 	} elseif ( 'audit' === $mode ) {
 		$out = $wpdb->get_results( $wpdb->prepare( "SELECT action, entity_type, entity_id, reason, before_json, after_json FROM {$wpdb->prefix}cgc_audit_log WHERE entity_type = %s AND entity_id = %d ORDER BY id ASC", sanitize_key( wp_unslash( $_GET['entity'] ?? '' ) ), absint( $_GET['id'] ?? 0 ) ), ARRAY_A );
+	} elseif ( 'admin_email' === $mode ) {
+		$out = array( 'email' => wp_get_current_user()->user_email );
+	} elseif ( 'remove_second' === $mode ) {
+		$name   = sanitize_text_field( wp_unslash( $_GET['name'] ?? '' ) );
+		$team   = $wpdb->get_row( $wpdb->prepare( "SELECT id FROM {$wpdb->prefix}cgc_teams WHERE name = %s ORDER BY id DESC LIMIT 1", $name ), ARRAY_A );
+		$member = $team ? (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$wpdb->prefix}cgc_team_members WHERE team_id = %d AND role = 'player2' AND left_at IS NULL", $team['id'] ) ) : 0;
+		$result = $teams::remove( $member );
+		$status = $team ? $wpdb->get_var( $wpdb->prepare( "SELECT status FROM {$wpdb->prefix}cgc_teams WHERE id = %d", $team['id'] ) ) : '';
+		$out    = array( 'team_id' => $team ? (int) $team['id'] : 0, 'removed' => true === $result, 'status' => $status );
 	} elseif ( 'refund_no_reason' === $mode ) {
 		$result = \CGC\Championship\Infrastructure\PaymentService::refund( absint( $_GET['id'] ?? 0 ), '   ' );
 		$out    = array( 'code' => is_wp_error( $result ) ? $result->get_error_code() : 'refunded' );

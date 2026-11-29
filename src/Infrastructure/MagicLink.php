@@ -13,6 +13,7 @@ use CGC\Championship\Clock;
 use CGC\Championship\DemoMode;
 use CGC\Championship\Http\Portal;
 use WP_Error;
+use WP_User;
 
 // Table names come from Schema::table(), never from input.
 // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
@@ -41,7 +42,7 @@ final class MagicLink {
 			return false;
 		}
 		$user = is_email( $email ) ? get_user_by( 'email', $email ) : false;
-		if ( false === $user || ! user_can( $user, 'cgc_play' ) ) {
+		if ( false === $user || ! self::allowed( $user ) ) {
 			return true;
 		}
 		$token = self::issue( (int) $user->ID );
@@ -57,6 +58,16 @@ final class MagicLink {
 			)
 		);
 		return true;
+	}
+
+	/**
+	 * Whether a user may sign in with a link: a plain player account only. Administrators and organisers
+	 * sign in through the normal WordPress login, with its password and any two-step checks.
+	 *
+	 * @param WP_User $user Account.
+	 */
+	public static function allowed( WP_User $user ): bool {
+		return array( Roles::PLAYER ) === array_values( $user->roles ) && ! user_can( $user, 'manage_options' ) && ! user_can( $user, 'cgc_manage_platform' ) && ! user_can( $user, 'cgc_manage_tournament' );
 	}
 
 	/**
@@ -103,6 +114,10 @@ final class MagicLink {
 		$table = Schema::table( 'magic_tokens' );
 		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE token_hash = %s", $hash ), ARRAY_A );
 		if ( ! is_array( $row ) || ! hash_equals( (string) $row['token_hash'], $hash ) || null !== $row['used_at'] ) {
+			return $fail;
+		}
+		$owner = get_userdata( (int) $row['user_id'] );
+		if ( false === $owner || ! self::allowed( $owner ) ) {
 			return $fail;
 		}
 		$now = Clock::now();

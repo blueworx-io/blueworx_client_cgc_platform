@@ -136,6 +136,11 @@ final class Registration {
 		}
 		$email = sanitize_email( $email );
 
+		// Each invite sends an email, so limit them per captain and per address.
+		if ( ! RateLimiter::allow( 'invite-user:' . $user_id, 20, DAY_IN_SECONDS ) || ! RateLimiter::allow( 'invite-ip:' . RateLimiter::client_ip(), 40, DAY_IN_SECONDS ) || ! RateLimiter::allow( 'invite-mail:' . strtolower( $email ), 3, DAY_IN_SECONDS ) ) {
+			return new WP_Error( 'cgc_rate_limited', __( 'You have sent a lot of invites. Try again tomorrow.', 'cgc' ) );
+		}
+
 		if ( $guardian_of > 0 ) {
 			$minor = null;
 			foreach ( TeamRepository::members( $team_id, true ) as $member ) {

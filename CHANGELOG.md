@@ -2,6 +2,7 @@
 
 ## 0.3.0
 
+- Review fixes (same version): accepting an invite, removing a player and changing a profile on a paid team now keep the entry rules true, a guardian must be 18 or over, and an approved team goes back to paid when it stops qualifying. Sign-in links are limited to player accounts (no administrators), and team invites are rate limited.
 - M2: entry. A player signs up (email and password, or a sign-in link by email), picks a playing location, names a team and pays the £150 entry fee through a demo payment (fake reference, no card, no network). The captain invites a second player and up to two reserves by email or link; invitees accept or decline, and the captain can remove players or cancel invites.
 - Entry rules are enforced on the server: minimum age 16 at the tournament start, under-18s need a parent or guardian (18 or over) on the same team, a pro needs an amateur partner, and a player can be on only one team (also guarded by a unique key in the database).
 - Player profile: gender, date of birth, pro flag, home club, governing body, WHS ID, handicap index and rounds in the last 12 months, with a live Tier 1 or Tier 2 badge. Players upload a handicap screenshot (JPG, PNG, GIF or WebP, up to 5 MB). Changing handicap details cancels an earlier verification.

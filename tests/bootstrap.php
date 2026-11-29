@@ -87,3 +87,47 @@ if ( ! function_exists( 'get_current_user_id' ) ) {
 		return 7;
 	}
 }
+
+$GLOBALS['cgc_test_transients'] = array();
+
+if ( ! function_exists( 'apply_filters' ) ) {
+	/**
+	 * Stub of apply_filters(): returns the value unchanged.
+	 *
+	 * @param string $hook  Hook name.
+	 * @param mixed  $value Value.
+	 * @param mixed  ...$args Extra arguments.
+	 * @return mixed
+	 */
+	function apply_filters( string $hook, mixed $value, mixed ...$args ): mixed {
+		unset( $hook, $args );
+		return $value;
+	}
+}
+
+if ( ! function_exists( 'get_transient' ) ) {
+	/**
+	 * Stub of get_transient().
+	 *
+	 * @param string $name Name.
+	 * @return mixed
+	 */
+	function get_transient( string $name ): mixed {
+		return $GLOBALS['cgc_test_transients'][ $name ] ?? false;
+	}
+}
+
+if ( ! function_exists( 'set_transient' ) ) {
+	/**
+	 * Stub of set_transient().
+	 *
+	 * @param string $name       Name.
+	 * @param mixed  $value      Value.
+	 * @param int    $expiration Seconds.
+	 */
+	function set_transient( string $name, mixed $value, int $expiration = 0 ): bool {
+		unset( $expiration );
+		$GLOBALS['cgc_test_transients'][ $name ] = $value;
+		return true;
+	}
+}

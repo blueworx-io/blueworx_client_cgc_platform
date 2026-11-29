@@ -336,6 +336,31 @@ final class TeamRepository {
 			return new WP_Error( 'cgc_role_full', __( 'That place on the team has been filled.', 'cgc' ) );
 		}
 
+		// The roster with this player in it must not break a rule it was not already breaking.
+		$guardian_of = (int) $member['guardian_of_player_id'];
+		if ( $guardian_of > 0 && ( Eligibility::age_on( (string) ( $player['dob'] ?? '' ), $start ) ?? 0 ) < Eligibility::ADULT_AGE ) {
+			return new WP_Error( 'cgc_guardian_not_adult', __( 'A parent or guardian must be 18 or over.', 'cgc' ) );
+		}
+		$before = self::members( (int) $member['team_id'], true, $tenant_id );
+		$after  = array();
+		foreach ( $before as $existing ) {
+			if ( $guardian_of > 0 && (int) $existing['player_id'] === $guardian_of ) {
+				$existing['guardian_player_id'] = $player_id;
+			}
+			$after[] = $existing;
+		}
+		$after[] = array(
+			'player_id'          => $player_id,
+			'role'               => (string) $member['role'],
+			'dob'                => (string) ( $player['dob'] ?? '' ),
+			'is_pro'             => (int) $player['is_pro'],
+			'guardian_player_id' => (int) ( $player['guardian_player_id'] ?? 0 ),
+		);
+		$broken  = self::new_issue( self::roster_issues( (int) $member['team_id'], $tenant_id, $before ), self::roster_issues( (int) $member['team_id'], $tenant_id, $after ) );
+		if ( null !== $broken ) {
+			return new WP_Error( 'cgc_joining_breaks_rule', $broken['message'] );
+		}
+
 		$suppress = $wpdb->suppress_errors( true );
 		$updated  = $wpdb->update(
 			$table,
@@ -362,6 +387,7 @@ final class TeamRepository {
 		if ( (int) $member['guardian_of_player_id'] > 0 ) {
 			PlayerRepository::update( (int) $member['guardian_of_player_id'], array( 'guardian_player_id' => $player_id ), $tenant_id );
 		}
+		self::recheck_approval( (int) $member['team_id'], $tenant_id );
 		return true;
 	}
 
@@ -399,14 +425,9 @@ final class TeamRepository {
 			$team_id   = (int) $member['team_id'];
 			$before    = self::members( $team_id, true, $tenant_id );
 			$remaining = array_values( array_filter( $before, static fn( array $m ): bool => (int) $m['id'] !== $member_id ) );
-			$known     = array();
-			foreach ( self::roster_issues( $team_id, $tenant_id, $before ) as $issue ) {
-				$known[ $issue['code'] . ':' . $issue['player_id'] ] = true;
-			}
-			foreach ( self::roster_issues( $team_id, $tenant_id, $remaining ) as $issue ) {
-				if ( ! isset( $known[ $issue['code'] . ':' . $issue['player_id'] ] ) ) {
-					return new WP_Error( 'cgc_removal_breaks_rule', $issue['message'] );
-				}
+			$broken    = self::new_issue( self::roster_issues( $team_id, $tenant_id, $before ), self::roster_issues( $team_id, $tenant_id, $remaining ) );
+			if ( null !== $broken ) {
+				return new WP_Error( 'cgc_removal_breaks_rule', $broken['message'] );
 			}
 		}
 
@@ -425,7 +446,80 @@ final class TeamRepository {
 				'tenant_id' => $tenant_id,
 			)
 		);
-		return false === $done ? self::db_error() : true;
+		if ( false === $done ) {
+			return self::db_error();
+		}
+		self::recheck_approval( (int) $member['team_id'], $tenant_id );
+		return true;
+	}
+
+	/**
+	 * The first rule problem in a roster that the earlier roster did not already have.
+	 *
+	 * @param list<array{code: string, message: string, player_id: int}> $before Issues before a change.
+	 * @param list<array{code: string, message: string, player_id: int}> $after  Issues after it.
+	 * @return array{code: string, message: string, player_id: int}|null
+	 */
+	public static function new_issue( array $before, array $after ): ?array {
+		$known = array();
+		foreach ( $before as $issue ) {
+			$known[ $issue['code'] . ':' . $issue['player_id'] ] = true;
+		}
+		foreach ( $after as $issue ) {
+			if ( ! isset( $known[ $issue['code'] . ':' . $issue['player_id'] ] ) ) {
+				return $issue;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Puts an approved team back to paid when it no longer qualifies: it needs a verified captain and
+	 * second player and a roster that follows the entry rules. The change is audited. Call it after
+	 * anything that changes the roster or a member's verification or details.
+	 *
+	 * @param int $team_id   Team.
+	 * @param int $tenant_id Tenant.
+	 * @return bool Whether approval was withdrawn.
+	 */
+	public static function recheck_approval( int $team_id, int $tenant_id = 1 ): bool {
+		global $wpdb;
+
+		$team = self::get( $team_id, $tenant_id );
+		if ( null === $team || self::APPROVED !== $team['status'] ) {
+			return false;
+		}
+		$members  = self::members( $team_id, true, $tenant_id );
+		$verified = 0;
+		foreach ( $members as $member ) {
+			if ( Eligibility::ROLE_RESERVE !== $member['role'] && PlayerRepository::VERIFIED === $member['verification_status'] ) {
+				++$verified;
+			}
+		}
+		if ( $verified >= 2 && array() === self::roster_issues( $team_id, $tenant_id, $members ) ) {
+			return false;
+		}
+		$wpdb->update(
+			Schema::table( 'teams' ),
+			array(
+				'status'     => self::PAID,
+				'updated_at' => Clock::mysql(),
+			),
+			array(
+				'id'        => $team_id,
+				'tenant_id' => $tenant_id,
+			)
+		);
+		AuditLogger::log(
+			'team.approval_withdrawn',
+			'team',
+			$team_id,
+			__( 'The team no longer has two verified players or follows the entry rules, so it needs approving again.', 'cgc' ),
+			array( 'status' => self::APPROVED ),
+			array( 'status' => self::PAID ),
+			$tenant_id
+		);
+		return true;
 	}
 
 	/**

@@ -125,6 +125,25 @@ final class HandicapService {
 			self::withdraw_pending( $player_id, $tenant_id );
 		}
 
+		// Once a team has paid, a profile change must not break the entry rules (pro and under-18 pairing).
+		$tournament_id = TournamentRepository::default_id( $tenant_id );
+		$team          = TeamRepository::for_player( $player_id, $tournament_id, $tenant_id );
+		if ( null !== $team && TeamRepository::DRAFT !== $team['status'] ) {
+			$before = TeamRepository::members( (int) $team['id'], true, $tenant_id );
+			$after  = array();
+			foreach ( $before as $member ) {
+				if ( (int) $member['player_id'] === $player_id ) {
+					$member['dob']    = $dob;
+					$member['is_pro'] = $is_pro;
+				}
+				$after[] = $member;
+			}
+			$broken = TeamRepository::new_issue( TeamRepository::roster_issues( (int) $team['id'], $tenant_id, $before ), TeamRepository::roster_issues( (int) $team['id'], $tenant_id, $after ) );
+			if ( null !== $broken ) {
+				return new WP_Error( 'cgc_profile_breaks_rule', $broken['message'] . ' ' . __( 'Ask an organiser to change this for you.', 'cgc' ) );
+			}
+		}
+
 		$saved = PlayerRepository::update(
 			$player_id,
 			array(
@@ -143,6 +162,9 @@ final class HandicapService {
 		);
 		if ( ! $saved ) {
 			return new WP_Error( 'cgc_db_error', __( 'The database could not save that.', 'cgc' ) );
+		}
+		if ( null !== $team ) {
+			TeamRepository::recheck_approval( (int) $team['id'], $tenant_id );
 		}
 		return PlayerRepository::get( $player_id, $tenant_id ) ?? $player;
 	}
@@ -326,6 +348,10 @@ final class HandicapService {
 			return new WP_Error( 'cgc_not_pending', __( 'That verification is no longer waiting.', 'cgc' ) );
 		}
 		PlayerRepository::update( (int) $player['id'], $update + array( 'verification_status' => $player_status ), $tenant_id );
+		$team = TeamRepository::for_player( (int) $player['id'], TournamentRepository::default_id( $tenant_id ), $tenant_id );
+		if ( null !== $team ) {
+			TeamRepository::recheck_approval( (int) $team['id'], $tenant_id );
+		}
 
 		$after = $update + array( 'verification_status' => $player_status );
 		AuditLogger::log(
