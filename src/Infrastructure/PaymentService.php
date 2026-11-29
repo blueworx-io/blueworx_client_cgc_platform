@@ -139,8 +139,6 @@ final class PaymentService {
 	 * @return array<string, mixed>|WP_Error The refunded payment row.
 	 */
 	public static function refund( int $payment_id, string $reason, ?PaymentGateway $gateway = null, int $tenant_id = 1 ): array|WP_Error {
-		global $wpdb;
-
 		$reason = trim( $reason );
 		if ( '' === $reason ) {
 			return new WP_Error( 'cgc_reason_required', __( 'Give a reason for the refund.', 'cgc' ) );
@@ -165,37 +163,18 @@ final class PaymentService {
 			'member_ids' => array_map( 'intval', array_column( TeamRepository::members( $team_id, false, $tenant_id ), 'player_id' ) ),
 		);
 
-		$amount  = (int) $payment['amount_pence'];
-		$gateway = $gateway ?? self::gateway();
-		$result  = $gateway->refund( (string) $payment['provider_ref'], $amount, $reason );
-		if ( GatewayResult::REFUNDED !== $result->status ) {
-			return new WP_Error( 'cgc_refund_failed', __( 'The refund did not go through. Nothing was changed.', 'cgc' ) );
-		}
+		$amount = (int) $payment['amount_pence'];
 
-		// Withdraw the team first. If that fails the payment stays paid, so the refund can be tried again
-		// and the audit row never says something that did not happen.
-		if ( ! TeamRepository::withdraw( $team_id, $tenant_id ) ) {
-			return new WP_Error( 'cgc_withdraw_failed', __( 'The team could not be withdrawn, so the payment was left as paid. Try the refund again.', 'cgc' ) );
-		}
-
-		// Only a payment that is still paid can be refunded, so two admins cannot refund it twice.
-		$now     = Clock::mysql();
-		$changed = $wpdb->update(
-			Schema::table( 'payments' ),
-			array(
-				'status'         => GatewayResult::REFUNDED,
-				'refunded_pence' => $amount,
-				'refund_reason'  => $reason,
-				'updated_at'     => $now,
-			),
-			array(
-				'id'        => $payment_id,
-				'tenant_id' => $tenant_id,
-				'status'    => GatewayResult::PAID,
-			)
-		);
-		if ( 1 !== $changed ) {
-			return new WP_Error( 'cgc_not_refundable', __( 'Only a paid payment can be refunded.', 'cgc' ) );
+		// A refund the provider made but the site could not save is remembered, so trying again saves it
+		// without asking the provider to refund a second time.
+		$ref = self::unsaved_refund_ref( $payment_id, $tenant_id );
+		if ( '' === $ref ) {
+			$gateway = $gateway ?? self::gateway();
+			$result  = $gateway->refund( (string) $payment['provider_ref'], $amount, $reason );
+			if ( GatewayResult::REFUNDED !== $result->status ) {
+				return new WP_Error( 'cgc_refund_failed', __( 'The refund did not go through. Nothing was changed.', 'cgc' ) );
+			}
+			$ref = $result->provider_ref;
 		}
 
 		$after = array(
@@ -203,13 +182,97 @@ final class PaymentService {
 				'status'         => GatewayResult::REFUNDED,
 				'amount_pence'   => $amount,
 				'refunded_pence' => $amount,
-				'refund_ref'     => $result->provider_ref,
+				'refund_ref'     => $ref,
 			),
 			'team'    => array( 'status' => TeamRepository::WITHDRAWN ),
 		);
-		AuditLogger::log( 'payment.refund', 'payment', $payment_id, $reason, $before, $after, $tenant_id );
+
+		// The payment, the team and the audit row are saved together or not at all.
+		$saved = self::save_refund( $payment_id, $team_id, $amount, $reason, $before, $after, $tenant_id );
+		if ( true !== $saved ) {
+			if ( 'cgc_not_refundable' === $saved->get_error_code() ) {
+				return $saved;
+			}
+			AuditLogger::log( 'payment.refund_unsaved', 'payment', $payment_id, $reason, $before, $after, $tenant_id );
+			return new WP_Error(
+				'cgc_refund_not_saved',
+				sprintf(
+					/* translators: %s: the provider's refund reference. */
+					__( 'The provider refunded the money (reference %s) but the site could not save it, so the payment still shows as paid. Use Refund again to save it. The money will not be refunded twice.', 'cgc' ),
+					$ref
+				)
+			);
+		}
 
 		return self::get( $payment_id, $tenant_id ) ?? $payment;
+	}
+
+	/**
+	 * Saves a refund in one transaction: marks the payment refunded, withdraws the team and writes the audit row.
+	 *
+	 * @param int                  $payment_id Payment.
+	 * @param int                  $team_id    Team.
+	 * @param int                  $amount     Amount refunded, in pence.
+	 * @param string               $reason     Reason.
+	 * @param array<string, mixed> $before     Audit snapshot before.
+	 * @param array<string, mixed> $after      Audit snapshot after.
+	 * @param int                  $tenant_id  Tenant.
+	 * @return true|WP_Error cgc_not_refundable when the payment was no longer paid, cgc_refund_not_saved on any other failure.
+	 */
+	private static function save_refund( int $payment_id, int $team_id, int $amount, string $reason, array $before, array $after, int $tenant_id ): bool|WP_Error {
+		global $wpdb;
+
+		$failed = new WP_Error( 'cgc_refund_not_saved', '' );
+		if ( ! Db::begin( array( 'payments', 'teams', 'team_members', 'audit_log' ) ) ) {
+			return $failed;
+		}
+		// Only a payment that is still paid can be refunded, so two admins cannot refund it twice.
+		$changed = $wpdb->update(
+			Schema::table( 'payments' ),
+			array(
+				'status'         => GatewayResult::REFUNDED,
+				'refunded_pence' => $amount,
+				'refund_reason'  => $reason,
+				'updated_at'     => Clock::mysql(),
+			),
+			array(
+				'id'        => $payment_id,
+				'tenant_id' => $tenant_id,
+				'status'    => GatewayResult::PAID,
+			)
+		);
+		if ( 0 === $changed ) {
+			Db::rollback();
+			return new WP_Error( 'cgc_not_refundable', __( 'Only a paid payment can be refunded.', 'cgc' ) );
+		}
+		if ( 1 !== $changed || ! TeamRepository::withdraw( $team_id, $tenant_id ) || false === AuditLogger::log( 'payment.refund', 'payment', $payment_id, $reason, $before, $after, $tenant_id ) ) {
+			Db::rollback();
+			return $failed;
+		}
+		return Db::commit() ? true : $failed;
+	}
+
+	/**
+	 * The provider's refund reference of a refund that was made but not saved, or an empty string.
+	 *
+	 * @param int $payment_id Payment.
+	 * @param int $tenant_id  Tenant.
+	 */
+	private static function unsaved_refund_ref( int $payment_id, int $tenant_id ): string {
+		global $wpdb;
+
+		$table = Schema::table( 'audit_log' );
+		$json  = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT after_json FROM {$table} WHERE tenant_id = %d AND action = %s AND entity_type = %s AND entity_id = %d ORDER BY id DESC LIMIT 1",
+				$tenant_id,
+				'payment.refund_unsaved',
+				'payment',
+				$payment_id
+			)
+		);
+		$data  = is_string( $json ) ? json_decode( $json, true ) : null;
+		return is_array( $data ) && is_string( $data['payment']['refund_ref'] ?? null ) ? (string) $data['payment']['refund_ref'] : '';
 	}
 
 	/**

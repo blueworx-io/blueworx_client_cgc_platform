@@ -2,7 +2,7 @@
 
 ## 0.3.0
 
-- Review fixes, round 6 (same version): the invite page only names a guardian when accepting would really set them (they are still on the team and the invitee has none there). A refund now withdraws the team first and stops with an error if that fails, leaving the payment as paid and writing no audit row, so it can be tried again.
+- Review fixes, round 6 (same version): the invite page only names a guardian when accepting would really set them (they are still on the team and the invitee has none there). A refund saves the payment, the team withdrawal and the audit row in one transaction. If that fails after the provider refunded, nothing is half saved, a `payment.refund_unsaved` audit row keeps the provider's reference, the organiser is told the money was refunded, and Refund again saves it without a second provider refund.
 
 - Review fixes, round 5 (same version): a parent or guardian invited for a player who has left the team before the parent answered is no longer set as that player's guardian when they accept.
 

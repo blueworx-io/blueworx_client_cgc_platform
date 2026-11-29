@@ -602,14 +602,28 @@ test( 'a refund writes an audit row, changes the status and frees the players', 
 	await expect( captain.locator( '#cgc-tc-name' ) ).toBeVisible();
 } );
 
-test( 'a refund whose team withdrawal fails changes nothing and writes no audit row', async ( { page } ) => {
+test( 'a refund the provider made but the site could not save is recorded, and trying again saves it without a second refund', async ( { page } ) => {
 	await login( page );
 	const before = await adminFind( page, S.teamMinor );
 	expect( before.payment.status ).toBe( 'paid' );
-	const result = await ( await page.request.get( `/?cgc_test_m2=refund_withdraw_fails&id=${ before.payment.id }` ) ).json();
-	expect( result.code ).toBe( 'cgc_withdraw_failed' );
-	const after = await adminFind( page, S.teamMinor );
-	expect( after.payment.status ).toBe( 'paid' );
-	expect( after.team.status ).toBe( before.team.status );
-	expect( ( await ( await page.request.get( `/?cgc_test_m2=audit&entity=payment&id=${ before.payment.id }` ) ).json() ) ).toHaveLength( 0 );
+	const id = before.payment.id;
+	const failed = await ( await page.request.get( `/?cgc_test_m2=refund_withdraw_fails&id=${ id }` ) ).json();
+	expect( failed.code ).toBe( 'cgc_refund_not_saved' );
+
+	// Nothing was half saved: the payment, the team and its players are as before.
+	const mid = await adminFind( page, S.teamMinor );
+	expect( mid.payment.status ).toBe( 'paid' );
+	expect( mid.team.status ).toBe( before.team.status );
+	expect( mid.active_members ).toBe( before.active_members );
+	expect( ( await ( await page.request.get( `/?cgc_test_m2=audit&entity=payment&id=${ id }` ) ).json() ).map( ( r ) => r.action ) ).toEqual( [ 'payment.refund_unsaved' ] );
+
+	// Trying again saves the refund with the same provider reference.
+	const again = await ( await page.request.get( `/?cgc_test_m2=refund_plain&id=${ id }` ) ).json();
+	expect( again.code ).toBe( 'refunded' );
+	const done = await adminFind( page, S.teamMinor );
+	expect( done.payment.status ).toBe( 'refunded' );
+	expect( done.team.status ).toBe( 'withdrawn' );
+	const audit = await ( await page.request.get( `/?cgc_test_m2=audit&entity=payment&id=${ id }` ) ).json();
+	expect( audit.map( ( r ) => r.action ) ).toEqual( [ 'payment.refund_unsaved', 'payment.refund' ] );
+	expect( JSON.parse( audit[ 1 ].after_json ).payment.refund_ref ).toBe( JSON.parse( audit[ 0 ].after_json ).payment.refund_ref );
 } );

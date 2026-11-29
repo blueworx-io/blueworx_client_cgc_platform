@@ -213,6 +213,9 @@ add_action( 'init', function () {
 		$result   = \CGC\Championship\Infrastructure\PaymentService::refund( absint( $_GET['id'] ?? 0 ), 'Withdraw test' );
 		$wpdb->suppress_errors( $suppress );
 		$out      = array( 'code' => is_wp_error( $result ) ? $result->get_error_code() : 'refunded' );
+	} elseif ( 'refund_plain' === $mode ) {
+		$result = \CGC\Championship\Infrastructure\PaymentService::refund( absint( $_GET['id'] ?? 0 ), 'Retry after failed save' );
+		$out    = array( 'code' => is_wp_error( $result ) ? $result->get_error_code() : 'refunded' );
 	} elseif ( 'refund_no_reason' === $mode ) {
 		$result = \CGC\Championship\Infrastructure\PaymentService::refund( absint( $_GET['id'] ?? 0 ), '   ' );
 		$out    = array( 'code' => is_wp_error( $result ) ? $result->get_error_code() : 'refunded' );
