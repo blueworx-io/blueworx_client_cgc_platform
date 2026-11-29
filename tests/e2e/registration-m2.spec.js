@@ -377,9 +377,14 @@ test( 'a paid team cannot take a player who breaks the entry rules, and a profil
 	const link3 = await minor.locator( '.cgc-portal__invite-link' ).inputValue();
 	const third = await playerPage( browser, baseURL, 'minor3' );
 	await signUp( third, { name: 'Minor Three', email: mail( 'minor3' ), dob: '2010-08-08', url: link3 } );
+	// The invitee sees who is named before accepting.
+	await expect( third.locator( '.cgc-portal__note' ) ).toContainText( 'Parent E2E is your parent or guardian' );
 	await third.getByRole( 'button', { name: 'Accept' } ).click();
 	await expect( third.locator( '.cgc-portal__notice--success' ) ).toContainText( 'You have joined the team' );
 	expect( ( await adminFind( admin, S.teamMinor ) ).active_members ).toBe( 3 );
+	// Everyone on the team sees who the under-18 named.
+	await minor.goto( S.portal );
+	await expect( minor.locator( '.cgc-portal__members li', { hasText: 'Minor Three' } ) ).toContainText( 'Parent or guardian: Parent E2E' );
 
 	// The parent cannot change their date of birth to under 18 while the minor depends on them.
 	const parent = S.pages.guardian;

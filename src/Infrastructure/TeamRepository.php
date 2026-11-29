@@ -351,12 +351,22 @@ final class TeamRepository {
 			}
 			$after[] = $existing;
 		}
+		// A guardian named on the invite only counts for a player under 18, and never replaces a guardian
+		// who is already on this team. The invitee sees the name before accepting.
+		$joined_ids = array_map( 'intval', array_column( $before, 'player_id' ) );
+		$own        = (int) ( $player['guardian_player_id'] ?? 0 );
+		$intended   = (int) $member['intended_guardian_id'];
+		$age        = Eligibility::age_on( (string) ( $player['dob'] ?? '' ), $start );
+		$chosen     = $own;
+		if ( null !== $age && $age < Eligibility::ADULT_AGE && $intended > 0 && in_array( $intended, $joined_ids, true ) && ! in_array( $own, $joined_ids, true ) ) {
+			$chosen = $intended;
+		}
 		$after[] = array(
 			'player_id'          => $player_id,
 			'role'               => (string) $member['role'],
 			'dob'                => (string) ( $player['dob'] ?? '' ),
 			'is_pro'             => (int) $player['is_pro'],
-			'guardian_player_id' => (int) $member['intended_guardian_id'] > 0 ? (int) $member['intended_guardian_id'] : (int) ( $player['guardian_player_id'] ?? 0 ),
+			'guardian_player_id' => $chosen,
 		);
 		$broken  = self::new_issue( self::roster_issues( (int) $member['team_id'], $tenant_id, $before ), self::roster_issues( (int) $member['team_id'], $tenant_id, $after ), (string) $team['status'] );
 		if ( null !== $broken ) {
@@ -389,8 +399,8 @@ final class TeamRepository {
 		if ( (int) $member['guardian_of_player_id'] > 0 ) {
 			PlayerRepository::update( (int) $member['guardian_of_player_id'], array( 'guardian_player_id' => $player_id ), $tenant_id );
 		}
-		if ( (int) $member['intended_guardian_id'] > 0 ) {
-			PlayerRepository::update( $player_id, array( 'guardian_player_id' => (int) $member['intended_guardian_id'] ), $tenant_id );
+		if ( $chosen !== $own ) {
+			PlayerRepository::update( $player_id, array( 'guardian_player_id' => $chosen ), $tenant_id );
 		}
 		self::recheck_approval( (int) $member['team_id'], $tenant_id );
 		return true;

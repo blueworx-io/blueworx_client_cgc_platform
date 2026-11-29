@@ -221,6 +221,13 @@ final class PortalView {
 			/* translators: 1: team name, 2: role. */
 			sprintf( __( 'You are invited to join %1$s as %2$s.', 'cgc' ), (string) $invite['team_name'], $role )
 		) . '</p>';
+		$named = (int) $invite['intended_guardian_id'] > 0 ? PlayerRepository::get( (int) $invite['intended_guardian_id'] ) : null;
+		if ( null !== $named ) {
+			echo '<p class="cgc-portal__note">' . esc_html(
+				/* translators: %s: name of a player on the team. */
+				sprintf( __( 'If you are under 18, accepting says that %s is your parent or guardian. Decline if that is not right.', 'cgc' ), (string) $named['display_name'] )
+			) . '</p>';
+		}
 		foreach ( array(
 			'accept'  => __( 'Accept', 'cgc' ),
 			'decline' => __( 'Decline', 'cgc' ),
@@ -305,6 +312,17 @@ final class PortalView {
 			echo '<li><span>' . esc_html( $name ) . '</span> <span class="cgc-portal__badge">' . esc_html( $state ) . '</span>';
 			if ( TeamRepository::INVITED === $member['invite_status'] ) {
 				echo ' <span class="cgc-portal__help">' . esc_html( self::role_label( (string) $member['role'] ) ) . '</span>';
+			}
+			// Everyone on the team can see who an under-18 has named as their parent or guardian.
+			if ( TeamRepository::ACCEPTED === $member['invite_status'] && (int) $member['guardian_player_id'] > 0 && ( Eligibility::age_on( (string) $member['dob'], TournamentRepository::start_date( $tournament_id ) ) ?? 99 ) < Eligibility::ADULT_AGE ) {
+				foreach ( $members as $other ) {
+					if ( (int) $other['player_id'] === (int) $member['guardian_player_id'] ) {
+						echo ' <span class="cgc-portal__help">' . esc_html(
+							/* translators: %s: name of the parent or guardian. */
+							sprintf( __( 'Parent or guardian: %s', 'cgc' ), (string) $other['display_name'] )
+						) . '</span>';
+					}
+				}
 			}
 			if ( $is_captain && Eligibility::ROLE_CAPTAIN !== $member['role'] && ! in_array( $team['status'], array( TeamRepository::WITHDRAWN, 'dq' ), true ) ) {
 				self::form_open( 'cgc_member_remove', 'cgc-portal__inline' );
