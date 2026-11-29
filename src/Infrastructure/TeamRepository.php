@@ -356,7 +356,7 @@ final class TeamRepository {
 			'is_pro'             => (int) $player['is_pro'],
 			'guardian_player_id' => (int) ( $player['guardian_player_id'] ?? 0 ),
 		);
-		$broken  = self::new_issue( self::roster_issues( (int) $member['team_id'], $tenant_id, $before ), self::roster_issues( (int) $member['team_id'], $tenant_id, $after ) );
+		$broken  = self::new_issue( self::roster_issues( (int) $member['team_id'], $tenant_id, $before ), self::roster_issues( (int) $member['team_id'], $tenant_id, $after ), (string) $team['status'] );
 		if ( null !== $broken ) {
 			return new WP_Error( 'cgc_joining_breaks_rule', $broken['message'] );
 		}
@@ -425,7 +425,8 @@ final class TeamRepository {
 			$team_id   = (int) $member['team_id'];
 			$before    = self::members( $team_id, true, $tenant_id );
 			$remaining = array_values( array_filter( $before, static fn( array $m ): bool => (int) $m['id'] !== $member_id ) );
-			$broken    = self::new_issue( self::roster_issues( $team_id, $tenant_id, $before ), self::roster_issues( $team_id, $tenant_id, $remaining ) );
+			$team      = self::get( $team_id, $tenant_id );
+			$broken    = self::new_issue( self::roster_issues( $team_id, $tenant_id, $before ), self::roster_issues( $team_id, $tenant_id, $remaining ), (string) ( $team['status'] ?? '' ) );
 			if ( null !== $broken ) {
 				return new WP_Error( 'cgc_removal_breaks_rule', $broken['message'] );
 			}
@@ -458,14 +459,18 @@ final class TeamRepository {
 	 *
 	 * @param list<array{code: string, message: string, player_id: int}> $before Issues before a change.
 	 * @param list<array{code: string, message: string, player_id: int}> $after  Issues after it.
+	 * @param string                                                     $status Team status. A draft team may still lack a guardian or an amateur partner: those are checked when it pays.
 	 * @return array{code: string, message: string, player_id: int}|null
 	 */
-	public static function new_issue( array $before, array $after ): ?array {
+	public static function new_issue( array $before, array $after, string $status = '' ): ?array {
 		$known = array();
 		foreach ( $before as $issue ) {
 			$known[ $issue['code'] . ':' . $issue['player_id'] ] = true;
 		}
 		foreach ( $after as $issue ) {
+			if ( self::DRAFT === $status && in_array( $issue['code'], array( 'guardian_missing', 'pro_needs_amateur' ), true ) ) {
+				continue;
+			}
 			if ( ! isset( $known[ $issue['code'] . ':' . $issue['player_id'] ] ) ) {
 				return $issue;
 			}

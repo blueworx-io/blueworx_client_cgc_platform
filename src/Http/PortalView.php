@@ -319,6 +319,22 @@ final class PortalView {
 		}
 		echo '</ul>';
 
+		// A captain who is 18 or over can say they are the parent or guardian of an under-18 player without one.
+		$start         = TournamentRepository::start_date( $tournament_id );
+		$captain_adult = ( Eligibility::age_on( (string) ( $player['dob'] ?? '' ), $start ) ?? 0 ) >= Eligibility::ADULT_AGE;
+		if ( $is_captain && $captain_adult && in_array( $team['status'], array( TeamRepository::DRAFT, TeamRepository::PAID ), true ) ) {
+			foreach ( $issues as $issue ) {
+				if ( 'guardian_missing' === $issue['code'] && isset( $minors[ (string) $issue['player_id'] ] ) && (int) $issue['player_id'] !== (int) $player['id'] ) {
+					self::form_open( 'cgc_guardian_claim', 'cgc-portal__inline' );
+					echo '<input type="hidden" name="team_id" value="' . esc_attr( (string) $team_id ) . '"><input type="hidden" name="minor_player" value="' . esc_attr( (string) $issue['player_id'] ) . '">';
+					echo '<button type="submit" class="cgc-portal__button cgc-portal__button--secondary">' . esc_html(
+						/* translators: %s: name of a player under 18. */
+						sprintf( __( 'I am the parent or guardian of %s', 'cgc' ), $minors[ (string) $issue['player_id'] ] )
+					) . '</button></form>';
+				}
+			}
+		}
+
 		if ( $is_captain && ! in_array( $team['status'], array( TeamRepository::WITHDRAWN, 'dq' ), true ) ) {
 			echo '<h4>' . esc_html__( 'Invite a player', 'cgc' ) . '</h4>';
 			self::form_open( 'cgc_invite_send' );

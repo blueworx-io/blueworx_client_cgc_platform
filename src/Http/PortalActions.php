@@ -31,6 +31,7 @@ final class PortalActions {
 		'cgc_team_pay',
 		'cgc_invite_send',
 		'cgc_invite_respond',
+		'cgc_guardian_claim',
 		'cgc_member_remove',
 		'cgc_profile_save',
 		'cgc_handicap_upload',
@@ -191,6 +192,15 @@ final class PortalActions {
 			self::finish( $done );
 		}
 		self::finish( null, $accept ? __( 'You have joined the team.', 'cgc' ) : __( 'Invite declined.', 'cgc' ), array(), Portal::url() );
+	}
+
+	/**
+	 * The captain says they are the parent or guardian of an under-18 player.
+	 */
+	private static function guardian_claim(): void {
+		$input = self::post();
+		$done  = Registration::claim_guardian( get_current_user_id(), (int) ( $input['team_id'] ?? 0 ), (int) ( $input['minor_player'] ?? 0 ) );
+		self::finish( is_wp_error( $done ) ? $done : null, __( 'You are now the parent or guardian on this team.', 'cgc' ) );
 	}
 
 	/**

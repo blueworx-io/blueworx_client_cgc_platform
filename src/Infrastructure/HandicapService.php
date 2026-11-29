@@ -115,6 +115,7 @@ final class HandicapService {
 		$club   = mb_substr( sanitize_text_field( (string) ( $input['home_club_name'] ?? '' ) ), 0, 100 );
 
 		$status  = (string) $player['verification_status'];
+		$reset   = false;
 		$changed = (float) ( $player['handicap_index'] ?? 0 ) !== (float) ( $index ?? 0 )
 			|| ( null === $player['handicap_index'] ) !== ( null === $index )
 			|| (int) $player['rounds_12m'] !== $rounds
@@ -122,7 +123,7 @@ final class HandicapService {
 			|| (string) $player['governing_body'] !== $body;
 		if ( $changed && in_array( $status, array( PlayerRepository::VERIFIED, PlayerRepository::PENDING ), true ) ) {
 			$status = PlayerRepository::UNVERIFIED;
-			self::withdraw_pending( $player_id, $tenant_id );
+			$reset  = true;
 		}
 
 		// Once a team has paid, a profile change must not break the entry rules (pro and under-18 pairing).
@@ -144,6 +145,10 @@ final class HandicapService {
 			}
 		}
 
+		// Nothing is changed until every check has passed.
+		if ( $reset ) {
+			self::withdraw_pending( $player_id, $tenant_id );
+		}
 		$saved = PlayerRepository::update(
 			$player_id,
 			array(
@@ -215,6 +220,10 @@ final class HandicapService {
 		}
 		$id = (int) $wpdb->insert_id;
 		PlayerRepository::update( $player_id, array( 'verification_status' => PlayerRepository::PENDING ), $tenant_id );
+		$team = TeamRepository::for_player( $player_id, TournamentRepository::default_id( $tenant_id ), $tenant_id );
+		if ( null !== $team ) {
+			TeamRepository::recheck_approval( (int) $team['id'], $tenant_id );
+		}
 		return $id;
 	}
 

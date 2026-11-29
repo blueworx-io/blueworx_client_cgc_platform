@@ -204,6 +204,32 @@ test( 'a pro must be paired with an amateur before the team can pay', async ( { 
 	await expect( page.getByRole( 'button', { name: 'Pay £150 (demo)' } ) ).toBeDisabled();
 } );
 
+test( 'a parent who captains the team can enter with their under-18 child', async ( { browser, baseURL } ) => {
+	const parent = await playerPage( browser, baseURL, 'pam' );
+	await signUp( parent, { name: 'Pam Parent', email: mail( 'pam' ), dob: '1978-02-02' } );
+	await createTeam( parent, `Team Pam ${ uniq }` );
+	await parent.fill( '#cgc-iv-email', mail( 'kid2' ) );
+	await parent.selectOption( '#cgc-iv-role', 'player2' );
+	await parent.getByRole( 'button', { name: 'Send invite' } ).click();
+	const link = await parent.locator( '.cgc-portal__invite-link' ).inputValue();
+
+	// The child joins the draft team as second player.
+	const kid = await playerPage( browser, baseURL, 'kid2' );
+	await signUp( kid, { name: 'Kid Two', email: mail( 'kid2' ), dob: '2010-09-09', url: link } );
+	await kid.getByRole( 'button', { name: 'Accept' } ).click();
+	await expect( kid.locator( '.cgc-portal__notice--success' ) ).toContainText( 'You have joined the team' );
+
+	// The parent cannot pay until they say they are the guardian, and the child cannot claim it.
+	await parent.goto( S.portal );
+	await expect( parent.getByRole( 'button', { name: 'Pay £150 (demo)' } ) ).toBeDisabled();
+	await parent.getByRole( 'button', { name: 'I am the parent or guardian of Kid Two' } ).click();
+	await expect( parent.locator( '.cgc-portal__notice--success' ) ).toContainText( 'parent or guardian' );
+	await parent.getByRole( 'button', { name: 'Pay £150 (demo)' } ).click();
+	await expect( parent.locator( '.cgc-portal__notice--success' ) ).toContainText( 'Payment received (demo)' );
+	await kid.goto( S.portal );
+	await expect( kid.getByRole( 'button', { name: /I am the parent or guardian/ } ) ).toHaveCount( 0 );
+} );
+
 test( 'a player cannot be on a second team', async ( { browser, baseURL } ) => {
 	const b = await playerPage( browser, baseURL, 'b' );
 	await signUp( b, { name: 'Bea Captain', email: mail( 'b' ) } );
@@ -350,6 +376,25 @@ test( 'a paid team cannot take a player who breaks the entry rules, and a profil
 	await expect( parent.locator( '.cgc-portal__notice--error' ) ).toContainText( 'Players under 18 need a parent or guardian' );
 	await parent.goto( S.portal );
 	await expect( parent.locator( '#cgc-pf-dob' ) ).toHaveValue( '1975-03-03' );
+} );
+
+test( 'a refused profile save leaves a waiting verification in the queue', async ( { browser, baseURL } ) => {
+	const parent = S.pages.guardian;
+	await parent.goto( S.portal );
+	await parent.setInputFiles( '#cgc-hu-file', { name: 'handicap.png', mimeType: 'image/png', buffer: PNG } );
+	await parent.getByRole( 'button', { name: 'Upload screenshot' } ).click();
+	await expect( parent.locator( '#cgc-profile' ) ).toContainText( 'Waiting for an organiser' );
+
+	// A new index and a date of birth that would break the team: refused, and nothing is cancelled.
+	await parent.fill( '#cgc-pf-index', '17.0' );
+	await parent.fill( '#cgc-pf-dob', '2010-01-01' );
+	await parent.getByRole( 'button', { name: 'Save profile' } ).click();
+	await expect( parent.locator( '.cgc-portal__notice--error' ) ).toContainText( 'Players under 18 need a parent or guardian' );
+	await parent.goto( S.portal );
+	await expect( parent.locator( '#cgc-profile' ) ).toContainText( 'Waiting for an organiser' );
+	const admin = await adminPage( browser, baseURL );
+	await admin.goto( '/wp-admin/admin.php?page=cgc-handicaps' );
+	await expect( admin.locator( 'tr[data-verification]', { hasText: mail( 'guardian' ) } ) ).toHaveCount( 1 );
 } );
 
 test( 'changing the handicap details of a verified player cancels the verification', async () => {

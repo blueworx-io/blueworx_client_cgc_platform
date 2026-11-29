@@ -137,7 +137,7 @@ final class Registration {
 		$email = sanitize_email( $email );
 
 		// Each invite sends an email, so limit them per captain and per address.
-		if ( ! RateLimiter::allow( 'invite-user:' . $user_id, 20, DAY_IN_SECONDS ) || ! RateLimiter::allow( 'invite-ip:' . RateLimiter::client_ip(), 40, DAY_IN_SECONDS ) || ! RateLimiter::allow( 'invite-mail:' . strtolower( $email ), 3, DAY_IN_SECONDS ) ) {
+		if ( ! RateLimiter::allow( 'invite-user:' . $user_id, 20, DAY_IN_SECONDS ) || ! RateLimiter::allow( 'invite-ip:' . RateLimiter::client_ip(), 40, DAY_IN_SECONDS ) || ! RateLimiter::allow( 'invite-mail:' . $user_id . ':' . strtolower( $email ), 3, DAY_IN_SECONDS ) ) {
 			return new WP_Error( 'cgc_rate_limited', __( 'You have sent a lot of invites. Try again tomorrow.', 'cgc' ) );
 		}
 
@@ -175,6 +175,39 @@ final class Registration {
 			'link'  => $link,
 			'email' => $email,
 		);
+	}
+
+	/**
+	 * The captain says they are the parent or guardian of an under-18 player on the team.
+	 *
+	 * @param int $user_id      Signed-in user, who must be the captain and 18 or over.
+	 * @param int $team_id      Team.
+	 * @param int $minor_player Player who is under 18 and on the team.
+	 * @return true|WP_Error
+	 */
+	public static function claim_guardian( int $user_id, int $team_id, int $minor_player ): bool|WP_Error {
+		$captain = self::captain_of( $user_id, $team_id );
+		if ( is_wp_error( $captain ) ) {
+			return $captain;
+		}
+		$team  = TeamRepository::get( $team_id );
+		$start = TournamentRepository::start_date( (int) ( $team['tournament_id'] ?? 0 ) );
+		if ( (int) $captain['id'] === $minor_player || ( Eligibility::age_on( (string) ( $captain['dob'] ?? '' ), $start ) ?? 0 ) < Eligibility::ADULT_AGE ) {
+			return new WP_Error( 'cgc_guardian_not_adult', __( 'A parent or guardian must be 18 or over and a different person.', 'cgc' ) );
+		}
+		$is_minor = false;
+		foreach ( TeamRepository::members( $team_id, true ) as $member ) {
+			$age = Eligibility::age_on( (string) $member['dob'], $start );
+			if ( (int) $member['player_id'] === $minor_player && null !== $age && $age < Eligibility::ADULT_AGE ) {
+				$is_minor = true;
+			}
+		}
+		if ( ! $is_minor ) {
+			return new WP_Error( 'cgc_bad_guardian', __( 'Choose a player on your team who is under 18.', 'cgc' ) );
+		}
+		PlayerRepository::update( $minor_player, array( 'guardian_player_id' => (int) $captain['id'] ) );
+		TeamRepository::recheck_approval( $team_id );
+		return true;
 	}
 
 	/**
