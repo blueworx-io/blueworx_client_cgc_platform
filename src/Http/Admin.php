@@ -344,8 +344,8 @@ final class Admin {
 		echo '<header class="bw-pagehead"><div class="bw-pagehead__titles"><p class="bw-pagehead__eyebrow">' . esc_html__( 'CGC Championship', 'cgc' ) . '</p><h1 class="bw-pagehead__h1">' . esc_html( $title ) . '</h1><p class="bw-pagehead__lede">' . esc_html( $lede ) . '</p></div></header>';
 		$flash = isset( $_GET['cgc_f'] ) ? Portal::take_flash( sanitize_key( wp_unslash( (string) $_GET['cgc_f'] ) ) ) : null; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Reads a one-time message id only.
 		if ( null !== $flash ) {
-			$tone = 'success' === $flash['tone'] ? 'success' : 'danger';
-			echo '<div class="bw-notice bw-notice--' . esc_attr( $tone ) . '" role="' . ( 'danger' === $tone ? 'alert' : 'status' ) . '"><i class="bw-icon bw-notice__icon" data-lucide="' . ( 'success' === $tone ? 'circle-check' : 'circle-alert' ) . '"></i><div class="bw-notice__body"><p class="bw-notice__text">' . esc_html( $flash['message'] ) . '</p></div></div>';
+			$ok = 'success' === $flash['tone'];
+			echo '<div class="bw-notice ' . ( $ok ? 'bw-notice--success' : 'bw-notice--danger' ) . '" role="' . ( $ok ? 'status' : 'alert' ) . '"><i class="bw-icon bw-notice__icon" data-lucide="' . ( $ok ? 'circle-check' : 'circle-alert' ) . '"></i><div class="bw-notice__body"><p class="bw-notice__text">' . esc_html( $flash['message'] ) . '</p></div></div>';
 		}
 	}
 
@@ -388,14 +388,14 @@ final class Admin {
 	 * @param array<string, mixed> $payment Payment row.
 	 */
 	private static function payment_badge( array $payment ): string {
-		$tones = array(
-			'paid'     => 'success',
-			'pending'  => 'warning',
-			'refunded' => 'neutral',
-			'failed'   => 'danger',
+		$classes = array(
+			'paid'     => 'bw-badge bw-badge--success',
+			'pending'  => 'bw-badge bw-badge--warning',
+			'refunded' => 'bw-badge bw-badge--neutral',
+			'failed'   => 'bw-badge bw-badge--danger',
 		);
-		$tone  = $tones[ (string) $payment['status'] ] ?? 'neutral';
-		return '<span class="bw-badge bw-badge--' . esc_attr( $tone ) . '">' . esc_html( PaymentService::status_label( $payment ) ) . '</span>';
+		$class   = $classes[ (string) $payment['status'] ] ?? 'bw-badge bw-badge--neutral';
+		return '<span class="' . esc_attr( $class ) . '">' . esc_html( PaymentService::status_label( $payment ) ) . '</span>';
 	}
 
 	/**
