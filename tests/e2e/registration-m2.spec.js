@@ -602,12 +602,27 @@ test( 'a refund writes an audit row, changes the status and frees the players', 
 	await expect( captain.locator( '#cgc-tc-name' ) ).toBeVisible();
 } );
 
+test( 'a failed save whose audit row also fails still says Refund again is safe, because the claim holds the reference', async ( { page } ) => {
+	await login( page );
+	const before = await adminFind( page, S.teamMinor );
+	const result = await ( await page.request.get( `/?cgc_test_m2=refund_nothing_saved&keep_claim=1&id=${ before.payment.id }` ) ).json();
+	expect( result.code ).toBe( 'cgc_refund_not_saved' );
+	// Trying again with the audit log failing as well keeps saying the same, and never asks the provider again.
+	const again = await ( await page.request.get( `/?cgc_test_m2=refund_nothing_saved&keep_claim=1&id=${ before.payment.id }` ) ).json();
+	expect( again.code ).toBe( 'cgc_refund_not_saved' );
+	await page.request.get( `/?cgc_test_m2=clear_claim&id=${ before.payment.id }` );
+} );
+
 test( 'a refund that cannot be saved or noted tells the organiser not to refund again', async ( { page } ) => {
 	await login( page );
 	const before = await adminFind( page, S.teamMinor );
 	expect( before.payment.status ).toBe( 'paid' );
 	const result = await ( await page.request.get( `/?cgc_test_m2=refund_nothing_saved&id=${ before.payment.id }` ) ).json();
 	expect( result.code ).toBe( 'cgc_refund_not_saved_manual' );
+	// The claim is still there, so another refund is refused rather than asking the provider again.
+	const blocked = await ( await page.request.get( `/?cgc_test_m2=refund_plain&id=${ before.payment.id }` ) ).json();
+	expect( blocked.code ).toBe( 'cgc_refund_pending' );
+	await page.request.get( `/?cgc_test_m2=clear_claim&id=${ before.payment.id }` );
 	expect( ( await adminFind( page, S.teamMinor ) ).payment.status ).toBe( 'paid' );
 	expect( ( await ( await page.request.get( `/?cgc_test_m2=audit&entity=payment&id=${ before.payment.id }` ) ).json() ) ).toHaveLength( 0 );
 } );

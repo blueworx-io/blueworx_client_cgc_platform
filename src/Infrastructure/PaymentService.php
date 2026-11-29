@@ -132,6 +132,13 @@ final class PaymentService {
 	/**
 	 * Refunds a paid entry fee in full, withdraws the team and writes an audit row.
 	 *
+	 * Before the provider is asked, the refund is claimed in the options table with a plain INSERT on the
+	 * unique option name, so only one request can claim a payment, with or without database locks. The
+	 * claim holds "pending" until the provider answers, then the provider's reference. It is removed once
+	 * the refund is saved. A claim left behind means money may have moved without being saved, so another
+	 * refund is refused until a person has looked (pending), or saves the same reference without asking
+	 * the provider again (a reference).
+	 *
 	 * @param int                 $payment_id Payment.
 	 * @param string              $reason     Why. Required.
 	 * @param PaymentGateway|null $gateway    Gateway to use. Defaults to gateway().
@@ -143,28 +150,6 @@ final class PaymentService {
 		if ( '' === $reason ) {
 			return new WP_Error( 'cgc_reason_required', __( 'Give a reason for the refund.', 'cgc' ) );
 		}
-		// One refund of a payment at a time, from the check to the save, so the provider is never asked twice.
-		$lock = 'refund_' . $payment_id;
-		if ( ! Db::lock( $lock ) ) {
-			return new WP_Error( 'cgc_refund_busy', __( 'Another refund of this payment is in progress, or the database would not give the lock. Nothing was changed. Try again in a moment.', 'cgc' ) );
-		}
-		try {
-			return self::refund_locked( $payment_id, $reason, $gateway, $tenant_id );
-		} finally {
-			Db::unlock( $lock );
-		}
-	}
-
-	/**
-	 * The refund itself, run while the payment's lock is held.
-	 *
-	 * @param int                 $payment_id Payment.
-	 * @param string              $reason     Why.
-	 * @param PaymentGateway|null $gateway    Gateway to use.
-	 * @param int                 $tenant_id  Tenant.
-	 * @return array<string, mixed>|WP_Error
-	 */
-	private static function refund_locked( int $payment_id, string $reason, ?PaymentGateway $gateway, int $tenant_id ): array|WP_Error {
 		$payment = self::get( $payment_id, $tenant_id );
 		if ( null === $payment ) {
 			return new WP_Error( 'cgc_payment_missing', __( 'That payment could not be found.', 'cgc' ) );
@@ -184,12 +169,14 @@ final class PaymentService {
 			'team'       => array( 'status' => $team['status'] ?? null ),
 			'member_ids' => array_map( 'intval', array_column( TeamRepository::members( $team_id, false, $tenant_id ), 'player_id' ) ),
 		);
-
-		$amount = (int) $payment['amount_pence'];
+		$amount  = (int) $payment['amount_pence'];
 
 		// A refund the provider made but the site could not save is remembered, so trying again saves it
 		// without asking the provider to refund a second time.
-		$ref   = self::unsaved_refund_ref( $payment_id, $tenant_id );
+		$ref = self::claimed_ref( $payment_id, $tenant_id );
+		if ( is_wp_error( $ref ) ) {
+			return $ref;
+		}
 		$asked = '' === $ref;
 		if ( $asked ) {
 			// Check the save can work before any money moves: a site that cannot start a transaction would
@@ -198,12 +185,19 @@ final class PaymentService {
 				return new WP_Error( 'cgc_refund_cannot_save', __( 'The database cannot save a refund safely right now (its tables cannot roll back). Nothing was refunded or changed.', 'cgc' ) );
 			}
 			Db::rollback();
+			if ( ! self::claim( $payment_id ) ) {
+				return new WP_Error( 'cgc_refund_busy', __( 'Another refund of this payment is in progress, or the site could not note this one. Nothing was refunded. Try again in a moment.', 'cgc' ) );
+			}
 			$gateway = $gateway ?? self::gateway();
 			$result  = $gateway->refund( (string) $payment['provider_ref'], $amount, $reason );
 			if ( GatewayResult::REFUNDED !== $result->status ) {
+				self::release( $payment_id );
 				return new WP_Error( 'cgc_refund_failed', __( 'The refund did not go through. Nothing was changed.', 'cgc' ) );
 			}
 			$ref = $result->provider_ref;
+			// The claim now holds the reference. If this write fails the claim stays "pending", which still
+			// stops a second provider refund.
+			self::note_ref( $payment_id, $ref );
 		}
 
 		$after = array(
@@ -220,17 +214,18 @@ final class PaymentService {
 		$saved = self::save_refund( $payment_id, $team_id, $amount, $reason, $before, $after, $tenant_id );
 		if ( true !== $saved ) {
 			if ( 'cgc_not_refundable' === $saved->get_error_code() ) {
+				// The payment stopped being paid while the provider was asked. Keep the reference so the
+				// second provider refund can be found, and let go of the claim.
 				if ( $asked ) {
-					// The payment stopped being paid while the provider was asked (only possible without the lock).
-					// Keep the reference so the second provider refund can be found.
 					AuditLogger::log( 'payment.refund_duplicate', 'payment', $payment_id, $reason, $before, $after, $tenant_id );
 				}
+				self::release( $payment_id );
 				return $saved;
 			}
-			// Remember the provider's reference in two places, the audit log and an option, so that Refund again
-			// finds it. If neither could be written, say so, because a retry would refund a second time.
+			// The reference is kept in the claim and in an audit row. Say so only if one of them holds it:
+			// otherwise a retry could refund a second time.
 			$remembered = false !== AuditLogger::log( 'payment.refund_unsaved', 'payment', $payment_id, $reason, $before, $after, $tenant_id );
-			$remembered = update_option( self::unsaved_option( $payment_id ), $ref, false ) || $remembered;
+			$remembered = $remembered || self::claim_value( $payment_id ) === $ref;
 			if ( ! $remembered ) {
 				return new WP_Error(
 					'cgc_refund_not_saved_manual',
@@ -250,7 +245,7 @@ final class PaymentService {
 				)
 			);
 		}
-		delete_option( self::unsaved_option( $payment_id ) );
+		self::release( $payment_id );
 
 		return self::get( $payment_id, $tenant_id ) ?? $payment;
 	}
@@ -301,28 +296,92 @@ final class PaymentService {
 	}
 
 	/**
-	 * Name of the option that keeps the reference of a refund that was made but not saved.
+	 * Name of the options row that claims the refund of a payment.
 	 *
 	 * @param int $payment_id Payment.
 	 */
-	private static function unsaved_option( int $payment_id ): string {
-		return 'cgc_unsaved_refund_' . $payment_id;
+	private static function claim_name( int $payment_id ): string {
+		return 'cgc_refund_claim_' . $payment_id;
 	}
 
 	/**
-	 * The provider's refund reference of a refund that was made but not saved, or an empty string.
+	 * Reads the claim straight from the options table (no cache), or null when there is none.
+	 *
+	 * @param int $payment_id Payment.
+	 */
+	private static function claim_value( int $payment_id ): ?string {
+		global $wpdb;
+
+		$value = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::claim_name( $payment_id ) ) );
+		return is_string( $value ) ? $value : null;
+	}
+
+	/**
+	 * Claims the refund of a payment. A plain INSERT on the unique option name fails for a second claimer.
+	 *
+	 * @param int $payment_id Payment.
+	 * @return bool Whether this request now holds the claim.
+	 */
+	private static function claim( int $payment_id ): bool {
+		global $wpdb;
+
+		$suppress = $wpdb->suppress_errors( true );
+		$inserted = $wpdb->insert(
+			$wpdb->options,
+			array(
+				'option_name'  => self::claim_name( $payment_id ),
+				'option_value' => 'pending',
+				'autoload'     => 'no',
+			)
+		);
+		$wpdb->suppress_errors( $suppress );
+		return 1 === $inserted;
+	}
+
+	/**
+	 * Stores the provider's reference in the claim.
+	 *
+	 * @param int    $payment_id Payment.
+	 * @param string $ref        The provider's refund reference.
+	 */
+	private static function note_ref( int $payment_id, string $ref ): void {
+		global $wpdb;
+
+		$suppress = $wpdb->suppress_errors( true );
+		$wpdb->update( $wpdb->options, array( 'option_value' => $ref ), array( 'option_name' => self::claim_name( $payment_id ) ) );
+		$wpdb->suppress_errors( $suppress );
+	}
+
+	/**
+	 * Lets go of the claim.
+	 *
+	 * @param int $payment_id Payment.
+	 */
+	private static function release( int $payment_id ): void {
+		global $wpdb;
+
+		$suppress = $wpdb->suppress_errors( true );
+		$wpdb->delete( $wpdb->options, array( 'option_name' => self::claim_name( $payment_id ) ) );
+		$wpdb->suppress_errors( $suppress );
+	}
+
+	/**
+	 * The provider's refund reference of a refund that was made but not saved, or an empty string when none
+	 * was made. A claim still "pending" means the provider may have refunded and nobody knows: an error.
 	 *
 	 * @param int $payment_id Payment.
 	 * @param int $tenant_id  Tenant.
+	 * @return string|WP_Error
 	 */
-	private static function unsaved_refund_ref( int $payment_id, int $tenant_id ): string {
+	private static function claimed_ref( int $payment_id, int $tenant_id ): string|WP_Error {
 		global $wpdb;
 
-		$noted = get_option( self::unsaved_option( $payment_id ), '' );
-		if ( is_string( $noted ) && '' !== $noted ) {
-			return $noted;
+		$claim = self::claim_value( $payment_id );
+		if ( null !== $claim && 'pending' !== $claim && '' !== $claim ) {
+			return $claim;
 		}
 
+		// No claim reference, but an audit row from a refund that was made and could not be saved.
 		$table = Schema::table( 'audit_log' );
 		$json  = $wpdb->get_var(
 			$wpdb->prepare(
@@ -334,7 +393,11 @@ final class PaymentService {
 			)
 		);
 		$data  = is_string( $json ) ? json_decode( $json, true ) : null;
-		return is_array( $data ) && is_string( $data['payment']['refund_ref'] ?? null ) ? (string) $data['payment']['refund_ref'] : '';
+		$ref   = is_array( $data ) && is_string( $data['payment']['refund_ref'] ?? null ) ? (string) $data['payment']['refund_ref'] : '';
+		if ( '' === $ref && 'pending' === $claim ) {
+			return new WP_Error( 'cgc_refund_pending', __( 'A refund of this payment was started and its result is not known. Nothing was changed. Check with the payment provider whether it refunded, and ask the developer to record it. Do not refund again until then.', 'cgc' ) );
+		}
+		return $ref;
 	}
 
 	/**

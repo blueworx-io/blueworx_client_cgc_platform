@@ -214,17 +214,19 @@ add_action( 'init', function () {
 		$wpdb->suppress_errors( $suppress );
 		$out      = array( 'code' => is_wp_error( $result ) ? $result->get_error_code() : 'refunded' );
 	} elseif ( 'refund_nothing_saved' === $mode ) {
-		// The save, the audit row and the note of the reference all fail.
+		// The save, the audit row and the note of the reference in the claim all fail.
 		add_filter( 'query', static function ( $sql ) {
 			$bad = ( false !== strpos( $sql, 'cgc_team_members' ) && false !== strpos( $sql, 'active_player_id = NULL' ) )
-				|| ( 0 === stripos( ltrim( $sql ), 'INSERT' ) && ( false !== strpos( $sql, 'cgc_audit_log' ) || false !== strpos( $sql, 'cgc_unsaved_refund_' ) ) )
-				|| ( 0 === stripos( ltrim( $sql ), 'UPDATE' ) && false !== strpos( $sql, 'cgc_unsaved_refund_' ) );
+				|| ( 0 === stripos( ltrim( $sql ), 'INSERT' ) && false !== strpos( $sql, 'cgc_audit_log' ) )
+				|| ( 0 === stripos( ltrim( $sql ), 'UPDATE' ) && empty( $_GET['keep_claim'] ) && false !== strpos( $sql, 'cgc_refund_claim_' ) );
 			return $bad ? 'SELECT * FROM cgc_test_no_such_table' : $sql;
 		} );
 		$suppress = $wpdb->suppress_errors( true );
 		$result   = \CGC\Championship\Infrastructure\PaymentService::refund( absint( $_GET['id'] ?? 0 ), 'Nothing saved test' );
 		$wpdb->suppress_errors( $suppress );
 		$out      = array( 'code' => is_wp_error( $result ) ? $result->get_error_code() : 'refunded' );
+	} elseif ( 'clear_claim' === $mode ) {
+		$out = array( 'deleted' => $wpdb->delete( $wpdb->options, array( 'option_name' => 'cgc_refund_claim_' . absint( $_GET['id'] ?? 0 ) ) ) );
 	} elseif ( 'refund_plain' === $mode ) {
 		$result = \CGC\Championship\Infrastructure\PaymentService::refund( absint( $_GET['id'] ?? 0 ), 'Retry after failed save' );
 		$out    = array( 'code' => is_wp_error( $result ) ? $result->get_error_code() : 'refunded' );
