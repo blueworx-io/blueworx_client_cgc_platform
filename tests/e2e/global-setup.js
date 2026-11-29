@@ -132,6 +132,72 @@ add_action( 'init', function () {
 	$out['course_gone']    = null === $repo::get_course( $course_id );
 	wp_send_json( $out );
 } );
+
+// M2: the demo switch is on for the test site, as it is on the real demo site, and rate limits are lifted.
+if ( ! defined( 'CGC_DEMO_MODE' ) ) {
+	define( 'CGC_DEMO_MODE', true );
+}
+add_filter( 'cgc_rate_limit', static function () {
+	return 100000;
+} );
+
+// M2: seeds registration funnel data and reads back rows the browser cannot see.
+add_action( 'init', function () {
+	if ( ! isset( $_GET['cgc_test_m2'] ) || ! current_user_can( 'manage_options' ) || ! class_exists( \CGC\Championship\Infrastructure\TeamRepository::class ) ) {
+		return;
+	}
+	global $wpdb;
+	$mode  = sanitize_key( wp_unslash( $_GET['cgc_test_m2'] ) );
+	$teams = \CGC\Championship\Infrastructure\TeamRepository::class;
+	$out   = array();
+
+	if ( 'seed' === $mode ) {
+		$tid     = \CGC\Championship\Infrastructure\TournamentRepository::create( array( 'name' => 'E2E funnel ' . wp_generate_password( 6, false ), 'template_key' => 'e2e_' . wp_generate_password( 8, false ) ) );
+		$player  = static function ( $verified ) {
+			$uid = random_int( 1000000, 2000000000 );
+			return \CGC\Championship\Infrastructure\PlayerRepository::create( $uid, array( 'display_name' => 'Seed ' . $uid, 'gender' => 'male', 'dob' => '1985-01-01', 'verification_status' => $verified ? 'verified' : 'unverified' ) );
+		};
+		$pay     = static function ( $team_id, $status ) use ( $wpdb ) {
+			$now = gmdate( 'Y-m-d H:i:s' );
+			$wpdb->insert( $wpdb->prefix . 'cgc_payments', array( 'tenant_id' => 1, 'created_at' => $now, 'updated_at' => $now, 'team_id' => $team_id, 'amount_pence' => 15000, 'currency' => 'GBP', 'provider' => 'mock', 'provider_ref' => 'demo_pi_seed' . $team_id, 'status' => $status ) );
+		};
+		// stage: 1 started, 2 paid, 3 invited, 4 accepted, 5 verified, 6 approved, 7 grouped, 0 refunded.
+		foreach ( array( 1, 2, 3, 4, 5, 6, 7, 0 ) as $stage ) {
+			$verified = $stage >= 5;
+			$captain  = $player( $verified );
+			$team     = $teams::create_team( $tid, $captain, 'Seed stage ' . $stage, 0 );
+			if ( $stage >= 2 || 0 === $stage ) {
+				$pay( $team, 0 === $stage ? 'refunded' : 'paid' );
+				$teams::set_status( $team, 0 === $stage ? 'withdrawn' : 'paid' );
+			}
+			if ( $stage >= 3 ) {
+				$invite = $teams::invite( $team, 'seed-stage-' . $stage . '-' . $tid . '@example.test', 'player2' );
+				if ( $stage >= 4 ) {
+					$teams::accept( $invite['member_id'], $player( $verified ) );
+				}
+			}
+			if ( $stage >= 6 ) {
+				$teams::set_status( $team, 'approved' );
+			}
+			if ( 7 === $stage ) {
+				$wpdb->update( $wpdb->prefix . 'cgc_teams', array( 'group_id' => 1 ), array( 'id' => $team ) );
+			}
+		}
+		$out = array( 'tournament_id' => $tid, 'expected' => array( 'started' => 8, 'paid' => 6, 'partner_invited' => 5, 'partner_accepted' => 4, 'handicap_verified' => 3, 'approved' => 2, 'grouped' => 1 ) );
+	} elseif ( 'find' === $mode ) {
+		$name  = sanitize_text_field( wp_unslash( $_GET['name'] ?? '' ) );
+		$team  = $wpdb->get_row( $wpdb->prepare( "SELECT id, status FROM {$wpdb->prefix}cgc_teams WHERE name = %s ORDER BY id DESC LIMIT 1", $name ), ARRAY_A );
+		$pay   = $team ? $wpdb->get_row( $wpdb->prepare( "SELECT id, status, provider, provider_ref, amount_pence, refunded_pence, refund_reason FROM {$wpdb->prefix}cgc_payments WHERE team_id = %d ORDER BY id DESC LIMIT 1", $team['id'] ), ARRAY_A ) : null;
+		$count = $team ? (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->prefix}cgc_team_members WHERE team_id = %d AND left_at IS NULL AND invite_status = 'accepted'", $team['id'] ) ) : 0;
+		$out   = array( 'team' => $team, 'payment' => $pay, 'active_members' => $count );
+	} elseif ( 'audit' === $mode ) {
+		$out = $wpdb->get_results( $wpdb->prepare( "SELECT action, entity_type, entity_id, reason, before_json, after_json FROM {$wpdb->prefix}cgc_audit_log WHERE entity_type = %s AND entity_id = %d ORDER BY id ASC", sanitize_key( wp_unslash( $_GET['entity'] ?? '' ) ), absint( $_GET['id'] ?? 0 ) ), ARRAY_A );
+	} elseif ( 'refund_no_reason' === $mode ) {
+		$result = \CGC\Championship\Infrastructure\PaymentService::refund( absint( $_GET['id'] ?? 0 ), '   ' );
+		$out    = array( 'code' => is_wp_error( $result ) ? $result->get_error_code() : 'refunded' );
+	}
+	wp_send_json( $out );
+} );
 `;
 
 // The plugin folder the test site really loads (the site may link or copy it).

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- M2: entry. A player signs up (email and password, or a sign-in link by email), picks a playing location, names a team and pays the £150 entry fee through a demo payment (fake reference, no card, no network). The captain invites a second player and up to two reserves by email or link; invitees accept or decline, and the captain can remove players or cancel invites.
+- Entry rules are enforced on the server: minimum age 16 at the tournament start, under-18s need a parent or guardian (18 or over) on the same team, a pro needs an amateur partner, and a player can be on only one team (also guarded by a unique key in the database).
+- Player profile: gender, date of birth, pro flag, home club, governing body, WHS ID, handicap index and rounds in the last 12 months, with a live Tier 1 or Tier 2 badge. Players upload a handicap screenshot (JPG, PNG, GIF or WebP, up to 5 MB). Changing handicap details cancels an earlier verification.
+- Admin screens (CGC menu): Registrations (registration funnel started, paid, partner invited, partner accepted, handicap verified, approved, grouped; every team; approve a paid team with two verified players), Payments (Paid, Pending and Refunded with the demo label, and Refund (mock) with a required reason that withdraws the team and frees its players), Handicap queue (approve, adjust or reject, each audited) and, in demo mode only, an Email outbox.
+- The player portal is a server-rendered block (`cgc/player-portal`) with a page layout, placed on an ordinary page. The database version is now 6 (a home club name column and a guardian marker on team members); the default 2027 tournament and its playing locations are created on install.
+
 ## 0.2.3
 
 - Review fixes for M1 (database safety on MySQL/MariaDB): saving a match lineup now takes a lock for that match first, so two overlapping first saves cannot mix lineups, and it stops if the lock or the locked read fails. The lock name includes the database name and table prefix, so two sites on one server never wait for each other.

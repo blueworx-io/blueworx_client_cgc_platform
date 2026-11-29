@@ -32,6 +32,10 @@ final class Settings {
 			'second_chance_rule'    => 'first_played_match',
 			'second_chance_penalty' => 1,
 			'default_tenant_id'     => 1,
+			// Demo switch: when true the mock payment gateway reports a failed payment.
+			'mock_payment_fail'     => false,
+			// Page that holds the player portal block. 0 = find it from the page content.
+			'portal_page_id'        => 0,
 		);
 	}
 

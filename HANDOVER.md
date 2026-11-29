@@ -2,7 +2,7 @@
 
 For the production dev team. Updated at the end of every milestone. Spec: `docs/BUILD_BRIEF.md`.
 
-Current state: **M1 Handicap engine, v0.2.3.** Checked: 132 PHPUnit tests and 4 Playwright tests pass.
+Current state: **M2 Registration, teams and mock payment, v0.3.0.** Checked: 151 PHPUnit tests and 17 Playwright tests pass.
 
 ## What is real vs mocked
 
@@ -10,15 +10,29 @@ Current state: **M1 Handicap engine, v0.2.3.** Checked: 132 PHPUnit tests and 4 
 |---|---|
 | Custom tables, roles, Clock, Settings, audit logger | Real (M0) |
 | Handicap engine, stroke allocation, handicap snapshots, course/tee/hole data with validation, Stableford and matchplay scorers | Real (M1) |
+| Sign-up, sign-in link, teams, invites, entry rules, player profile and tier badge, handicap verification queue, registration funnel, audit of refunds and decisions | Real (M2) |
+| Payments (`PaymentGateway`) | Mocked (M2): `MockGateway` |
+| Email (`Notifier`) | Mocked (M2): demo mode logs to `cgc_email_log` and sends nothing |
+| WHS handicap | Manual (M2): the player types the index and uploads a screenshot, an organiser decides. No lookup yet |
 | Brackets, match lifecycle, results storage | Not built yet (M3+) |
-| Payments (`PaymentGateway`) | Will be mocked (M2) |
-| Wedge scoring link, WHS handicap lookup, email delivery | Will be mocked (M2, M5) |
+| Wedge scoring link | Will be mocked (M5) |
 
 ## Mocks and the interface a real version must implement
 
-None yet. Each mock added in a later milestone is listed here with its interface.
+- **Payments:** `Domain/Payment/PaymentGateway` has `createCheckout( team_id, amount_pence, currency )`, `refund( provider_ref, amount_pence, reason )` and `handleWebhook( raw_body, headers )`, each returning a `GatewayResult`. `Infrastructure/MockGateway` is the demo copy: no keys, no network, fake references `demo_pi_xxx` and `demo_re_xxx`, and the setting `mock_payment_fail` makes every payment fail. `PaymentService::gateway()` is the one place to choose a real provider. No URL calls `handleWebhook` yet.
+- **Email:** `Infrastructure/Notifier::send( to, template, data )`. Templates are `templates/emails/<name>.php` (a theme can override with `cgc/emails/<name>.php`). In demo mode nothing is sent and the whole message, including sign-in links, is stored in `cgc_email_log` and shown on the Email outbox screen. Outside demo mode it uses `wp_mail` and stores no body.
+- **WHS handicap:** the `ManualProvider` of the brief is the profile form plus the verification queue. The `MockLookupProvider` ("Check handicap" button) and the `HandicapProvider::lookup()` interface are **not built**.
 
 ## Known shortcuts and limits
+
+- M2 forms post to `admin-post.php` handlers (`Http/PortalActions`, `Http/Admin`) instead of the REST routes in the brief. The rules live in `Infrastructure/Registration`, `PaymentService`, `HandicapService` and `TeamRepository`, so REST controllers can call the same code. Handlers check a nonce and a capability; the services check "is the captain".
+- Handicap screenshots are saved as private media items with a random file name, but the file can still be opened by its address. Production should store them privately and serve them through a checked route.
+- Password sign-up does not verify the email address. A sign-up without a password emails a sign-in link instead. Rate limits (`Infrastructure/RateLimiter`, in transients) are per address and per IP and are demo-grade. The filter `cgc_rate_limit` changes them (the test site raises them).
+- The portal needs a page holding the `cgc/player-portal` block (page layout "Player portal page"). The plugin finds it when the page is saved and stores its id in the `portal_page_id` setting. Email links fall back to the home page if there is none. The plugin does not create or lock pages: the site's shared page lock must cover that page.
+- Entry rules are checked when the captain pays, when someone accepts an invite and when a player is removed (a removal that would break a rule is refused). A team with an under-18 or a pro needs the guardian or amateur on it before it can pay.
+- A refund withdraws the team, sets every member's `left_at` and frees the players to enter another team. Refunds are full only.
+- The registration funnel counts a step only for teams that passed the earlier steps. "Handicap verified" means the captain and the second player are both verified. "Approved" is a manual admin action (a paid team with two verified players). "Grouped" counts a team with a `group_id` (set by M3).
+- The tournament start used for the age rules is the first stage's `starts_at`. The default tournament starts on 26 April 2027, the 2026 grid moved on a year (a placeholder).
 
 - `CGC_DEMO_MODE` defaults to `false`. Set `define( 'CGC_DEMO_MODE', true );` in `wp-config.php` on the demo site.
 - Schema is created with `dbDelta` from PHP arrays in `src/Infrastructure/Schema.php`. No foreign keys (dbDelta does not manage them); integrity is the code's job.
@@ -27,6 +41,16 @@ None yet. Each mock added in a later milestone is listed here with its interface
 - `cgc_group_manager` has the tournament admin capabilities for now. Scoping to assigned regions/groups through `map_meta_cap` comes later.
 - `vendor/` is not committed. Run `composer install` (the plugin shows an admin notice if it is missing).
 - Activation was tested on the Foundation test site (SQLite). Run it once on MySQL/MariaDB as well before relying on index behaviour.
+
+## Registration, teams and payment (M2)
+
+- `Domain/Registration/Eligibility`: pure rules (age on the start day, guardian, pro pairing, team size). `TierBadge`: Tier 1 is 12 or more rounds, Tier 2 is 3 to 11, fewer than 3 is no tier (from `HandicapProfile::cgc()`).
+- `Infrastructure`: `TournamentRepository` (default tournament and locations, created on install), `PlayerRepository`, `TeamRepository` (teams, members, invites; invite tokens are stored only as SHA-256 hashes), `Registration` (sign-up, team, invites, pay, approve), `PaymentService`, `HandicapService` (profile, upload, decisions), `MagicLink` (32 random bytes, hashed, single use, 10 minutes, `hash_equals`), `FunnelReport`, `Notifier`, `RateLimiter`.
+- `team_members.invite_status` is `invited`, `accepted`, `declined` or `removed`. `guardian_of_player_id` marks an invite for the parent or guardian of a player; accepting it sets that player's `guardian_player_id`.
+- Audit rows written: `payment.refund`, `handicap.approve`, `handicap.reject`, `handicap.adjust` and `team.approve`, each with the reason and before and after.
+- Screens: the CGC menu (Registrations, Payments, Handicap queue, and Email outbox in demo mode), built from the shared design system (`assets/blueworx-admin-design.*`, `.claude/skills/blueworx-admin-design`).
+- Tests: `tests/Unit/EligibilityTest`, `TierBadgeTest`, `PaymentGatewayTest`. `tests/e2e/registration-m2.spec.js` covers the acceptance tests: under-18 without a guardian blocked, a second team blocked, Paid (demo) in admin, funnel counts equal seeded data, refund writes an audit row and changes the status.
+- Not run on real MySQL or MariaDB yet (only SQLite): the invite acceptance race (unique key `one_active_team`) and the conditional updates in `PaymentService` should be checked there.
 
 ## Handicap engine and scorers (M1)
 
@@ -68,14 +92,14 @@ Main relationships: tournament → stages → groups → rounds/matches; teams b
 
 ## Layout
 
-`src/Domain` (rules engines: `Handicap`, `Course`, `Scoring` so far), `src/Infrastructure` (Installer, Schema, Roles, AuditLogger), `src/Http`, `src/Jobs`, `src/Cli`, `src/Demo` (demo-only code), `assets/src` (React), `templates/emails`, `tests`.
+`src/Domain` (rules engines: `Handicap`, `Course`, `Scoring`, `Payment`, `Registration` so far), `src/Infrastructure` (Installer, Schema, Roles, AuditLogger, repositories and services), `src/Http` (player portal view and form handlers, admin screens), `blocks/player-portal` (the portal section block), `src/Jobs`, `src/Cli`, `src/Demo` (demo-only code), `assets/src` (React), `templates/emails`, `tests`.
 
 Domain code takes "now" only from `CGC\Championship\Clock::now()`. Never call `time()` or `current_time()` there.
 
 ## Running things
 
 - Install: `composer install` (and `npm install` when front-end code exists).
-- Unit tests: `vendor/bin/phpunit`. Version check tests: `npm run test:version`.
+- Unit tests: `vendor/bin/phpunit`. Version check tests: `npm run test:version`. Browser tests: start the test site with the Foundation script, then `PLAYWRIGHT_BASE_URL=http://127.0.0.1:<port> npx playwright test --workers=1`. The test site runs in demo mode, set by a test-only mu-plugin that `tests/e2e/global-setup.js` writes.
 - Coding standards: `vendor/bin/phpcs`. Static analysis: `vendor/bin/phpstan analyse`.
 - Activation check on a real WordPress: `php tests/integration/activation-check.php <path-to-wordpress>`.
 - Turn on the pre-commit version check once per clone: `npm run hooks`. It blocks a commit if the plugin `Version:` header is unchanged from HEAD, or if the header, `CGC_VERSION` and `package.json` disagree. In CI use `node scripts/check-version.mjs --base origin/main`.

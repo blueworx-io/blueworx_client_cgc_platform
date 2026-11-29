@@ -1,0 +1,583 @@
+<?php
+/**
+ * Teams and their members.
+ *
+ * @package CGC\Championship
+ */
+
+declare(strict_types=1);
+
+namespace CGC\Championship\Infrastructure;
+
+use CGC\Championship\Clock;
+use CGC\Championship\DemoMode;
+use CGC\Championship\Domain\Registration\Eligibility;
+use WP_Error;
+
+// Table names come from Schema::table(), never from input.
+// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+
+/**
+ * Data layer for cgc_teams and cgc_team_members. It does not check who is asking; the caller does.
+ *
+ * One team per player is enforced twice: here, with a readable error, and by the unique key
+ * (tournament_id, active_player_id) in the database, which also stops two overlapping requests.
+ */
+final class TeamRepository {
+
+	public const DRAFT     = 'draft';
+	public const PAID      = 'paid';
+	public const APPROVED  = 'approved';
+	public const WITHDRAWN = 'withdrawn';
+
+	public const INVITED  = 'invited';
+	public const ACCEPTED = 'accepted';
+	public const DECLINED = 'declined';
+	public const REMOVED  = 'removed';
+
+	/**
+	 * Creates a draft team with its captain.
+	 *
+	 * @param int    $tournament_id     Tournament.
+	 * @param int    $captain_player_id Captain's player id.
+	 * @param string $name              Team name.
+	 * @param int    $location_id       Playing location.
+	 * @param int    $tenant_id         Tenant.
+	 * @return int|WP_Error New team id.
+	 */
+	public static function create_team( int $tournament_id, int $captain_player_id, string $name, int $location_id, int $tenant_id = 1 ): int|WP_Error {
+		global $wpdb;
+
+		if ( null !== self::for_player( $captain_player_id, $tournament_id, $tenant_id ) ) {
+			return self::already_on_team();
+		}
+
+		$inserted = $wpdb->insert(
+			Schema::table( 'teams' ),
+			self::base_row( $tenant_id ) + array(
+				'tournament_id'     => $tournament_id,
+				'name'              => $name,
+				'captain_player_id' => $captain_player_id,
+				'location_id'       => $location_id,
+				'status'            => self::DRAFT,
+				'route'             => 'main',
+			)
+		);
+		if ( false === $inserted ) {
+			return self::db_error();
+		}
+		$team_id = (int) $wpdb->insert_id;
+
+		$member = $wpdb->insert(
+			Schema::table( 'team_members' ),
+			self::base_row( $tenant_id ) + array(
+				'tournament_id'    => $tournament_id,
+				'team_id'          => $team_id,
+				'player_id'        => $captain_player_id,
+				'active_player_id' => $captain_player_id,
+				'role'             => Eligibility::ROLE_CAPTAIN,
+				'invite_status'    => self::ACCEPTED,
+				'joined_at'        => Clock::mysql(),
+			)
+		);
+		if ( false === $member ) {
+			// The unique key refused a second active team: undo the team row.
+			$wpdb->delete(
+				Schema::table( 'teams' ),
+				array(
+					'id'        => $team_id,
+					'tenant_id' => $tenant_id,
+				)
+			);
+			return self::already_on_team();
+		}
+		return $team_id;
+	}
+
+	/**
+	 * One team, or null.
+	 *
+	 * @param int $id        Team id.
+	 * @param int $tenant_id Tenant.
+	 * @return array<string, mixed>|null
+	 */
+	public static function get( int $id, int $tenant_id = 1 ): ?array {
+		global $wpdb;
+
+		$table = Schema::table( 'teams' );
+		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d AND tenant_id = %d", $id, $tenant_id ), ARRAY_A );
+		return is_array( $row ) ? $row : null;
+	}
+
+	/**
+	 * The team a player is on now in a tournament, or null.
+	 *
+	 * @param int $player_id     Player id.
+	 * @param int $tournament_id Tournament.
+	 * @param int $tenant_id     Tenant.
+	 * @return array<string, mixed>|null
+	 */
+	public static function for_player( int $player_id, int $tournament_id, int $tenant_id = 1 ): ?array {
+		global $wpdb;
+
+		$teams   = Schema::table( 'teams' );
+		$members = Schema::table( 'team_members' );
+		$row     = $wpdb->get_row(
+			$wpdb->prepare(
+				"SELECT t.* FROM {$teams} t INNER JOIN {$members} m ON m.team_id = t.id
+				WHERE m.active_player_id = %d AND m.tournament_id = %d AND m.tenant_id = %d AND t.status NOT IN ( 'withdrawn', 'dq' )
+				LIMIT 1",
+				$player_id,
+				$tournament_id,
+				$tenant_id
+			),
+			ARRAY_A
+		);
+		return is_array( $row ) ? $row : null;
+	}
+
+	/**
+	 * Members and waiting invites of a team, captain first.
+	 *
+	 * @param int  $team_id     Team.
+	 * @param bool $joined_only Only members who have joined, not waiting invites.
+	 * @param int  $tenant_id   Tenant.
+	 * @return list<array<string, mixed>> Each row has the member columns plus display_name, dob, is_pro,
+	 *                                    guardian_player_id, verification_status, tier, rounds_12m and user_email.
+	 */
+	public static function members( int $team_id, bool $joined_only = false, int $tenant_id = 1 ): array {
+		global $wpdb;
+
+		$members = Schema::table( 'team_members' );
+		$players = Schema::table( 'players' );
+		$users   = $wpdb->users;
+		$states  = $joined_only ? array( self::ACCEPTED ) : array( self::ACCEPTED, self::INVITED );
+		$holders = implode( ', ', array_fill( 0, count( $states ), '%s' ) );
+		$rows    = $wpdb->get_results(
+			$wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- One %s per status in $states.
+				"SELECT m.*, p.display_name, p.dob, p.is_pro, p.guardian_player_id, p.verification_status, p.tier, p.rounds_12m, u.user_email
+				FROM {$members} m
+				LEFT JOIN {$players} p ON p.id = m.player_id
+				LEFT JOIN {$users} u ON u.ID = p.user_id
+				WHERE m.team_id = %d AND m.tenant_id = %d AND m.left_at IS NULL AND m.invite_status IN ( {$holders} )
+				ORDER BY m.id ASC",
+				array_merge( array( $team_id, $tenant_id ), $states )
+			),
+			ARRAY_A
+		);
+		$rows    = is_array( $rows ) ? array_values( $rows ) : array();
+		$order   = array(
+			Eligibility::ROLE_CAPTAIN => 0,
+			Eligibility::ROLE_PLAYER2 => 1,
+			Eligibility::ROLE_RESERVE => 2,
+		);
+		usort(
+			$rows,
+			static fn( array $a, array $b ): int => array( $order[ $a['role'] ] ?? 9, (int) $a['id'] ) <=> array( $order[ $b['role'] ] ?? 9, (int) $b['id'] )
+		);
+		return $rows;
+	}
+
+	/**
+	 * Rule problems with the roster as it stands (joined members only).
+	 *
+	 * @param int                            $team_id   Team.
+	 * @param int                            $tenant_id Tenant.
+	 * @param list<array<string,mixed>>|null $members Roster to check instead of the stored one.
+	 * @return list<array{code: string, message: string, player_id: int}>
+	 */
+	public static function roster_issues( int $team_id, int $tenant_id = 1, ?array $members = null ): array {
+		$team = self::get( $team_id, $tenant_id );
+		if ( null === $team ) {
+			return array();
+		}
+		$start = TournamentRepository::start_date( (int) $team['tournament_id'], $tenant_id );
+		return Eligibility::roster_issues( $members ?? self::members( $team_id, true, $tenant_id ), $start );
+	}
+
+	/**
+	 * Invites someone by email. Nothing is sent here; the caller sends the link.
+	 *
+	 * @param int    $team_id              Team.
+	 * @param string $email                Invitee's email.
+	 * @param string $role                 player2 or reserve.
+	 * @param int    $guardian_of_player_id Player this invitee is the parent or guardian of, or 0.
+	 * @param int    $tenant_id            Tenant.
+	 * @return array{member_id: int, token: string}|WP_Error The token is shown once and never stored.
+	 */
+	public static function invite( int $team_id, string $email, string $role, int $guardian_of_player_id = 0, int $tenant_id = 1 ): array|WP_Error {
+		global $wpdb;
+
+		$team = self::get( $team_id, $tenant_id );
+		if ( null === $team || in_array( $team['status'], array( self::WITHDRAWN, 'dq' ), true ) ) {
+			return new WP_Error( 'cgc_team_closed', __( 'That team is no longer taking players.', 'cgc' ) );
+		}
+		if ( ! is_email( $email ) ) {
+			return new WP_Error( 'cgc_bad_email', __( 'Enter a valid email address.', 'cgc' ) );
+		}
+		if ( ! in_array( $role, array( Eligibility::ROLE_PLAYER2, Eligibility::ROLE_RESERVE ), true ) ) {
+			return new WP_Error( 'cgc_bad_role', __( 'Choose second player or reserve.', 'cgc' ) );
+		}
+
+		$current = self::members( $team_id, false, $tenant_id );
+		$taken   = 0;
+		foreach ( $current as $member ) {
+			if ( strtolower( (string) ( $member['invite_email'] ?? '' ) ) === strtolower( $email ) || strtolower( (string) ( $member['user_email'] ?? '' ) ) === strtolower( $email ) ) {
+				return new WP_Error( 'cgc_already_invited', __( 'That person is already on this team or has an invite waiting.', 'cgc' ) );
+			}
+			if ( $member['role'] === $role ) {
+				++$taken;
+			}
+		}
+		$limit = Eligibility::ROLE_PLAYER2 === $role ? 1 : Eligibility::MAX_RESERVES;
+		if ( $taken >= $limit ) {
+			return new WP_Error( 'cgc_role_full', Eligibility::ROLE_PLAYER2 === $role ? __( 'The second player place is already taken or has an invite waiting.', 'cgc' ) : __( 'Both reserve places are already taken or have an invite waiting.', 'cgc' ) );
+		}
+
+		$user = get_user_by( 'email', $email );
+		if ( false !== $user ) {
+			$player = PlayerRepository::get_by_user( (int) $user->ID, $tenant_id );
+			if ( null !== $player && null !== self::for_player( (int) $player['id'], (int) $team['tournament_id'], $tenant_id ) ) {
+				return self::already_on_team( true );
+			}
+		}
+
+		$token    = bin2hex( random_bytes( 32 ) );
+		$inserted = $wpdb->insert(
+			Schema::table( 'team_members' ),
+			self::base_row( $tenant_id ) + array(
+				'tournament_id'         => (int) $team['tournament_id'],
+				'team_id'               => $team_id,
+				'role'                  => $role,
+				'guardian_of_player_id' => $guardian_of_player_id > 0 ? $guardian_of_player_id : null,
+				'invite_email'          => strtolower( $email ),
+				'invite_token_hash'     => hash( 'sha256', $token ),
+				'invite_status'         => self::INVITED,
+			)
+		);
+		if ( false === $inserted ) {
+			return self::db_error();
+		}
+		return array(
+			'member_id' => (int) $wpdb->insert_id,
+			'token'     => $token,
+		);
+	}
+
+	/**
+	 * Finds a waiting invite by the token from its link.
+	 *
+	 * @param string $token     Token from the link.
+	 * @param int    $tenant_id Tenant.
+	 * @return array<string, mixed>|null The member row, with the team's name as team_name.
+	 */
+	public static function find_invite( string $token, int $tenant_id = 1 ): ?array {
+		global $wpdb;
+
+		if ( 1 !== preg_match( '/^[a-f0-9]{64}$/', $token ) ) {
+			return null;
+		}
+		$hash    = hash( 'sha256', $token );
+		$members = Schema::table( 'team_members' );
+		$teams   = Schema::table( 'teams' );
+		$row     = $wpdb->get_row(
+			$wpdb->prepare(
+				"SELECT m.*, t.name AS team_name, t.status AS team_status FROM {$members} m INNER JOIN {$teams} t ON t.id = m.team_id
+				WHERE m.invite_token_hash = %s AND m.invite_status = %s AND m.tenant_id = %d",
+				$hash,
+				self::INVITED,
+				$tenant_id
+			),
+			ARRAY_A
+		);
+		if ( ! is_array( $row ) || ! hash_equals( (string) $row['invite_token_hash'], $hash ) ) {
+			return null;
+		}
+		return $row;
+	}
+
+	/**
+	 * Accepts a waiting invite for a player.
+	 *
+	 * @param int $member_id Invite (team_members row).
+	 * @param int $player_id Player accepting.
+	 * @param int $tenant_id Tenant.
+	 * @return true|WP_Error
+	 */
+	public static function accept( int $member_id, int $player_id, int $tenant_id = 1 ): bool|WP_Error {
+		global $wpdb;
+
+		$table  = Schema::table( 'team_members' );
+		$member = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d AND tenant_id = %d", $member_id, $tenant_id ), ARRAY_A );
+		$player = PlayerRepository::get( $player_id, $tenant_id );
+		if ( ! is_array( $member ) || self::INVITED !== $member['invite_status'] || null === $player ) {
+			return new WP_Error( 'cgc_invite_gone', __( 'That invite is no longer waiting.', 'cgc' ) );
+		}
+		$team = self::get( (int) $member['team_id'], $tenant_id );
+		if ( null === $team || in_array( $team['status'], array( self::WITHDRAWN, 'dq' ), true ) ) {
+			return new WP_Error( 'cgc_team_closed', __( 'That team is no longer taking players.', 'cgc' ) );
+		}
+		if ( null !== self::for_player( $player_id, (int) $member['tournament_id'], $tenant_id ) ) {
+			return self::already_on_team();
+		}
+
+		$start  = TournamentRepository::start_date( (int) $member['tournament_id'], $tenant_id );
+		$issues = Eligibility::player_issues( (string) ( $player['dob'] ?? '' ), $start );
+		if ( array() !== $issues ) {
+			return new WP_Error( 'cgc_' . $issues[0]['code'], $issues[0]['message'] );
+		}
+
+		$joined = array_filter(
+			self::members( (int) $member['team_id'], true, $tenant_id ),
+			static fn( array $m ): bool => $m['role'] === $member['role']
+		);
+		$limit  = Eligibility::ROLE_PLAYER2 === $member['role'] ? 1 : Eligibility::MAX_RESERVES;
+		if ( count( $joined ) >= $limit ) {
+			return new WP_Error( 'cgc_role_full', __( 'That place on the team has been filled.', 'cgc' ) );
+		}
+
+		$suppress = $wpdb->suppress_errors( true );
+		$updated  = $wpdb->update(
+			$table,
+			array(
+				'player_id'         => $player_id,
+				'active_player_id'  => $player_id,
+				'invite_status'     => self::ACCEPTED,
+				'invite_token_hash' => '',
+				'joined_at'         => Clock::mysql(),
+				'updated_at'        => Clock::mysql(),
+			),
+			array(
+				'id'            => $member_id,
+				'tenant_id'     => $tenant_id,
+				'invite_status' => self::INVITED,
+			)
+		);
+		$wpdb->suppress_errors( $suppress );
+		if ( 1 !== $updated ) {
+			// The unique key refused it (another team won a race) or the invite changed meanwhile.
+			return self::already_on_team();
+		}
+
+		if ( (int) $member['guardian_of_player_id'] > 0 ) {
+			PlayerRepository::update( (int) $member['guardian_of_player_id'], array( 'guardian_player_id' => $player_id ), $tenant_id );
+		}
+		return true;
+	}
+
+	/**
+	 * Declines a waiting invite.
+	 *
+	 * @param int $member_id Invite (team_members row).
+	 * @param int $tenant_id Tenant.
+	 */
+	public static function decline( int $member_id, int $tenant_id = 1 ): bool {
+		return self::close_invite( $member_id, self::DECLINED, $tenant_id );
+	}
+
+	/**
+	 * Takes a member off the team or cancels a waiting invite. The captain cannot be removed.
+	 * A removal that would leave the team breaking a rule it was not already breaking is refused.
+	 *
+	 * @param int $member_id Member (team_members row).
+	 * @param int $tenant_id Tenant.
+	 * @return true|WP_Error
+	 */
+	public static function remove( int $member_id, int $tenant_id = 1 ): bool|WP_Error {
+		global $wpdb;
+
+		$table  = Schema::table( 'team_members' );
+		$member = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d AND tenant_id = %d", $member_id, $tenant_id ), ARRAY_A );
+		if ( ! is_array( $member ) || null !== $member['left_at'] || ! in_array( $member['invite_status'], array( self::ACCEPTED, self::INVITED ), true ) ) {
+			return new WP_Error( 'cgc_member_gone', __( 'That person is not on the team.', 'cgc' ) );
+		}
+		if ( Eligibility::ROLE_CAPTAIN === $member['role'] ) {
+			return new WP_Error( 'cgc_captain_stays', __( 'The captain cannot be removed.', 'cgc' ) );
+		}
+
+		if ( self::ACCEPTED === $member['invite_status'] ) {
+			$team_id   = (int) $member['team_id'];
+			$before    = self::members( $team_id, true, $tenant_id );
+			$remaining = array_values( array_filter( $before, static fn( array $m ): bool => (int) $m['id'] !== $member_id ) );
+			$known     = array();
+			foreach ( self::roster_issues( $team_id, $tenant_id, $before ) as $issue ) {
+				$known[ $issue['code'] . ':' . $issue['player_id'] ] = true;
+			}
+			foreach ( self::roster_issues( $team_id, $tenant_id, $remaining ) as $issue ) {
+				if ( ! isset( $known[ $issue['code'] . ':' . $issue['player_id'] ] ) ) {
+					return new WP_Error( 'cgc_removal_breaks_rule', $issue['message'] );
+				}
+			}
+		}
+
+		$now  = Clock::mysql();
+		$done = $wpdb->update(
+			$table,
+			array(
+				'invite_status'     => self::REMOVED,
+				'invite_token_hash' => '',
+				'active_player_id'  => null,
+				'left_at'           => $now,
+				'updated_at'        => $now,
+			),
+			array(
+				'id'        => $member_id,
+				'tenant_id' => $tenant_id,
+			)
+		);
+		return false === $done ? self::db_error() : true;
+	}
+
+	/**
+	 * Withdraws a team and frees its players to join another team. Waiting invites are cancelled.
+	 *
+	 * @param int $team_id   Team.
+	 * @param int $tenant_id Tenant.
+	 */
+	public static function withdraw( int $team_id, int $tenant_id = 1 ): bool {
+		global $wpdb;
+
+		$now     = Clock::mysql();
+		$members = Schema::table( 'team_members' );
+		$freed   = $wpdb->query(
+			$wpdb->prepare(
+				"UPDATE {$members} SET invite_status = %s, invite_token_hash = '', active_player_id = NULL, left_at = %s, updated_at = %s
+				WHERE team_id = %d AND tenant_id = %d AND left_at IS NULL AND invite_status IN ( %s, %s )",
+				self::REMOVED,
+				$now,
+				$now,
+				$team_id,
+				$tenant_id,
+				self::ACCEPTED,
+				self::INVITED
+			)
+		);
+		if ( false === $freed ) {
+			return false;
+		}
+		return self::set_status( $team_id, self::WITHDRAWN, $tenant_id );
+	}
+
+	/**
+	 * Sets a team's status.
+	 *
+	 * @param int    $team_id   Team.
+	 * @param string $status    New status.
+	 * @param int    $tenant_id Tenant.
+	 */
+	public static function set_status( int $team_id, string $status, int $tenant_id = 1 ): bool {
+		global $wpdb;
+
+		$where = array(
+			'id'        => $team_id,
+			'tenant_id' => $tenant_id,
+		);
+		$row   = array(
+			'status'     => $status,
+			'updated_at' => Clock::mysql(),
+		);
+		if ( self::PAID === $status ) {
+			$row['paid_at'] = Clock::mysql();
+		}
+		return false !== $wpdb->update( Schema::table( 'teams' ), $row, $where );
+	}
+
+	/**
+	 * Teams of a tournament for the admin table, with captain, location, payment and handicap state.
+	 *
+	 * @param int $tournament_id Tournament.
+	 * @param int $tenant_id     Tenant.
+	 * @return list<array<string, mixed>> Rows with id, name, status, group_id, captain_name, location, payment_status, verified_core.
+	 */
+	public static function list_for_admin( int $tournament_id, int $tenant_id = 1 ): array {
+		global $wpdb;
+
+		$teams    = Schema::table( 'teams' );
+		$players  = Schema::table( 'players' );
+		$loc      = Schema::table( 'locations' );
+		$payments = Schema::table( 'payments' );
+		$members  = Schema::table( 'team_members' );
+		$rows     = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT t.id, t.name, t.status, t.group_id, t.paid_at, cp.display_name AS captain_name, l.country, l.city,
+					( SELECT p.status FROM {$payments} p WHERE p.team_id = t.id AND p.tenant_id = t.tenant_id ORDER BY p.id DESC LIMIT 1 ) AS payment_status,
+					( SELECT COUNT(*) FROM {$members} m INNER JOIN {$players} pl ON pl.id = m.player_id
+						WHERE m.team_id = t.id AND m.role IN ( 'captain', 'player2' ) AND m.invite_status = 'accepted' AND m.left_at IS NULL
+						AND pl.verification_status = 'verified' ) AS verified_core
+				FROM {$teams} t
+				LEFT JOIN {$players} cp ON cp.id = t.captain_player_id
+				LEFT JOIN {$loc} l ON l.id = t.location_id
+				WHERE t.tournament_id = %d AND t.tenant_id = %d
+				ORDER BY t.id ASC",
+				$tournament_id,
+				$tenant_id
+			),
+			ARRAY_A
+		);
+		return is_array( $rows ) ? array_values( $rows ) : array();
+	}
+
+	/**
+	 * Marks an invite declined or removed and clears its token.
+	 *
+	 * @param int    $member_id Invite.
+	 * @param string $status    New invite status.
+	 * @param int    $tenant_id Tenant.
+	 */
+	private static function close_invite( int $member_id, string $status, int $tenant_id ): bool {
+		global $wpdb;
+
+		$now  = Clock::mysql();
+		$done = $wpdb->update(
+			Schema::table( 'team_members' ),
+			array(
+				'invite_status'     => $status,
+				'invite_token_hash' => '',
+				'updated_at'        => $now,
+			),
+			array(
+				'id'            => $member_id,
+				'tenant_id'     => $tenant_id,
+				'invite_status' => self::INVITED,
+			)
+		);
+		return 1 === $done;
+	}
+
+	/**
+	 * The "one team per player" error.
+	 *
+	 * @param bool $invitee Whether the person being invited is the one already on a team.
+	 */
+	private static function already_on_team( bool $invitee = false ): WP_Error {
+		return new WP_Error(
+			'cgc_already_on_team',
+			$invitee
+				? __( 'That person is already on a team in this tournament. A player can only be on one team.', 'cgc' )
+				: __( 'You are already on a team in this tournament. A player can only be on one team.', 'cgc' )
+		);
+	}
+
+	/**
+	 * A database error.
+	 */
+	private static function db_error(): WP_Error {
+		return new WP_Error( 'cgc_db_error', __( 'The database could not save that.', 'cgc' ) );
+	}
+
+	/**
+	 * Columns every row shares.
+	 *
+	 * @param int $tenant_id Tenant.
+	 * @return array<string, mixed>
+	 */
+	private static function base_row( int $tenant_id ): array {
+		$now = Clock::mysql();
+		return array(
+			'tenant_id'  => $tenant_id,
+			'created_at' => $now,
+			'updated_at' => $now,
+			'is_demo'    => DemoMode::enabled() ? 1 : 0,
+		);
+	}
+}

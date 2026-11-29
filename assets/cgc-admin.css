@@ -1,0 +1,5 @@
+/* Full-width chrome for the CGC screens, as the BlueWorx admin design system documents. */
+.wrap.bw-wrap { margin: 0; }
+body.cgc-admin #wpcontent { padding-left: 0; }
+body.cgc-admin #wpbody-content { padding-bottom: 0; }
+body.cgc-admin #wpfooter { display: none; }

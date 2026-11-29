@@ -88,7 +88,7 @@ final class Installer {
 
 		Roles::sync();
 
-		if ( ! self::schema_is_complete() || ! self::ensure_default_tenant() ) {
+		if ( ! self::schema_is_complete() || ! self::ensure_default_tenant() || 0 === TournamentRepository::ensure_default() ) {
 			return false;
 		}
 
