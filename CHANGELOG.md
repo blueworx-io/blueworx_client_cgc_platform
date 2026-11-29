@@ -2,6 +2,8 @@
 
 ## 0.3.0
 
+- Review fixes, round 6 (same version): the invite page only names a guardian when accepting would really set them (they are still on the team and the invitee has none there). A refund now withdraws the team first and stops with an error if that fails, leaving the payment as paid and writing no audit row, so it can be tried again.
+
 - Review fixes, round 5 (same version): a parent or guardian invited for a player who has left the team before the parent answered is no longer set as that player's guardian when they accept.
 
 - Review fixes, round 4 (same version): a guardian named on an invite is saved only for an invitee under 18 and never replaces a guardian already on the team; the invitee sees the named person before accepting, and the team list shows each under-18's guardian.

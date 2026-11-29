@@ -221,7 +221,11 @@ final class PortalView {
 			/* translators: 1: team name, 2: role. */
 			sprintf( __( 'You are invited to join %1$s as %2$s.', 'cgc' ), (string) $invite['team_name'], $role )
 		) . '</p>';
-		$named = (int) $invite['intended_guardian_id'] > 0 ? PlayerRepository::get( (int) $invite['intended_guardian_id'] ) : null;
+		// Only name the guardian when accepting would really set them (the same check accept() makes).
+		$viewer = is_user_logged_in() ? PlayerRepository::get_by_user( get_current_user_id() ) : null;
+		$named  = (int) $invite['intended_guardian_id'] > 0 && TeamRepository::named_guardian_applies( $invite, (int) ( $viewer['guardian_player_id'] ?? 0 ) )
+			? PlayerRepository::get( (int) $invite['intended_guardian_id'] )
+			: null;
 		if ( null !== $named ) {
 			echo '<p class="cgc-portal__note">' . esc_html(
 				/* translators: %s: name of a player on the team. */

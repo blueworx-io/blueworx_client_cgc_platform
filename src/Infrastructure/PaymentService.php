@@ -172,6 +172,12 @@ final class PaymentService {
 			return new WP_Error( 'cgc_refund_failed', __( 'The refund did not go through. Nothing was changed.', 'cgc' ) );
 		}
 
+		// Withdraw the team first. If that fails the payment stays paid, so the refund can be tried again
+		// and the audit row never says something that did not happen.
+		if ( ! TeamRepository::withdraw( $team_id, $tenant_id ) ) {
+			return new WP_Error( 'cgc_withdraw_failed', __( 'The team could not be withdrawn, so the payment was left as paid. Try the refund again.', 'cgc' ) );
+		}
+
 		// Only a payment that is still paid can be refunded, so two admins cannot refund it twice.
 		$now     = Clock::mysql();
 		$changed = $wpdb->update(
@@ -191,7 +197,6 @@ final class PaymentService {
 		if ( 1 !== $changed ) {
 			return new WP_Error( 'cgc_not_refundable', __( 'Only a paid payment can be refunded.', 'cgc' ) );
 		}
-		TeamRepository::withdraw( $team_id, $tenant_id );
 
 		$after = array(
 			'payment' => array(

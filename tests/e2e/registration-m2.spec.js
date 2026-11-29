@@ -262,6 +262,39 @@ test( 'a parent invited for a player who has since left the team is not made tha
 	expect( Number( kidRow.guardian_player_id || 0 ) ).toBe( 0 );
 } );
 
+test( 'an invite page only names a guardian who is still on the team', async ( { browser, baseURL } ) => {
+	const captain = await playerPage( browser, baseURL, 'cap4' );
+	await signUp( captain, { name: 'Cap Four', email: mail( 'cap4' ), dob: '1980-01-01' } );
+	await createTeam( captain, `Team Cap4 ${ uniq }` );
+	await captain.fill( '#cgc-iv-email', mail( 'gee4' ) );
+	await captain.selectOption( '#cgc-iv-role', 'player2' );
+	await captain.getByRole( 'button', { name: 'Send invite' } ).click();
+	const geeLink = await captain.locator( '.cgc-portal__invite-link' ).inputValue();
+	const gee = await playerPage( browser, baseURL, 'gee4' );
+	await signUp( gee, { name: 'Gee Four', email: mail( 'gee4' ), dob: '1980-03-03', url: geeLink } );
+	await gee.getByRole( 'button', { name: 'Accept' } ).click();
+	await expect( gee.locator( '.cgc-portal__notice--success' ) ).toContainText( 'You have joined the team' );
+
+	await captain.goto( S.portal );
+	await captain.fill( '#cgc-iv-email', mail( 'kid4' ) );
+	await captain.selectOption( '#cgc-iv-role', 'reserve' );
+	await captain.selectOption( '#cgc-iv-guardian-is', { label: 'Gee Four' } );
+	await captain.getByRole( 'button', { name: 'Send invite' } ).click();
+	const kidLink = await captain.locator( '.cgc-portal__invite-link' ).inputValue();
+
+	// While the named person is on the team the invite page names them.
+	const kid = await playerPage( browser, baseURL, 'kid4' );
+	await signUp( kid, { name: 'Kid Four', email: mail( 'kid4' ), dob: '2010-09-09', url: kidLink } );
+	await expect( kid.locator( '.cgc-portal__note' ) ).toContainText( 'Gee Four is your parent or guardian' );
+
+	// Once they have left it does not, as accepting would not set them.
+	await captain.locator( '.cgc-portal__members li', { hasText: 'Gee Four' } ).getByRole( 'button', { name: 'Remove' } ).click();
+	await expect( captain.locator( '.cgc-portal__notice--success' ) ).toContainText( 'Removed from the team' );
+	await kid.goto( kidLink );
+	await expect( kid.getByRole( 'button', { name: 'Accept' } ) ).toBeVisible();
+	await expect( kid.locator( '.cgc-portal__note' ) ).toHaveCount( 0 );
+} );
+
 test( 'a player cannot be on a second team', async ( { browser, baseURL } ) => {
 	const b = await playerPage( browser, baseURL, 'b' );
 	await signUp( b, { name: 'Bea Captain', email: mail( 'b' ) } );
@@ -567,4 +600,16 @@ test( 'a refund writes an audit row, changes the status and frees the players', 
 	const captain = S.pages.a;
 	await captain.goto( S.portal );
 	await expect( captain.locator( '#cgc-tc-name' ) ).toBeVisible();
+} );
+
+test( 'a refund whose team withdrawal fails changes nothing and writes no audit row', async ( { page } ) => {
+	await login( page );
+	const before = await adminFind( page, S.teamMinor );
+	expect( before.payment.status ).toBe( 'paid' );
+	const result = await ( await page.request.get( `/?cgc_test_m2=refund_withdraw_fails&id=${ before.payment.id }` ) ).json();
+	expect( result.code ).toBe( 'cgc_withdraw_failed' );
+	const after = await adminFind( page, S.teamMinor );
+	expect( after.payment.status ).toBe( 'paid' );
+	expect( after.team.status ).toBe( before.team.status );
+	expect( ( await ( await page.request.get( `/?cgc_test_m2=audit&entity=payment&id=${ before.payment.id }` ) ).json() ) ).toHaveLength( 0 );
 } );

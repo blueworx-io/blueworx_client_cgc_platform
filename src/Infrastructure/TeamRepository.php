@@ -351,15 +351,13 @@ final class TeamRepository {
 			}
 			$after[] = $existing;
 		}
-		// A guardian named on the invite only counts for a player under 18, and never replaces a guardian
-		// who is already on this team. The invitee sees the name before accepting.
+		// A guardian named on the invite only counts for a player under 18 (see named_guardian_applies).
 		$joined_ids = array_map( 'intval', array_column( $before, 'player_id' ) );
 		$own        = (int) ( $player['guardian_player_id'] ?? 0 );
-		$intended   = (int) $member['intended_guardian_id'];
 		$age        = Eligibility::age_on( (string) ( $player['dob'] ?? '' ), $start );
 		$chosen     = $own;
-		if ( null !== $age && $age < Eligibility::ADULT_AGE && $intended > 0 && in_array( $intended, $joined_ids, true ) && ! in_array( $own, $joined_ids, true ) ) {
-			$chosen = $intended;
+		if ( null !== $age && $age < Eligibility::ADULT_AGE && self::named_guardian_applies( $member, $own, $tenant_id ) ) {
+			$chosen = (int) $member['intended_guardian_id'];
 		}
 		$after[] = array(
 			'player_id'          => $player_id,
@@ -405,6 +403,23 @@ final class TeamRepository {
 		}
 		self::recheck_approval( (int) $member['team_id'], $tenant_id );
 		return true;
+	}
+
+	/**
+	 * Whether the guardian named on an invite would be set if the invite were accepted now: the named
+	 * player is still on the team, and the invitee has no guardian on the team already.
+	 *
+	 * @param array<string, mixed> $invite       Invite (team_members row).
+	 * @param int                  $own_guardian Guardian already saved on the invitee's profile, or 0.
+	 * @param int                  $tenant_id    Tenant.
+	 */
+	public static function named_guardian_applies( array $invite, int $own_guardian, int $tenant_id = 1 ): bool {
+		$named = (int) ( $invite['intended_guardian_id'] ?? 0 );
+		if ( $named <= 0 ) {
+			return false;
+		}
+		$joined = array_map( 'intval', array_column( self::members( (int) $invite['team_id'], true, $tenant_id ), 'player_id' ) );
+		return in_array( $named, $joined, true ) && ! in_array( $own_guardian, $joined, true );
 	}
 
 	/**

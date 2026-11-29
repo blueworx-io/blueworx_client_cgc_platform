@@ -204,6 +204,15 @@ add_action( 'init', function () {
 		$result = $teams::remove( $member );
 		$status = $team ? $wpdb->get_var( $wpdb->prepare( "SELECT status FROM {$wpdb->prefix}cgc_teams WHERE id = %d", $team['id'] ) ) : '';
 		$out    = array( 'team_id' => $team ? (int) $team['id'] : 0, 'removed' => true === $result, 'status' => $status );
+	} elseif ( 'refund_withdraw_fails' === $mode ) {
+		// Makes the statement that frees the team's players fail, then refunds.
+		add_filter( 'query', static function ( $sql ) {
+			return ( false !== strpos( $sql, 'cgc_team_members' ) && false !== strpos( $sql, 'active_player_id = NULL' ) ) ? 'SELECT * FROM cgc_test_no_such_table' : $sql;
+		} );
+		$suppress = $wpdb->suppress_errors( true );
+		$result   = \CGC\Championship\Infrastructure\PaymentService::refund( absint( $_GET['id'] ?? 0 ), 'Withdraw test' );
+		$wpdb->suppress_errors( $suppress );
+		$out      = array( 'code' => is_wp_error( $result ) ? $result->get_error_code() : 'refunded' );
 	} elseif ( 'refund_no_reason' === $mode ) {
 		$result = \CGC\Championship\Infrastructure\PaymentService::refund( absint( $_GET['id'] ?? 0 ), '   ' );
 		$out    = array( 'code' => is_wp_error( $result ) ? $result->get_error_code() : 'refunded' );
