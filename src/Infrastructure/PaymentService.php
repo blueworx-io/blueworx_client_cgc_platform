@@ -143,6 +143,28 @@ final class PaymentService {
 		if ( '' === $reason ) {
 			return new WP_Error( 'cgc_reason_required', __( 'Give a reason for the refund.', 'cgc' ) );
 		}
+		// One refund of a payment at a time, from the check to the save, so the provider is never asked twice.
+		$lock = 'refund_' . $payment_id;
+		if ( ! Db::lock( $lock ) ) {
+			return new WP_Error( 'cgc_refund_busy', __( 'Another refund of this payment is in progress, or the database would not give the lock. Nothing was changed. Try again in a moment.', 'cgc' ) );
+		}
+		try {
+			return self::refund_locked( $payment_id, $reason, $gateway, $tenant_id );
+		} finally {
+			Db::unlock( $lock );
+		}
+	}
+
+	/**
+	 * The refund itself, run while the payment's lock is held.
+	 *
+	 * @param int                 $payment_id Payment.
+	 * @param string              $reason     Why.
+	 * @param PaymentGateway|null $gateway    Gateway to use.
+	 * @param int                 $tenant_id  Tenant.
+	 * @return array<string, mixed>|WP_Error
+	 */
+	private static function refund_locked( int $payment_id, string $reason, ?PaymentGateway $gateway, int $tenant_id ): array|WP_Error {
 		$payment = self::get( $payment_id, $tenant_id );
 		if ( null === $payment ) {
 			return new WP_Error( 'cgc_payment_missing', __( 'That payment could not be found.', 'cgc' ) );
@@ -167,8 +189,15 @@ final class PaymentService {
 
 		// A refund the provider made but the site could not save is remembered, so trying again saves it
 		// without asking the provider to refund a second time.
-		$ref = self::unsaved_refund_ref( $payment_id, $tenant_id );
-		if ( '' === $ref ) {
+		$ref   = self::unsaved_refund_ref( $payment_id, $tenant_id );
+		$asked = '' === $ref;
+		if ( $asked ) {
+			// Check the save can work before any money moves: a site that cannot start a transaction would
+			// otherwise refund and then fail every retry.
+			if ( ! Db::begin( array( 'payments', 'teams', 'team_members', 'audit_log' ) ) ) {
+				return new WP_Error( 'cgc_refund_cannot_save', __( 'The database cannot save a refund safely right now (its tables cannot roll back). Nothing was refunded or changed.', 'cgc' ) );
+			}
+			Db::rollback();
 			$gateway = $gateway ?? self::gateway();
 			$result  = $gateway->refund( (string) $payment['provider_ref'], $amount, $reason );
 			if ( GatewayResult::REFUNDED !== $result->status ) {
@@ -191,9 +220,27 @@ final class PaymentService {
 		$saved = self::save_refund( $payment_id, $team_id, $amount, $reason, $before, $after, $tenant_id );
 		if ( true !== $saved ) {
 			if ( 'cgc_not_refundable' === $saved->get_error_code() ) {
+				if ( $asked ) {
+					// The payment stopped being paid while the provider was asked (only possible without the lock).
+					// Keep the reference so the second provider refund can be found.
+					AuditLogger::log( 'payment.refund_duplicate', 'payment', $payment_id, $reason, $before, $after, $tenant_id );
+				}
 				return $saved;
 			}
-			AuditLogger::log( 'payment.refund_unsaved', 'payment', $payment_id, $reason, $before, $after, $tenant_id );
+			// Remember the provider's reference in two places, the audit log and an option, so that Refund again
+			// finds it. If neither could be written, say so, because a retry would refund a second time.
+			$remembered = false !== AuditLogger::log( 'payment.refund_unsaved', 'payment', $payment_id, $reason, $before, $after, $tenant_id );
+			$remembered = update_option( self::unsaved_option( $payment_id ), $ref, false ) || $remembered;
+			if ( ! $remembered ) {
+				return new WP_Error(
+					'cgc_refund_not_saved_manual',
+					sprintf(
+						/* translators: %s: the provider's refund reference. */
+						__( 'The provider refunded the money (reference %s) but the site could not save it or note it. Do NOT use Refund again, as that would refund a second time. Write the reference down and ask the developer to record it.', 'cgc' ),
+						$ref
+					)
+				);
+			}
 			return new WP_Error(
 				'cgc_refund_not_saved',
 				sprintf(
@@ -203,6 +250,7 @@ final class PaymentService {
 				)
 			);
 		}
+		delete_option( self::unsaved_option( $payment_id ) );
 
 		return self::get( $payment_id, $tenant_id ) ?? $payment;
 	}
@@ -253,6 +301,15 @@ final class PaymentService {
 	}
 
 	/**
+	 * Name of the option that keeps the reference of a refund that was made but not saved.
+	 *
+	 * @param int $payment_id Payment.
+	 */
+	private static function unsaved_option( int $payment_id ): string {
+		return 'cgc_unsaved_refund_' . $payment_id;
+	}
+
+	/**
 	 * The provider's refund reference of a refund that was made but not saved, or an empty string.
 	 *
 	 * @param int $payment_id Payment.
@@ -260,6 +317,11 @@ final class PaymentService {
 	 */
 	private static function unsaved_refund_ref( int $payment_id, int $tenant_id ): string {
 		global $wpdb;
+
+		$noted = get_option( self::unsaved_option( $payment_id ), '' );
+		if ( is_string( $noted ) && '' !== $noted ) {
+			return $noted;
+		}
 
 		$table = Schema::table( 'audit_log' );
 		$json  = $wpdb->get_var(

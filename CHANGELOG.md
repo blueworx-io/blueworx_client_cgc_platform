@@ -2,6 +2,7 @@
 
 ## 0.3.0
 
+- Review fixes, round 7 (same version): a refund takes a lock per payment, so two organisers cannot ask the provider twice, and it checks the database can save a refund before any money moves. The provider's reference of an unsaved refund is kept in the audit log and in an option; if neither can be written the organiser is told not to refund again and given the reference.
 - Review fixes, round 6 (same version): the invite page only names a guardian when accepting would really set them (they are still on the team and the invitee has none there). A refund saves the payment, the team withdrawal and the audit row in one transaction. If that fails after the provider refunded, nothing is half saved, a `payment.refund_unsaved` audit row keeps the provider's reference, the organiser is told the money was refunded, and Refund again saves it without a second provider refund.
 
 - Review fixes, round 5 (same version): a parent or guardian invited for a player who has left the team before the parent answered is no longer set as that player's guardian when they accept.

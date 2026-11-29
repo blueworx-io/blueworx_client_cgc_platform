@@ -602,6 +602,16 @@ test( 'a refund writes an audit row, changes the status and frees the players', 
 	await expect( captain.locator( '#cgc-tc-name' ) ).toBeVisible();
 } );
 
+test( 'a refund that cannot be saved or noted tells the organiser not to refund again', async ( { page } ) => {
+	await login( page );
+	const before = await adminFind( page, S.teamMinor );
+	expect( before.payment.status ).toBe( 'paid' );
+	const result = await ( await page.request.get( `/?cgc_test_m2=refund_nothing_saved&id=${ before.payment.id }` ) ).json();
+	expect( result.code ).toBe( 'cgc_refund_not_saved_manual' );
+	expect( ( await adminFind( page, S.teamMinor ) ).payment.status ).toBe( 'paid' );
+	expect( ( await ( await page.request.get( `/?cgc_test_m2=audit&entity=payment&id=${ before.payment.id }` ) ).json() ) ).toHaveLength( 0 );
+} );
+
 test( 'a refund the provider made but the site could not save is recorded, and trying again saves it without a second refund', async ( { page } ) => {
 	await login( page );
 	const before = await adminFind( page, S.teamMinor );
