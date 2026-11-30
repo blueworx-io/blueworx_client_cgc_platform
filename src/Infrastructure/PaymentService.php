@@ -565,14 +565,16 @@ final class PaymentService {
 
 	/**
 	 * SQL that is true for a payment that really holds money: marked paid, and not one the provider refunded
-	 * without the site being able to mark it (an audit row `payment.refund_unsaved`). Every screen and count
+	 * without the site being able to mark it (an audit row `payment.refund_unsaved`); or still pending but
+	 * taken by the provider and never saved or given back (an audit row `payment.charge_stuck`). Every screen and count
 	 * that asks "has this team paid" uses it, so they agree. The text has no placeholders and no input.
 	 *
 	 * @param string $alias Alias of the payments table in the query.
 	 */
 	public static function holds_money_sql( string $alias ): string {
 		$audit = Schema::table( 'audit_log' );
-		return "( {$alias}.status = 'paid' AND NOT EXISTS ( SELECT 1 FROM {$audit} ua WHERE ua.tenant_id = {$alias}.tenant_id AND ua.action = 'payment.refund_unsaved' AND ua.entity_type = 'payment' AND ua.entity_id = {$alias}.id ) )";
+		return "( ( {$alias}.status = 'paid' AND NOT EXISTS ( SELECT 1 FROM {$audit} ua WHERE ua.tenant_id = {$alias}.tenant_id AND ua.action = 'payment.refund_unsaved' AND ua.entity_type = 'payment' AND ua.entity_id = {$alias}.id ) )
+			OR ( {$alias}.status = 'pending' AND EXISTS ( SELECT 1 FROM {$audit} us WHERE us.tenant_id = {$alias}.tenant_id AND us.action = 'payment.charge_stuck' AND us.entity_type = 'payment' AND us.entity_id = {$alias}.id ) ) )";
 	}
 
 	/**
@@ -625,6 +627,9 @@ final class PaymentService {
 		if ( GatewayResult::PAID === $row['status'] && 1 !== (int) $row['holds_money'] ) {
 			// The provider gave this payment back; the site only could not mark it.
 			$row['status'] = GatewayResult::REFUNDED;
+		} elseif ( GatewayResult::PENDING === $row['status'] && 1 === (int) $row['holds_money'] ) {
+			// The provider took this payment; the site only could not mark it.
+			$row['status'] = GatewayResult::PAID;
 		}
 		unset( $row['holds_money'] );
 		return $row;
@@ -651,7 +656,7 @@ final class PaymentService {
 			),
 			ARRAY_A
 		);
-		$rows = is_array( $rows ) ? array_values( $rows ) : array();
+		$rows     = is_array( $rows ) ? array_values( $rows ) : array();
 		foreach ( $rows as $i => $row ) {
 			if ( GatewayResult::PENDING === $row['status'] ) {
 				// A stuck charge (taken, but the site could not save it) is listed as paid with its reference, so Refund is offered.
@@ -741,6 +746,10 @@ final class PaymentService {
 			self::save_status( $payment_id, GatewayResult::REFUNDED, $provider_ref, $tenant_id );
 			return new WP_Error( 'cgc_db_error', __( 'The database could not save that. The payment was given back, so nothing was charged. Try again.', 'cgc' ) );
 		}
+		if ( false === $kept ) {
+			// The audit row could not be written either: keep the reference in an option, so the team still cannot pay again.
+			add_option( self::stuck_option( $payment_id ), $provider_ref, '', false );
+		}
 		// Try once more to mark it paid, so it shows in the Payments list with a Refund button.
 		self::save_status( $payment_id, GatewayResult::PAID, $provider_ref, $tenant_id );
 		return new WP_Error(
@@ -767,7 +776,19 @@ final class PaymentService {
 		$json  = $wpdb->get_var( $wpdb->prepare( "SELECT after_json FROM {$audit} WHERE tenant_id = %d AND entity_type = 'payment' AND entity_id = %d AND action = 'payment.charge_stuck' ORDER BY id DESC LIMIT 1", $tenant_id, $payment_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table comes from the plugin.
 		$data  = is_string( $json ) ? json_decode( $json, true ) : null;
 		$ref   = is_array( $data ) && isset( $data['payment']['provider_ref'] ) ? (string) $data['payment']['provider_ref'] : '';
+		if ( '' === $ref ) {
+			$ref = (string) get_option( self::stuck_option( $payment_id ), '' );
+		}
 		return '' === $ref ? null : $ref;
+	}
+
+	/**
+	 * Name of the options row that keeps the reference of a stuck charge when no audit row could be written.
+	 *
+	 * @param int $payment_id Payment.
+	 */
+	private static function stuck_option( int $payment_id ): string {
+		return 'cgc_stuck_charge_' . $payment_id;
 	}
 
 	/**
@@ -782,7 +803,8 @@ final class PaymentService {
 
 		$payments = Schema::table( 'payments' );
 		$audit    = Schema::table( 'audit_log' );
-		$found    = $wpdb->get_var( $wpdb->prepare( "SELECT p.id FROM {$payments} p INNER JOIN {$audit} a ON a.tenant_id = p.tenant_id AND a.entity_type = 'payment' AND a.entity_id = p.id AND a.action = 'payment.charge_stuck' WHERE p.team_id = %d AND p.tenant_id = %d AND p.status IN ( 'pending', 'paid' ) LIMIT 1", $team_id, $tenant_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Tables come from the plugin.
+		$options  = $wpdb->options;
+		$found    = $wpdb->get_var( $wpdb->prepare( "SELECT p.id FROM {$payments} p WHERE p.team_id = %d AND p.tenant_id = %d AND p.status IN ( 'pending', 'paid' ) AND ( EXISTS ( SELECT 1 FROM {$audit} a WHERE a.tenant_id = p.tenant_id AND a.entity_type = 'payment' AND a.entity_id = p.id AND a.action = 'payment.charge_stuck' ) OR EXISTS ( SELECT 1 FROM {$options} o WHERE o.option_name = CONCAT( 'cgc_stuck_charge_', p.id ) ) ) LIMIT 1", $team_id, $tenant_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Tables come from the plugin.
 		return null !== $found && false !== $found;
 	}
 }

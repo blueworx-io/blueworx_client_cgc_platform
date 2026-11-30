@@ -455,18 +455,28 @@ add_action( 'init', function () {
 			$second   = $payments::checkout( $team, $captain );
 			$out['new_id']       = is_array( $second ) ? (int) $second['id'] : 0;
 			$out['after_paying'] = $view();
-		} elseif ( 'charge_unsaved' === $case || 'charge_unsaved_stuck' === $case ) {
+		} elseif ( 'charge_unsaved' === $case || 'charge_unsaved_stuck' === $case || 'charge_unsaved_nolog' === $case ) {
 			// The provider takes the money but the site cannot save that the payment is paid.
 			$cb       = $query_fails( static fn ( $sql ) => 0 === stripos( ltrim( $sql ), 'UPDATE' ) && false !== strpos( $sql, 'cgc_payments' ) && false !== strpos( $sql, "'paid'" ) );
+			$cb_log   = 'charge_unsaved_nolog' === $case ? $query_fails( static fn ( $sql ) => 0 === stripos( ltrim( $sql ), 'INSERT' ) && false !== strpos( $sql, 'cgc_audit_log' ) ) : null;
 			$suppress = $wpdb->suppress_errors( true );
 			$gateway  = $gw( 'charge_unsaved' === $case );
 			$result   = $payments::checkout( $team, $captain, $gateway );
 			$wpdb->suppress_errors( $suppress );
 			remove_filter( 'query', $cb );
+			if ( null !== $cb_log ) {
+				remove_filter( 'query', $cb_log );
+			}
 			$pay_id   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM {$wpdb->prefix}cgc_payments WHERE team_id = %d", $team ) );
 			$audit    = $wpdb->get_var( $wpdb->prepare( "SELECT after_json FROM {$wpdb->prefix}cgc_audit_log WHERE entity_type = 'payment' AND entity_id = %d AND action IN ( 'payment.charge_not_saved', 'payment.charge_stuck' )", $pay_id ) );
 			$out      = array( 'code' => $code( $result ), 'message' => is_wp_error( $result ) ? $result->get_error_message() : '', 'payment_status' => $payments::get( $pay_id )['status'], 'team_status' => $status(), 'provider_refunds' => $gateway->refunds, 'audit_ref' => json_decode( (string) $audit, true )['payment']['provider_ref'] ?? null );
+			if ( 'charge_unsaved_nolog' === $case ) {
+				$out['second_code'] = $code( $payments::checkout( $team, $captain ) );
+			}
 			if ( 'charge_unsaved_stuck' === $case ) {
+				$listed_team        = array_values( array_filter( $teams::list_for_admin( $tid ), static fn ( $row ) => (int) $row['id'] === $team ) );
+				$latest             = $payments::latest_for_team( $team );
+				$out['views']       = array( 'registrations' => $listed_team[0]['payment_status'] ?? null, 'latest' => $latest['status'] ?? null, 'funnel_paid' => \CGC\Championship\Infrastructure\FunnelReport::counts( $tid )['paid'] );
 				$out['second_code'] = $code( $payments::checkout( $team, $captain ) );
 				$listed             = array_values( array_filter( $payments::list_for_tournament( $tid ), static fn ( $row ) => (int) $row['id'] === $pay_id ) );
 				$out['listed']      = array( 'status' => $listed[0]['status'] ?? null, 'ref' => $listed[0]['provider_ref'] ?? null );

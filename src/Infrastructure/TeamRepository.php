@@ -641,7 +641,7 @@ final class TeamRepository {
 		$rows     = $wpdb->get_results(
 			$wpdb->prepare(
 				"SELECT t.id, t.name, t.status, t.group_id, t.paid_at, cp.display_name AS captain_name, l.country, l.city,
-					( SELECT CASE WHEN p.status = 'paid' AND NOT {$holds} THEN 'refunded' ELSE p.status END FROM {$payments} p WHERE p.team_id = t.id AND p.tenant_id = t.tenant_id ORDER BY {$holds} DESC, CASE WHEN {$holds} THEN p.id END ASC, p.id DESC LIMIT 1 ) AS payment_status,
+					( SELECT CASE WHEN p.status = 'paid' AND NOT {$holds} THEN 'refunded' WHEN p.status = 'pending' AND {$holds} THEN 'paid' ELSE p.status END FROM {$payments} p WHERE p.team_id = t.id AND p.tenant_id = t.tenant_id ORDER BY {$holds} DESC, CASE WHEN {$holds} THEN p.id END ASC, p.id DESC LIMIT 1 ) AS payment_status,
 					( SELECT COUNT(*) FROM {$members} m INNER JOIN {$players} pl ON pl.id = m.player_id
 						WHERE m.team_id = t.id AND m.role IN ( 'captain', 'player2' ) AND m.invite_status = 'accepted' AND m.left_at IS NULL
 						AND pl.verification_status = 'verified' ) AS verified_core

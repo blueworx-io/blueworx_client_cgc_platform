@@ -2,6 +2,8 @@
 
 ## 0.3.0
 
+- Review fixes, round 19 (same version): a stuck charge that is still pending now counts as paid on every screen: `PaymentService::holds_money_sql()` includes a pending payment with a `payment.charge_stuck` audit row, so the Registrations column, the funnel, the portal and the approval check agree with the Payments list. If the audit row cannot be written either, the reference is kept in an option (`cgc_stuck_charge_<payment id>`) so the captain still cannot pay a second time and the organiser can still refund it. Fixed a code-style alignment warning.
+
 - Review fixes, round 18 (same version): a stuck charge (taken by the provider, not saved, not given back) no longer stays hidden when the database is still failing. The Payments list shows it as Paid with its provider reference from the audit row, and Refund first saves it as paid and then refunds it, which also lets the captain pay again.
 
 - Review fixes, round 17 (same version): a charge the site could not save and the provider would not give back now writes the audit row `payment.charge_stuck`, tries once more to mark the payment paid (so it can be refunded from the Payments list), always shows the captain the provider's reference, and stops the captain paying again while it is neither refunded nor saved. Fixed three code-style alignment warnings.
