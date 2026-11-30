@@ -253,6 +253,54 @@ add_action( 'init', function () {
 		$result  = \CGC\Championship\Infrastructure\PaymentService::checkout( $team, $captain, $gateway );
 		$pay     = $wpdb->get_row( $wpdb->prepare( "SELECT id, status, refunded_pence FROM {$wpdb->prefix}cgc_payments WHERE team_id = %d ORDER BY id DESC LIMIT 1", $team ), ARRAY_A );
 		$out     = array( 'code' => is_wp_error( $result ) ? $result->get_error_code() : 'paid', 'payment' => $pay );
+	} elseif ( 'age_claim' === $mode ) {
+		// Makes a claim left behind look old, as if the request that made it died long ago.
+		$out = array( 'updated' => $wpdb->update( $wpdb->options, array( 'option_value' => 'pending:' . ( time() - 3600 ) ), array( 'option_name' => 'cgc_refund_claim_' . absint( $_GET['id'] ?? 0 ) ) ) );
+	} elseif ( 'refund_race' === $mode ) {
+		// Refund B has read the payment as paid and found no claim when refund A runs to the end and lets go
+		// of its claim. B must then see the payment is refunded and never ask the provider.
+		$tid     = \CGC\Championship\Infrastructure\TournamentRepository::create( array( 'name' => 'E2E race ' . wp_generate_password( 6, false ), 'template_key' => 'e2e_' . wp_generate_password( 8, false ) ) );
+		$player  = static function () {
+			$uid = random_int( 1000000, 2000000000 );
+			return \CGC\Championship\Infrastructure\PlayerRepository::create( $uid, array( 'display_name' => 'Race ' . $uid, 'gender' => 'male', 'dob' => '1985-01-01', 'verification_status' => 'verified' ) );
+		};
+		$captain = $player();
+		$team    = $teams::create_team( $tid, $captain, 'Race refund ' . $tid, 0 );
+		$invite  = $teams::invite( $team, 'race-' . $tid . '@example.test', 'player2' );
+		$teams::accept( $invite['member_id'], $player() );
+		$paid    = \CGC\Championship\Infrastructure\PaymentService::checkout( $team, $captain );
+		$id      = is_array( $paid ) ? (int) $paid['id'] : 0;
+		$counter = new class() implements \CGC\Championship\Domain\Payment\PaymentGateway {
+			public int $refunds = 0;
+			public function createCheckout( int $team_id, int $amount_pence, string $currency ): \CGC\Championship\Domain\Payment\GatewayResult {
+				return new \CGC\Championship\Domain\Payment\GatewayResult( \CGC\Championship\Domain\Payment\GatewayResult::FAILED, '', '' );
+			}
+			public function refund( string $provider_ref, int $amount_pence, string $reason ): \CGC\Championship\Domain\Payment\GatewayResult {
+				++$this->refunds;
+				return new \CGC\Championship\Domain\Payment\GatewayResult( \CGC\Championship\Domain\Payment\GatewayResult::REFUNDED, 'demo_re_race' . $this->refunds, '' );
+			}
+			public function handleWebhook( string $raw_body, array $headers ): \CGC\Championship\Domain\Payment\GatewayResult {
+				return new \CGC\Championship\Domain\Payment\GatewayResult( \CGC\Championship\Domain\Payment\GatewayResult::FAILED, '', '' );
+			}
+		};
+		$first   = null;
+		$running = false;
+		add_filter( 'query', static function ( $sql ) use ( &$running, &$first, $id, $counter ) {
+			// B's first look at the claim comes after it read the payment. Refund A runs to the end here.
+			if ( ! $running && false !== strpos( $sql, 'cgc_refund_claim_' . $id ) && 0 === stripos( ltrim( $sql ), 'SELECT' ) ) {
+				$running = true;
+				$first   = \CGC\Championship\Infrastructure\PaymentService::refund( $id, 'Refund A', $counter );
+			}
+			return $sql;
+		} );
+		$second  = \CGC\Championship\Infrastructure\PaymentService::refund( $id, 'Refund B', $counter );
+		$out     = array(
+			'provider_refunds' => $counter->refunds,
+			'first'            => is_wp_error( $first ) ? $first->get_error_code() : 'refunded',
+			'second'           => is_wp_error( $second ) ? $second->get_error_code() : 'refunded',
+			'claim_left'       => (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->options} WHERE option_name = %s", 'cgc_refund_claim_' . $id ) ),
+			'audit_rows'       => (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->prefix}cgc_audit_log WHERE entity_type = 'payment' AND entity_id = %d AND action = 'payment.refund'", $id ) ),
+		);
 	} elseif ( 'clear_claim' === $mode ) {
 		$out = array( 'deleted' => $wpdb->delete( $wpdb->options, array( 'option_name' => 'cgc_refund_claim_' . absint( $_GET['id'] ?? 0 ) ) ) );
 	} elseif ( 'refund_plain' === $mode ) {

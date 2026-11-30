@@ -619,7 +619,11 @@ test( 'a refund that cannot be saved or noted tells the organiser not to refund 
 	expect( before.payment.status ).toBe( 'paid' );
 	const result = await ( await page.request.get( `/?cgc_test_m2=refund_nothing_saved&id=${ before.payment.id }` ) ).json();
 	expect( result.code ).toBe( 'cgc_refund_not_saved_manual' );
-	// The claim is still there, so another refund is refused rather than asking the provider again.
+	// The claim is still there and new, so another refund is told the first is still going through.
+	const going = await ( await page.request.get( `/?cgc_test_m2=refund_plain&id=${ before.payment.id }` ) ).json();
+	expect( going.code ).toBe( 'cgc_refund_in_progress' );
+	// Once the claim is old, nobody knows what happened, so a refund is still refused and a person must check.
+	await page.request.get( `/?cgc_test_m2=age_claim&id=${ before.payment.id }` );
 	const blocked = await ( await page.request.get( `/?cgc_test_m2=refund_plain&id=${ before.payment.id }` ) ).json();
 	expect( blocked.code ).toBe( 'cgc_refund_pending' );
 	await page.request.get( `/?cgc_test_m2=clear_claim&id=${ before.payment.id }` );
@@ -665,4 +669,14 @@ test( 'a second payment for a team that already paid is given back, or flagged w
 	expect( refused.payment.status ).toBe( 'paid' );
 	const audit = await ( await page.request.get( `/?cgc_test_m2=audit&entity=payment&id=${ refused.payment.id }` ) ).json();
 	expect( audit.map( ( r ) => r.action ) ).toEqual( [ 'payment.duplicate_not_refunded' ] );
+} );
+
+test( 'two refunds of one payment at the same moment ask the provider once', async ( { page } ) => {
+	await login( page );
+	const race = await ( await page.request.get( '/?cgc_test_m2=refund_race' ) ).json();
+	expect( race.first ).toBe( 'refunded' );
+	expect( race.second ).toBe( 'cgc_not_refundable' );
+	expect( race.provider_refunds ).toBe( 1 );
+	expect( race.audit_rows ).toBe( 1 );
+	expect( race.claim_left ).toBe( 0 );
 } );

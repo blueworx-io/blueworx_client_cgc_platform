@@ -28,6 +28,16 @@ use WP_Error;
 final class PaymentService {
 
 	/**
+	 * Start of the claim value while the provider is being asked, followed by a colon and the Unix time.
+	 */
+	private const PENDING = 'pending';
+
+	/**
+	 * How long a claim still counts as a refund in progress. Older than this, nobody knows what happened.
+	 */
+	private const IN_PROGRESS_SECONDS = 300;
+
+	/**
 	 * The gateway in use. The demo has only the mock; a real provider would be chosen here.
 	 */
 	public static function gateway(): PaymentGateway {
@@ -207,6 +217,13 @@ final class PaymentService {
 			if ( ! self::claim( $payment_id ) ) {
 				return new WP_Error( 'cgc_refund_busy', __( 'Another refund of this payment is in progress, or the site could not note this one. Nothing was refunded. Try again in a moment.', 'cgc' ) );
 			}
+			// The payment was read before the claim. Another refund may have finished and let go of its claim
+			// in between, so read it again now that this request holds the claim, before any money moves.
+			$current = self::get( $payment_id, $tenant_id );
+			if ( null === $current || GatewayResult::PAID !== $current['status'] ) {
+				self::release( $payment_id );
+				return new WP_Error( 'cgc_not_refundable', __( 'Only a paid payment can be refunded.', 'cgc' ) );
+			}
 			$gateway = $gateway ?? self::gateway();
 			$result  = $gateway->refund( (string) $payment['provider_ref'], $amount, $reason );
 			if ( GatewayResult::REFUNDED !== $result->status ) {
@@ -349,7 +366,7 @@ final class PaymentService {
 			$wpdb->options,
 			array(
 				'option_name'  => self::claim_name( $payment_id ),
-				'option_value' => 'pending',
+				'option_value' => self::PENDING . ':' . time(),
 				'autoload'     => 'no',
 			)
 		);
@@ -396,7 +413,7 @@ final class PaymentService {
 		global $wpdb;
 
 		$claim = self::claim_value( $payment_id );
-		if ( null !== $claim && 'pending' !== $claim && '' !== $claim ) {
+		if ( null !== $claim && ! str_starts_with( $claim, self::PENDING ) && '' !== $claim ) {
 			return $claim;
 		}
 
@@ -413,7 +430,11 @@ final class PaymentService {
 		);
 		$data  = is_string( $json ) ? json_decode( $json, true ) : null;
 		$ref   = is_array( $data ) && is_string( $data['payment']['refund_ref'] ?? null ) ? (string) $data['payment']['refund_ref'] : '';
-		if ( '' === $ref && 'pending' === $claim ) {
+		if ( '' === $ref && null !== $claim && str_starts_with( $claim, self::PENDING ) ) {
+			$started = (int) substr( $claim, strlen( self::PENDING ) + 1 );
+			if ( $started > 0 && time() - $started < self::IN_PROGRESS_SECONDS ) {
+				return new WP_Error( 'cgc_refund_in_progress', __( 'This refund is still going through. Wait a few minutes, then look at the Payments screen. Do not refund again.', 'cgc' ) );
+			}
 			return new WP_Error( 'cgc_refund_pending', __( 'A refund of this payment was started and its result is not known. Nothing was changed. Check with the payment provider whether it refunded, and ask the developer to record it. Do not refund again until then.', 'cgc' ) );
 		}
 		return $ref;
