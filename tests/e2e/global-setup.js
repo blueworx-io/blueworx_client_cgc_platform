@@ -403,6 +403,39 @@ add_action( 'init', function () {
 			$out['provider_refunds'] = $again->refunds;
 			$out['status_after']     = $payments::get( $dup_id )['status'];
 			$out['team_status']      = $status();
+		} elseif ( 'unmarked_retry' === $case ) {
+			// The team update fails, the provider gives the charge back, and the site cannot mark that. The captain pays again.
+			$cb       = $query_fails( static fn ( $sql ) => 0 === stripos( ltrim( $sql ), 'UPDATE' ) && ( ( false !== strpos( $sql, 'cgc_teams' ) && false !== strpos( $sql, "'draft'" ) ) || ( false !== strpos( $sql, 'cgc_payments' ) && false !== strpos( $sql, 'Duplicate payment' ) ) ) );
+			$suppress = $wpdb->suppress_errors( true );
+			$first    = $payments::checkout( $team, $captain, $gw( true ) );
+			$wpdb->suppress_errors( $suppress );
+			remove_filter( 'query', $cb );
+			$old_id   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM {$wpdb->prefix}cgc_payments WHERE team_id = %d", $team ) );
+			$second   = $payments::checkout( $team, $captain );
+			$new_id   = is_array( $second ) ? (int) $second['id'] : 0;
+			$out      = array( 'first_code' => $code( $first ), 'old_status' => $payments::get( $old_id )['status'], 'second_code' => $code( $second ), 'team_after_pay' => $status() );
+			// The real fee is refunded while the old row is still marked paid: nothing holds money, so the team goes.
+			$out['refund_code']    = $code( $payments::refund( $new_id, 'Region cancelled' ) );
+			$out['team_status']    = $status();
+			$out['active_members'] = $active();
+		} elseif ( 'unmarked_original' === $case ) {
+			// A real duplicate the provider refunded but the site could not mark; then the real fee is refunded first.
+			$original = $payments::checkout( $team, $captain );
+			$teams::set_status( $team, 'draft' );
+			$cb       = $query_fails( static fn ( $sql ) => 0 === stripos( ltrim( $sql ), 'UPDATE' ) && false !== strpos( $sql, 'cgc_payments' ) && false !== strpos( $sql, 'Duplicate payment' ) );
+			$suppress = $wpdb->suppress_errors( true );
+			$dup      = $payments::checkout( $team, $captain, $gw( true, true ) );
+			$wpdb->suppress_errors( $suppress );
+			remove_filter( 'query', $cb );
+			$out      = array( 'checkout_code' => $code( $dup ) );
+			$out['refund_code']    = $code( $payments::refund( (int) $original['id'], 'Region cancelled' ) );
+			$out['team_status']    = $status();
+			$out['active_members'] = $active();
+		} elseif ( 'later_status' === $case ) {
+			// A team in a later state (grouped and playing) loses its place when its only payment is refunded.
+			$paid = $payments::checkout( $team, $captain );
+			$teams::set_status( $team, 'active' );
+			$out  = array( 'refund_code' => $code( $payments::refund( (int) $paid['id'], 'Region cancelled' ) ), 'team_status' => $status(), 'active_members' => $active() );
 		} elseif ( 'approve_race' === $case ) {
 			$payments::checkout( $team, $captain );
 			$withdraw_on( "'approved'" );

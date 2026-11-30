@@ -184,6 +184,10 @@ final class PaymentService {
 						)
 					);
 				}
+				if ( $db_failed ) {
+					// The team is still a draft and the charge was given back: the captain can simply pay again.
+					return new WP_Error( 'cgc_db_error', __( 'The database could not save that. The payment was given back, so nothing was charged. Try again.', 'cgc' ) );
+				}
 				return new WP_Error( 'cgc_refund_not_saved', __( 'The second payment was given back but the site could not save that, so it still shows as paid. An organiser can use Refund on it to finish saving; the money will not be refunded twice.', 'cgc' ) );
 			}
 			if ( $db_failed ) {
@@ -197,7 +201,8 @@ final class PaymentService {
 	}
 
 	/**
-	 * Refunds a paid entry fee in full, withdraws the team and writes an audit row.
+	 * Refunds a paid payment in full and writes an audit row. The team is withdrawn when this was its last
+	 * paid payment and it is entered (see save_refund()); refunding a leftover duplicate leaves it in place.
 	 *
 	 * Before the provider is asked, the refund is claimed in the options table with a plain INSERT on the
 	 * unique option name, so only one request can claim a payment, with or without database locks. The
@@ -329,8 +334,8 @@ final class PaymentService {
 	 * its last paid fee, and writes the audit row.
 	 *
 	 * The team row is locked first, so refunds of two payments of the same team save one after the other and
-	 * the second sees the first. A team is withdrawn only if it is paid or approved (a draft team whose payment
-	 * was left behind by a failure is not) and no other payment of it is still paid.
+	 * the second sees the first. A team that is entered is withdrawn when no other payment of it is still paid.
+	 * A draft team (a payment left behind by a failure), a withdrawn team and a disqualified one are left alone.
 	 *
 	 * @param int                  $payment_id Payment.
 	 * @param int                  $team_id    Team.
@@ -338,7 +343,6 @@ final class PaymentService {
 	 * @param string               $reason     Reason.
 	 * @param array<string, mixed> $before     Audit snapshot before.
 	 * @param array<string, mixed> $after      Audit snapshot after.
-
 	 * @param int                  $tenant_id  Tenant.
 	 * @return true|WP_Error cgc_not_refundable when the payment was no longer paid, cgc_refund_not_saved on any other failure.
 	 */
@@ -378,8 +382,10 @@ final class PaymentService {
 			Db::rollback();
 			return $failed;
 		}
+		// Any team that is entered (paid, approved and the later states) loses its place. A draft team, a team
+		// already withdrawn and a disqualified one are left as they are.
 		$withdraw = false;
-		if ( in_array( $team_status, array( TeamRepository::PAID, TeamRepository::APPROVED ), true ) ) {
+		if ( is_string( $team_status ) && ! in_array( $team_status, array( TeamRepository::DRAFT, TeamRepository::WITHDRAWN, 'dq' ), true ) ) {
 			$other = self::other_paid_exists( $payment_id, $team_id, $tenant_id );
 			if ( null === $other ) {
 				Db::rollback();
@@ -398,7 +404,9 @@ final class PaymentService {
 	}
 
 	/**
-	 * Whether the team has another payment that is still paid. A locking read, so it sees refunds saved
+	 * Whether the team has another payment that is still paid and really holds money. A payment whose
+	 * refund the provider made but the site could not save (an audit row `payment.refund_unsaved`) does not
+	 * count. A locking read, so it sees refunds saved
 	 * by other requests. Call it inside the refund transaction, after the team row is locked.
 	 *
 	 * @param int $payment_id Payment being refunded.
@@ -410,13 +418,18 @@ final class PaymentService {
 		global $wpdb;
 
 		$table = Schema::table( 'payments' );
+		$audit = Schema::table( 'audit_log' );
 		$found = $wpdb->get_var(
 			$wpdb->prepare(
-				"SELECT id FROM {$table} WHERE team_id = %d AND tenant_id = %d AND id <> %d AND status = %s LIMIT 1 FOR UPDATE",
+				"SELECT p.id FROM {$table} p WHERE p.team_id = %d AND p.tenant_id = %d AND p.id <> %d AND p.status = %s
+				AND NOT EXISTS ( SELECT 1 FROM {$audit} a WHERE a.tenant_id = p.tenant_id AND a.action = %s AND a.entity_type = %s AND a.entity_id = p.id )
+				LIMIT 1 FOR UPDATE",
 				$team_id,
 				$tenant_id,
 				$payment_id,
-				GatewayResult::PAID
+				GatewayResult::PAID,
+				'payment.refund_unsaved',
+				'payment'
 			)
 		);
 		return Db::last_query_failed() ? null : null !== $found;

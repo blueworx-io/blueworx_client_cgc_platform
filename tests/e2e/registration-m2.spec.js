@@ -754,3 +754,30 @@ test( 'a duplicate the provider refunded but the site could not mark is finished
 	expect( r.status_after ).toBe( 'refunded' );
 	expect( r.team_status ).toBe( 'paid' );
 } );
+
+test( 'a charge the provider gave back but the site could not mark does not keep a team entered later', async ( { page } ) => {
+	await login( page );
+	const retry = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=unmarked_retry' ) ).json();
+	// The captain is told to try again, because the money came back and the team is still a draft.
+	expect( retry.first_code ).toBe( 'cgc_db_error' );
+	expect( retry.old_status ).toBe( 'paid' );
+	expect( retry.second_code ).toBe( 'ok' );
+	expect( retry.team_after_pay ).toBe( 'paid' );
+	expect( retry.refund_code ).toBe( 'ok' );
+	expect( retry.team_status ).toBe( 'withdrawn' );
+	expect( retry.active_members ).toBe( 0 );
+
+	const original = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=unmarked_original' ) ).json();
+	expect( original.checkout_code ).toBe( 'cgc_refund_not_saved' );
+	expect( original.refund_code ).toBe( 'ok' );
+	expect( original.team_status ).toBe( 'withdrawn' );
+	expect( original.active_members ).toBe( 0 );
+} );
+
+test( 'refunding the only payment of a team in a later state withdraws it', async ( { page } ) => {
+	await login( page );
+	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=later_status' ) ).json();
+	expect( r.refund_code ).toBe( 'ok' );
+	expect( r.team_status ).toBe( 'withdrawn' );
+	expect( r.active_members ).toBe( 0 );
+} );
