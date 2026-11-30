@@ -652,3 +652,17 @@ test( 'a refund the provider made but the site could not save is recorded, and t
 	expect( audit.map( ( r ) => r.action ) ).toEqual( [ 'payment.refund_unsaved', 'payment.refund' ] );
 	expect( JSON.parse( audit[ 1 ].after_json ).payment.refund_ref ).toBe( JSON.parse( audit[ 0 ].after_json ).payment.refund_ref );
 } );
+
+test( 'a second payment for a team that already paid is given back, or flagged when the provider refuses', async ( { page } ) => {
+	await login( page );
+	const given = await ( await page.request.get( '/?cgc_test_m2=dup_checkout' ) ).json();
+	expect( given.code ).toBe( 'cgc_already_paid' );
+	expect( given.payment.status ).toBe( 'refunded' );
+
+	const refused = await ( await page.request.get( '/?cgc_test_m2=dup_checkout&refund_fails=1' ) ).json();
+	expect( refused.code ).toBe( 'cgc_duplicate_not_refunded' );
+	// The money is still held, so the payment is not marked refunded, and an audit row says so.
+	expect( refused.payment.status ).toBe( 'paid' );
+	const audit = await ( await page.request.get( `/?cgc_test_m2=audit&entity=payment&id=${ refused.payment.id }` ) ).json();
+	expect( audit.map( ( r ) => r.action ) ).toEqual( [ 'payment.duplicate_not_refunded' ] );
+} );

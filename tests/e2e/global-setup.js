@@ -225,6 +225,34 @@ add_action( 'init', function () {
 		$result   = \CGC\Championship\Infrastructure\PaymentService::refund( absint( $_GET['id'] ?? 0 ), 'Nothing saved test' );
 		$wpdb->suppress_errors( $suppress );
 		$out      = array( 'code' => is_wp_error( $result ) ? $result->get_error_code() : 'refunded' );
+	} elseif ( 'dup_checkout' === $mode ) {
+		// A payment whose team was paid by someone else while the provider took the money. The provider
+		// then refuses (refund_fails=1) or accepts the automatic refund.
+		$tid     = \CGC\Championship\Infrastructure\TournamentRepository::create( array( 'name' => 'E2E duplicate ' . wp_generate_password( 6, false ), 'template_key' => 'e2e_' . wp_generate_password( 8, false ) ) );
+		$player  = static function () {
+			$uid = random_int( 1000000, 2000000000 );
+			return \CGC\Championship\Infrastructure\PlayerRepository::create( $uid, array( 'display_name' => 'Dup ' . $uid, 'gender' => 'male', 'dob' => '1985-01-01', 'verification_status' => 'verified' ) );
+		};
+		$captain = $player();
+		$team    = $teams::create_team( $tid, $captain, 'Dup checkout ' . $tid, 0 );
+		$invite  = $teams::invite( $team, 'dup-' . $tid . '@example.test', 'player2' );
+		$teams::accept( $invite['member_id'], $player() );
+		$gateway = new class( $team, ! empty( $_GET['refund_fails'] ) ) implements \CGC\Championship\Domain\Payment\PaymentGateway {
+			public function __construct( private int $team, private bool $fail ) {}
+			public function createCheckout( int $team_id, int $amount_pence, string $currency ): \CGC\Championship\Domain\Payment\GatewayResult {
+				\CGC\Championship\Infrastructure\TeamRepository::set_status( $this->team, 'paid' );
+				return new \CGC\Championship\Domain\Payment\GatewayResult( \CGC\Championship\Domain\Payment\GatewayResult::PAID, 'demo_pi_dup' . $this->team, '' );
+			}
+			public function refund( string $provider_ref, int $amount_pence, string $reason ): \CGC\Championship\Domain\Payment\GatewayResult {
+				return new \CGC\Championship\Domain\Payment\GatewayResult( $this->fail ? \CGC\Championship\Domain\Payment\GatewayResult::FAILED : \CGC\Championship\Domain\Payment\GatewayResult::REFUNDED, 'demo_re_dup' . $this->team, '' );
+			}
+			public function handleWebhook( string $raw_body, array $headers ): \CGC\Championship\Domain\Payment\GatewayResult {
+				return new \CGC\Championship\Domain\Payment\GatewayResult( \CGC\Championship\Domain\Payment\GatewayResult::FAILED, '', '' );
+			}
+		};
+		$result  = \CGC\Championship\Infrastructure\PaymentService::checkout( $team, $captain, $gateway );
+		$pay     = $wpdb->get_row( $wpdb->prepare( "SELECT id, status, refunded_pence FROM {$wpdb->prefix}cgc_payments WHERE team_id = %d ORDER BY id DESC LIMIT 1", $team ), ARRAY_A );
+		$out     = array( 'code' => is_wp_error( $result ) ? $result->get_error_code() : 'paid', 'payment' => $pay );
 	} elseif ( 'clear_claim' === $mode ) {
 		$out = array( 'deleted' => $wpdb->delete( $wpdb->options, array( 'option_name' => 'cgc_refund_claim_' . absint( $_GET['id'] ?? 0 ) ) ) );
 	} elseif ( 'refund_plain' === $mode ) {

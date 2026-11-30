@@ -108,7 +108,26 @@ final class PaymentService {
 			)
 		);
 		if ( 1 !== $moved ) {
-			$gateway->refund( $result->provider_ref, $amount, 'Duplicate payment' );
+			$give_back = $gateway->refund( $result->provider_ref, $amount, 'Duplicate payment' );
+			if ( GatewayResult::REFUNDED !== $give_back->status ) {
+				// The money was taken twice and the provider did not give it back. The payment stays paid, so
+				// it still shows in the Payments list, and an audit row tells an organiser to refund it by hand.
+				AuditLogger::log(
+					'payment.duplicate_not_refunded',
+					'payment',
+					$payment_id,
+					'Duplicate payment, automatic refund failed',
+					array( 'payment' => array( 'status' => GatewayResult::PAID ) ),
+					array(
+						'payment' => array(
+							'status'       => GatewayResult::PAID,
+							'provider_ref' => $result->provider_ref,
+						),
+					),
+					$tenant_id
+				);
+				return new WP_Error( 'cgc_duplicate_not_refunded', __( 'This team has already paid, and this second payment could not be given back automatically. An organiser needs to refund it. Do not pay again.', 'cgc' ) );
+			}
 			$wpdb->update(
 				Schema::table( 'payments' ),
 				array(

@@ -2,6 +2,9 @@
 
 ## 0.3.0
 
+- Review fixes, round 9 (same version): when a second payment is taken for a team that has already paid and the provider cannot give it back, the payment is no longer marked Refunded. It stays Paid, an audit row `payment.duplicate_not_refunded` records it, and the player is told an organiser must refund it.
+
+
 - Review fixes, round 8 (same version): the refund no longer uses a database lock (so it works where `GET_LOCK` is refused and keeps WordPress able to reconnect). Before the provider is asked, the refund is claimed with a plain INSERT on a unique options row (`cgc_refund_claim_<payment id>`), which holds `pending` and then the provider's reference. A claim left behind refuses another provider refund; a claim with a reference is saved again without asking the provider. A failed save counts the reference as kept if the claim holds it, even when the audit row cannot be written.
 - Review fixes, round 7 (same version): a refund takes a lock per payment, so two organisers cannot ask the provider twice, and it checks the database can save a refund before any money moves. The provider's reference of an unsaved refund is kept in the audit log and in an option; if neither can be written the organiser is told not to refund again and given the reference.
 - Review fixes, round 6 (same version): the invite page only names a guardian when accepting would really set them (they are still on the team and the invitee has none there). A refund saves the payment, the team withdrawal and the audit row in one transaction. If that fails after the provider refunded, nothing is half saved, a `payment.refund_unsaved` audit row keeps the provider's reference, the organiser is told the money was refunded, and Refund again saves it without a second provider refund.
