@@ -297,7 +297,10 @@ final class Admin {
 			isset( $_POST['payment_id'] ) ? absint( $_POST['payment_id'] ) : 0,
 			isset( $_POST['reason'] ) ? sanitize_textarea_field( wp_unslash( (string) $_POST['reason'] ) ) : ''
 		);
-		self::back( 'cgc-payments', is_wp_error( $done ) ? $done : true, __( 'Refund made (demo). The team is withdrawn.', 'cgc' ) );
+		$message = is_array( $done ) && ! empty( $done['team_withdrawn'] )
+			? __( 'Refund made (demo). The team is withdrawn.', 'cgc' )
+			: __( 'Refund made (demo). The team was not withdrawn: it has another paid fee, has not entered yet, or is already out.', 'cgc' );
+		self::back( 'cgc-payments', is_wp_error( $done ) ? $done : true, $message );
 	}
 
 	/**

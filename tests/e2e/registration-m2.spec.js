@@ -575,7 +575,7 @@ test( 'a refund writes an audit row, changes the status and frees the players', 
 	await row.locator( 'input[name=reason]' ).fill( 'Region cancelled for low numbers' );
 	await row.getByRole( 'button', { name: 'Refund (mock)' } ).click();
 	await noPhpProblems( page );
-	await expect( page.locator( '.bw-notice--success' ) ).toContainText( 'Refund made (demo)' );
+	await expect( page.locator( '.bw-notice--success' ) ).toContainText( 'Refund made (demo). The team is withdrawn.' );
 	await expect( page.locator( `tr[data-payment="${ paymentId }"]` ) ).toContainText( 'Refunded (demo)' );
 	await expect( page.locator( `tr[data-payment="${ paymentId }"]` ).getByRole( 'button', { name: 'Refund (mock)' } ) ).toHaveCount( 0 );
 
@@ -686,6 +686,8 @@ test( 'refunding a leftover duplicate payment keeps the team and its players', a
 	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=duplicate_refund' ) ).json();
 	expect( r.duplicate_code ).toBe( 'cgc_duplicate_not_refunded' );
 	expect( r.refund_code ).toBe( 'ok' );
+	// The organiser is not told the team was withdrawn when it was not.
+	expect( r.withdrawn ).toBe( false );
 	expect( r.duplicate_status ).toBe( 'refunded' );
 	expect( r.original_status ).toBe( 'paid' );
 	expect( r.team_status ).toBe( 'paid' );
@@ -803,4 +805,23 @@ test( 'a team whose only fee the provider gave back cannot be approved, and the 
 	expect( r.code ).toBe( 'cgc_not_approvable' );
 	expect( r.message ).toContain( 'refunded' );
 	expect( r.team_status ).toBe( 'paid' );
+} );
+
+test( 'a charge the site could not save as paid is given back at once and the team stays a draft', async ( { page } ) => {
+	await login( page );
+	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=charge_unsaved' ) ).json();
+	expect( r.code ).toBe( 'cgc_db_error' );
+	expect( r.provider_refunds ).toBe( 1 );
+	expect( r.payment_status ).toBe( 'refunded' );
+	expect( r.team_status ).toBe( 'draft' );
+	expect( r.audit_ref ).toMatch( /^demo_pi_x/ );
+} );
+
+test( 'a charge the site could not save and the provider will not give back keeps its reference for an organiser', async ( { page } ) => {
+	await login( page );
+	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=charge_unsaved_stuck' ) ).json();
+	expect( r.code ).toBe( 'cgc_paid_not_saved' );
+	expect( r.message ).toContain( 'Do not pay again' );
+	expect( r.team_status ).toBe( 'draft' );
+	expect( r.audit_ref ).toMatch( /^demo_pi_x/ );
 } );

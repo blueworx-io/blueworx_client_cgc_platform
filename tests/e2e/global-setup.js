@@ -334,7 +334,9 @@ add_action( 'init', function () {
 			$dup_id   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM {$wpdb->prefix}cgc_payments WHERE team_id = %d", $team ) );
 			$out      = array( 'original_id' => (int) $original['id'], 'duplicate_id' => $dup_id, 'duplicate_code' => $code( $dup ) );
 			if ( 'duplicate_refund' === $case ) {
-				$out['refund_code'] = $code( $payments::refund( $dup_id, 'Refund the leftover duplicate' ) );
+				$refunded           = $payments::refund( $dup_id, 'Refund the leftover duplicate' );
+				$out['refund_code'] = $code( $refunded );
+				$out['withdrawn']   = is_array( $refunded ) ? $refunded['team_withdrawn'] : null;
 				$audit              = $wpdb->get_var( $wpdb->prepare( "SELECT after_json FROM {$wpdb->prefix}cgc_audit_log WHERE entity_type = 'payment' AND entity_id = %d AND action = 'payment.refund'", $dup_id ) );
 				$out['audit_team']  = json_decode( (string) $audit, true )['team']['status'] ?? null;
 				$out['duplicate_status'] = $payments::get( $dup_id )['status'];
@@ -453,6 +455,17 @@ add_action( 'init', function () {
 			$second   = $payments::checkout( $team, $captain );
 			$out['new_id']       = is_array( $second ) ? (int) $second['id'] : 0;
 			$out['after_paying'] = $view();
+		} elseif ( 'charge_unsaved' === $case || 'charge_unsaved_stuck' === $case ) {
+			// The provider takes the money but the site cannot save that the payment is paid.
+			$cb       = $query_fails( static fn ( $sql ) => 0 === stripos( ltrim( $sql ), 'UPDATE' ) && false !== strpos( $sql, 'cgc_payments' ) && false !== strpos( $sql, "'paid'" ) );
+			$suppress = $wpdb->suppress_errors( true );
+			$gateway  = $gw( 'charge_unsaved' === $case );
+			$result   = $payments::checkout( $team, $captain, $gateway );
+			$wpdb->suppress_errors( $suppress );
+			remove_filter( 'query', $cb );
+			$pay_id   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM {$wpdb->prefix}cgc_payments WHERE team_id = %d", $team ) );
+			$audit    = $wpdb->get_var( $wpdb->prepare( "SELECT after_json FROM {$wpdb->prefix}cgc_audit_log WHERE entity_type = 'payment' AND entity_id = %d AND action = 'payment.charge_not_saved'", $pay_id ) );
+			$out      = array( 'code' => $code( $result ), 'message' => is_wp_error( $result ) ? $result->get_error_message() : '', 'payment_status' => $payments::get( $pay_id )['status'], 'team_status' => $status(), 'provider_refunds' => $gateway->refunds, 'audit_ref' => json_decode( (string) $audit, true )['payment']['provider_ref'] ?? null );
 		} elseif ( 'approve_race' === $case ) {
 			$payments::checkout( $team, $captain );
 			$withdraw_on( "'approved'" );

@@ -97,7 +97,10 @@ final class PaymentService {
 
 		$gateway = $gateway ?? self::gateway();
 		$result  = $gateway->createCheckout( $team_id, $amount, $currency );
-		self::save_status( $payment_id, $result->status, $result->provider_ref, $tenant_id );
+		$status_saved = self::save_status( $payment_id, $result->status, $result->provider_ref, $tenant_id );
+		if ( GatewayResult::PAID === $result->status && ! $status_saved ) {
+			return self::charge_not_saved( $gateway, $payment_id, $result->provider_ref, $amount, $tenant_id );
+		}
 
 		if ( GatewayResult::PAID !== $result->status ) {
 			return new WP_Error( 'cgc_payment_failed', __( 'The payment did not go through. Nothing was charged. Try again.', 'cgc' ) );
@@ -290,7 +293,8 @@ final class PaymentService {
 		);
 
 		// The payment, the team and the audit row are saved together or not at all.
-		$saved = self::save_refund( $payment_id, $team_id, $amount, $reason, $before, $after, $tenant_id );
+		$withdrew = false;
+		$saved    = self::save_refund( $payment_id, $team_id, $amount, $reason, $before, $after, $tenant_id, $withdrew );
 		if ( true !== $saved ) {
 			if ( 'cgc_not_refundable' === $saved->get_error_code() ) {
 				// The payment stopped being paid while the provider was asked. Keep the reference so the
@@ -326,7 +330,9 @@ final class PaymentService {
 		}
 		self::release( $payment_id );
 
-		return self::get( $payment_id, $tenant_id ) ?? $payment;
+		$row                   = self::get( $payment_id, $tenant_id ) ?? $payment;
+		$row['team_withdrawn'] = $withdrew;
+		return $row;
 	}
 
 	/**
@@ -344,9 +350,10 @@ final class PaymentService {
 	 * @param array<string, mixed> $before     Audit snapshot before.
 	 * @param array<string, mixed> $after      Audit snapshot after.
 	 * @param int                  $tenant_id  Tenant.
+	 * @param bool                 $withdrew   Set to true when this refund withdrew the team.
 	 * @return true|WP_Error cgc_not_refundable when the payment was no longer paid, cgc_refund_not_saved on any other failure.
 	 */
-	private static function save_refund( int $payment_id, int $team_id, int $amount, string $reason, array $before, array $after, int $tenant_id ): bool|WP_Error {
+	private static function save_refund( int $payment_id, int $team_id, int $amount, string $reason, array $before, array $after, int $tenant_id, bool &$withdrew = false ): bool|WP_Error {
 		global $wpdb;
 
 		$failed = new WP_Error( 'cgc_refund_not_saved', '' );
@@ -400,7 +407,11 @@ final class PaymentService {
 			Db::rollback();
 			return $failed;
 		}
-		return Db::commit() ? true : $failed;
+		if ( ! Db::commit() ) {
+			return $failed;
+		}
+		$withdrew = $withdraw;
+		return true;
 	}
 
 	/**
@@ -655,10 +666,10 @@ final class PaymentService {
 	 * @param string $provider_ref Provider reference.
 	 * @param int    $tenant_id    Tenant.
 	 */
-	private static function save_status( int $payment_id, string $status, string $provider_ref, int $tenant_id ): void {
+	private static function save_status( int $payment_id, string $status, string $provider_ref, int $tenant_id ): bool {
 		global $wpdb;
 
-		$wpdb->update(
+		$changed = $wpdb->update(
 			Schema::table( 'payments' ),
 			array(
 				'status'       => $status,
@@ -670,5 +681,52 @@ final class PaymentService {
 				'tenant_id' => $tenant_id,
 			)
 		);
+		return 1 === $changed;
+	}
+
+	/**
+	 * The provider took the money but the site could not record that the payment is paid. The team is not
+	 * moved. The charge is given back at once; if that fails too, an audit row keeps the provider's reference
+	 * so an organiser can find and refund it.
+	 *
+	 * @param PaymentGateway $gateway      Gateway that took the payment.
+	 * @param int            $payment_id   Payment row.
+	 * @param string         $provider_ref Provider reference of the charge.
+	 * @param int            $amount      Amount in pence.
+	 * @param int            $tenant_id    Tenant.
+	 */
+	private static function charge_not_saved( PaymentGateway $gateway, int $payment_id, string $provider_ref, int $amount, int $tenant_id ): WP_Error {
+		$give_back = $gateway->refund( $provider_ref, $amount, 'Payment could not be saved' );
+		$gave_back = GatewayResult::REFUNDED === $give_back->status;
+		$kept      = AuditLogger::log(
+			'payment.charge_not_saved',
+			'payment',
+			$payment_id,
+			$gave_back ? 'Charge taken but not saved; given back at once' : 'Charge taken but not saved; automatic refund failed',
+			array( 'payment' => array( 'status' => GatewayResult::PENDING ) ),
+			array(
+				'payment' => array(
+					'status'       => $gave_back ? GatewayResult::REFUNDED : GatewayResult::PAID,
+					'provider_ref' => $provider_ref,
+					'refund_ref'   => $gave_back ? $give_back->provider_ref : null,
+				),
+			),
+			$tenant_id
+		);
+		if ( $gave_back ) {
+			self::save_status( $payment_id, GatewayResult::REFUNDED, $provider_ref, $tenant_id );
+			return new WP_Error( 'cgc_db_error', __( 'The database could not save that. The payment was given back, so nothing was charged. Try again.', 'cgc' ) );
+		}
+		if ( false === $kept ) {
+			return new WP_Error(
+				'cgc_paid_not_saved',
+				sprintf(
+					/* translators: %s: the provider's payment reference. */
+					__( 'The payment was taken (reference %s) but the site could not save it, and it could not be given back automatically. An organiser needs to check it. Do not pay again.', 'cgc' ),
+					$provider_ref
+				)
+			);
+		}
+		return new WP_Error( 'cgc_paid_not_saved', __( 'The payment was taken but the site could not save it, and it could not be given back automatically. An organiser needs to check it. Do not pay again.', 'cgc' ) );
 	}
 }

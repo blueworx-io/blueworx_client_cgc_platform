@@ -2,6 +2,10 @@
 
 ## 0.3.0
 
+- Review fixes, round 16 (same version): when the provider takes a payment but the site cannot save that it is paid, the charge is given back at once and the captain is told to try again; if the provider will not give it back, the captain is told not to pay again and an audit row `payment.charge_not_saved` keeps the provider's reference for an organiser. The Refund message on the Payments screen now says whether the team was really withdrawn (`PaymentService::refund()` returns `team_withdrawn`).
+
+- Review fixes, round 15 (same version): an organiser can no longer approve a team whose only paid fee the provider refunded but the site could not mark (audit row `payment.refund_unsaved`). Approval checks the team still has a payment that holds money (`PaymentService::team_holds_money()`, using the shared `holds_money_sql()` test) and shows a message saying the fee was refunded.
+
 - Review fixes, round 14 (same version): a payment the provider refunded but the site could not mark refunded no longer counts as paid anywhere: the Registrations payment column shows it as Refunded, the portal gives no ticket for it, the funnel does not count it as paid, and a later real payment is chosen over it. One shared SQL test (`PaymentService::holds_money_sql()`) is used by all of them and by the refund's check for another paid payment. The Payments list still shows the row as Paid so an organiser can use Refund on it to finish saving.
 
 - Review fixes, round 13 (same version): a payment the provider refunded but the site could not mark refunded (audit row `payment.refund_unsaved`) no longer counts as money held, so refunding the team's real fee later still withdraws the team. If that happens when a database failure stopped the team being marked paid, the captain is told to try again. A refund now withdraws any entered team (every status except draft, withdrawn and dq), so later statuses such as active are not left entered. HANDOVER and the code comments no longer say a duplicate refund withdraws the team.
