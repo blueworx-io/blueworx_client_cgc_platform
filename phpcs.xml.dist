@@ -13,6 +13,24 @@
 	<config name="testVersion" value="8.1-"/>
 
 	<rule ref="WordPress"/>
+	<!-- Capabilities this plugin defines (src/Infrastructure/Roles.php). -->
+	<rule ref="WordPress.WP.Capabilities">
+		<properties>
+			<property name="custom_capabilities" type="array">
+				<element value="cgc_play"/>
+				<element value="cgc_manage_platform"/>
+				<element value="cgc_manage_tournament"/>
+				<element value="cgc_manage_draw"/>
+				<element value="cgc_approve_handicaps"/>
+				<element value="cgc_resolve_disputes"/>
+				<element value="cgc_override_results"/>
+				<element value="cgc_send_announcements"/>
+				<element value="cgc_manage_payments"/>
+				<element value="cgc_moderate_chat"/>
+				<element value="cgc_view_audit"/>
+			</property>
+		</properties>
+	</rule>
 	<rule ref="WordPress.WP.I18n">
 		<properties>
 			<property name="text_domain" type="array"><element value="cgc"/></property>

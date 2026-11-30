@@ -146,6 +146,7 @@ final class Schema {
 					'guardian_player_id'  => 'fkn',
 					'phone'               => 'status',
 					'home_club_id'        => 'fkn',
+					'home_club_name'      => 'strn', // Free text until courses are linked to clubs.
 					'governing_body'      => 'str',
 					'whs_id'              => 'strn',
 					'handicap_index'      => 'dec',
@@ -189,18 +190,20 @@ final class Schema {
 			),
 			'team_members'           => array(
 				'cols' => array(
-					'tournament_id'     => 'fk',
-					'team_id'           => 'fk',
-					'player_id'         => 'fkn',
+					'tournament_id'         => 'fk',
+					'team_id'               => 'fk',
+					'player_id'             => 'fkn',
 					// Equals player_id while the member is active, NULL after leaving. The unique key
 					// below then allows one active team per player per tournament (NULLs never clash).
-					'active_player_id'  => 'fkn',
-					'role'              => 'status', // captain, player2, reserve.
-					'invite_email'      => 'strn',
-					'invite_token_hash' => 'strn',
-					'invite_status'     => 'status',
-					'joined_at'         => 'dt',
-					'left_at'           => 'dt',
+					'active_player_id'      => 'fkn',
+					'role'                  => 'status', // captain, player2, reserve.
+					'guardian_of_player_id' => 'fkn', // Set when this invite is for the parent or guardian of that player.
+					'intended_guardian_id'  => 'fkn', // Set when the invitee is under 18 and this team member is their parent or guardian.
+					'invite_email'          => 'strn',
+					'invite_token_hash'     => 'strn',
+					'invite_status'         => 'status',
+					'joined_at'             => 'dt',
+					'left_at'               => 'dt',
 				),
 				'keys' => array(
 					'UNIQUE KEY one_active_team (tournament_id, active_player_id)',

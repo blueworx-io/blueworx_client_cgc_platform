@@ -132,6 +132,438 @@ add_action( 'init', function () {
 	$out['course_gone']    = null === $repo::get_course( $course_id );
 	wp_send_json( $out );
 } );
+
+// M2: the demo switch is on for the test site, as it is on the real demo site, and rate limits are lifted.
+if ( ! defined( 'CGC_DEMO_MODE' ) ) {
+	define( 'CGC_DEMO_MODE', true );
+}
+add_filter( 'cgc_rate_limit', static function () {
+	return 100000;
+} );
+
+// M2: seeds registration funnel data and reads back rows the browser cannot see.
+add_action( 'init', function () {
+	if ( ! isset( $_GET['cgc_test_m2'] ) || ! current_user_can( 'manage_options' ) || ! class_exists( \CGC\Championship\Infrastructure\TeamRepository::class ) ) {
+		return;
+	}
+	global $wpdb;
+	$mode  = sanitize_key( wp_unslash( $_GET['cgc_test_m2'] ) );
+	$teams = \CGC\Championship\Infrastructure\TeamRepository::class;
+	$out   = array();
+
+	if ( 'seed' === $mode ) {
+		$tid     = \CGC\Championship\Infrastructure\TournamentRepository::create( array( 'name' => 'E2E funnel ' . wp_generate_password( 6, false ), 'template_key' => 'e2e_' . wp_generate_password( 8, false ) ) );
+		$player  = static function ( $verified ) {
+			$uid = random_int( 1000000, 2000000000 );
+			return \CGC\Championship\Infrastructure\PlayerRepository::create( $uid, array( 'display_name' => 'Seed ' . $uid, 'gender' => 'male', 'dob' => '1985-01-01', 'verification_status' => $verified ? 'verified' : 'unverified' ) );
+		};
+		$pay     = static function ( $team_id, $status ) use ( $wpdb ) {
+			$now = gmdate( 'Y-m-d H:i:s' );
+			$wpdb->insert( $wpdb->prefix . 'cgc_payments', array( 'tenant_id' => 1, 'created_at' => $now, 'updated_at' => $now, 'team_id' => $team_id, 'amount_pence' => 15000, 'currency' => 'GBP', 'provider' => 'mock', 'provider_ref' => 'demo_pi_seed' . $team_id, 'status' => $status ) );
+		};
+		// stage: 1 started, 2 paid, 3 invited, 4 accepted, 5 verified, 6 approved, 7 grouped, 0 refunded.
+		foreach ( array( 1, 2, 3, 4, 5, 6, 7, 0 ) as $stage ) {
+			$verified = $stage >= 5;
+			$captain  = $player( $verified );
+			$team     = $teams::create_team( $tid, $captain, 'Seed stage ' . $stage, 0 );
+			if ( $stage >= 2 || 0 === $stage ) {
+				$pay( $team, 0 === $stage ? 'refunded' : 'paid' );
+				$teams::set_status( $team, 0 === $stage ? 'withdrawn' : 'paid' );
+			}
+			if ( $stage >= 3 ) {
+				$invite = $teams::invite( $team, 'seed-stage-' . $stage . '-' . $tid . '@example.test', 'player2' );
+				if ( $stage >= 4 ) {
+					$teams::accept( $invite['member_id'], $player( $verified ) );
+				}
+			}
+			if ( $stage >= 6 ) {
+				$teams::set_status( $team, 'approved' );
+			}
+			if ( 7 === $stage ) {
+				$wpdb->update( $wpdb->prefix . 'cgc_teams', array( 'group_id' => 1 ), array( 'id' => $team ) );
+			}
+		}
+		$out = array( 'tournament_id' => $tid, 'expected' => array( 'started' => 8, 'paid' => 6, 'partner_invited' => 5, 'partner_accepted' => 4, 'handicap_verified' => 3, 'approved' => 2, 'grouped' => 1 ) );
+	} elseif ( 'find' === $mode ) {
+		$name  = sanitize_text_field( wp_unslash( $_GET['name'] ?? '' ) );
+		$team  = $wpdb->get_row( $wpdb->prepare( "SELECT id, status FROM {$wpdb->prefix}cgc_teams WHERE name = %s ORDER BY id DESC LIMIT 1", $name ), ARRAY_A );
+		$pay   = $team ? $wpdb->get_row( $wpdb->prepare( "SELECT id, status, provider, provider_ref, amount_pence, refunded_pence, refund_reason FROM {$wpdb->prefix}cgc_payments WHERE team_id = %d ORDER BY id DESC LIMIT 1", $team['id'] ), ARRAY_A ) : null;
+		$count = $team ? (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->prefix}cgc_team_members WHERE team_id = %d AND left_at IS NULL AND invite_status = 'accepted'", $team['id'] ) ) : 0;
+		$out   = array( 'team' => $team, 'payment' => $pay, 'active_members' => $count );
+	} elseif ( 'player' === $mode ) {
+		$name = sanitize_text_field( wp_unslash( $_GET['name'] ?? '' ) );
+		$out  = $wpdb->get_row( $wpdb->prepare( "SELECT id, guardian_player_id FROM {$wpdb->prefix}cgc_players WHERE display_name = %s ORDER BY id DESC LIMIT 1", $name ), ARRAY_A );
+	} elseif ( 'audit' === $mode ) {
+		$out = $wpdb->get_results( $wpdb->prepare( "SELECT action, entity_type, entity_id, reason, before_json, after_json FROM {$wpdb->prefix}cgc_audit_log WHERE entity_type = %s AND entity_id = %d ORDER BY id ASC", sanitize_key( wp_unslash( $_GET['entity'] ?? '' ) ), absint( $_GET['id'] ?? 0 ) ), ARRAY_A );
+	} elseif ( 'admin_email' === $mode ) {
+		$out = array( 'email' => wp_get_current_user()->user_email );
+	} elseif ( 'remove_second' === $mode ) {
+		$name   = sanitize_text_field( wp_unslash( $_GET['name'] ?? '' ) );
+		$team   = $wpdb->get_row( $wpdb->prepare( "SELECT id FROM {$wpdb->prefix}cgc_teams WHERE name = %s ORDER BY id DESC LIMIT 1", $name ), ARRAY_A );
+		$member = $team ? (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$wpdb->prefix}cgc_team_members WHERE team_id = %d AND role = 'player2' AND left_at IS NULL", $team['id'] ) ) : 0;
+		$result = $teams::remove( $member );
+		$status = $team ? $wpdb->get_var( $wpdb->prepare( "SELECT status FROM {$wpdb->prefix}cgc_teams WHERE id = %d", $team['id'] ) ) : '';
+		$out    = array( 'team_id' => $team ? (int) $team['id'] : 0, 'removed' => true === $result, 'status' => $status );
+	} elseif ( 'refund_withdraw_fails' === $mode ) {
+		// Makes the statement that frees the team's players fail, then refunds.
+		add_filter( 'query', static function ( $sql ) {
+			return ( false !== strpos( $sql, 'cgc_team_members' ) && false !== strpos( $sql, 'active_player_id = NULL' ) ) ? 'SELECT * FROM cgc_test_no_such_table' : $sql;
+		} );
+		$suppress = $wpdb->suppress_errors( true );
+		$result   = \CGC\Championship\Infrastructure\PaymentService::refund( absint( $_GET['id'] ?? 0 ), 'Withdraw test' );
+		$wpdb->suppress_errors( $suppress );
+		$out      = array( 'code' => is_wp_error( $result ) ? $result->get_error_code() : 'refunded' );
+	} elseif ( 'refund_nothing_saved' === $mode ) {
+		// The save, the audit row and the note of the reference in the claim all fail.
+		add_filter( 'query', static function ( $sql ) {
+			$bad = ( false !== strpos( $sql, 'cgc_team_members' ) && false !== strpos( $sql, 'active_player_id = NULL' ) )
+				|| ( 0 === stripos( ltrim( $sql ), 'INSERT' ) && false !== strpos( $sql, 'cgc_audit_log' ) )
+				|| ( 0 === stripos( ltrim( $sql ), 'UPDATE' ) && empty( $_GET['keep_claim'] ) && false !== strpos( $sql, 'cgc_refund_claim_' ) );
+			return $bad ? 'SELECT * FROM cgc_test_no_such_table' : $sql;
+		} );
+		$suppress = $wpdb->suppress_errors( true );
+		$result   = \CGC\Championship\Infrastructure\PaymentService::refund( absint( $_GET['id'] ?? 0 ), 'Nothing saved test' );
+		$wpdb->suppress_errors( $suppress );
+		$out      = array( 'code' => is_wp_error( $result ) ? $result->get_error_code() : 'refunded' );
+	} elseif ( 'dup_checkout' === $mode ) {
+		// A payment whose team was paid by someone else while the provider took the money. The provider
+		// then refuses (refund_fails=1) or accepts the automatic refund.
+		$tid     = \CGC\Championship\Infrastructure\TournamentRepository::create( array( 'name' => 'E2E duplicate ' . wp_generate_password( 6, false ), 'template_key' => 'e2e_' . wp_generate_password( 8, false ) ) );
+		$player  = static function () {
+			$uid = random_int( 1000000, 2000000000 );
+			return \CGC\Championship\Infrastructure\PlayerRepository::create( $uid, array( 'display_name' => 'Dup ' . $uid, 'gender' => 'male', 'dob' => '1985-01-01', 'verification_status' => 'verified' ) );
+		};
+		$captain = $player();
+		$team    = $teams::create_team( $tid, $captain, 'Dup checkout ' . $tid, 0 );
+		$invite  = $teams::invite( $team, 'dup-' . $tid . '@example.test', 'player2' );
+		$teams::accept( $invite['member_id'], $player() );
+		$gateway = new class( $team, ! empty( $_GET['refund_fails'] ) ) implements \CGC\Championship\Domain\Payment\PaymentGateway {
+			public function __construct( private int $team, private bool $fail ) {}
+			public function createCheckout( int $team_id, int $amount_pence, string $currency ): \CGC\Championship\Domain\Payment\GatewayResult {
+				\CGC\Championship\Infrastructure\TeamRepository::set_status( $this->team, 'paid' );
+				return new \CGC\Championship\Domain\Payment\GatewayResult( \CGC\Championship\Domain\Payment\GatewayResult::PAID, 'demo_pi_dup' . $this->team, '' );
+			}
+			public function refund( string $provider_ref, int $amount_pence, string $reason ): \CGC\Championship\Domain\Payment\GatewayResult {
+				return new \CGC\Championship\Domain\Payment\GatewayResult( $this->fail ? \CGC\Championship\Domain\Payment\GatewayResult::FAILED : \CGC\Championship\Domain\Payment\GatewayResult::REFUNDED, 'demo_re_dup' . $this->team, '' );
+			}
+			public function handleWebhook( string $raw_body, array $headers ): \CGC\Championship\Domain\Payment\GatewayResult {
+				return new \CGC\Championship\Domain\Payment\GatewayResult( \CGC\Championship\Domain\Payment\GatewayResult::FAILED, '', '' );
+			}
+		};
+		$result  = \CGC\Championship\Infrastructure\PaymentService::checkout( $team, $captain, $gateway );
+		$pay     = $wpdb->get_row( $wpdb->prepare( "SELECT id, status, refunded_pence FROM {$wpdb->prefix}cgc_payments WHERE team_id = %d ORDER BY id DESC LIMIT 1", $team ), ARRAY_A );
+		$out     = array( 'code' => is_wp_error( $result ) ? $result->get_error_code() : 'paid', 'payment' => $pay );
+	} elseif ( 'review_r1' === $mode ) {
+		// Duplicate payments, a database failure when paying, and approvals that overlap a refund.
+		$case     = sanitize_key( wp_unslash( $_GET['case'] ?? '' ) );
+		$payments = \CGC\Championship\Infrastructure\PaymentService::class;
+		$tid      = \CGC\Championship\Infrastructure\TournamentRepository::create( array( 'name' => 'E2E r1 ' . wp_generate_password( 6, false ), 'template_key' => 'e2e_' . wp_generate_password( 8, false ) ) );
+		$player   = static function () {
+			$uid = random_int( 1000000, 2000000000 );
+			return \CGC\Championship\Infrastructure\PlayerRepository::create( $uid, array( 'display_name' => 'R1 ' . $uid, 'gender' => 'male', 'dob' => '1985-01-01', 'verification_status' => 'verified' ) );
+		};
+		$captain  = $player();
+		$team     = $teams::create_team( $tid, $captain, 'R1 ' . $case . ' ' . $tid, 0 );
+		$invite   = $teams::invite( $team, 'r1-' . $tid . '@example.test', 'player2' );
+		$teams::accept( $invite['member_id'], $player() );
+		$status   = static function () use ( $wpdb, $team ) {
+			return $wpdb->get_var( $wpdb->prepare( "SELECT status FROM {$wpdb->prefix}cgc_teams WHERE id = %d", $team ) );
+		};
+		$active   = static function () use ( $wpdb, $team ) {
+			return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->prefix}cgc_team_members WHERE team_id = %d AND left_at IS NULL AND invite_status = 'accepted'", $team ) );
+		};
+		$code     = static function ( $result ) {
+			return is_wp_error( $result ) ? $result->get_error_code() : 'ok';
+		};
+		$withdraw_on = static function ( $needle ) use ( $wpdb, $team ) {
+			$done = false;
+			add_filter( 'query', static function ( $sql ) use ( &$done, $wpdb, $team, $needle ) {
+				if ( ! $done && 0 === stripos( ltrim( $sql ), 'UPDATE' ) && false !== strpos( $sql, 'cgc_teams' ) && false !== strpos( $sql, $needle ) ) {
+					$done = true;
+					$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->prefix}cgc_teams SET status = 'withdrawn' WHERE id = %d", $team ) );
+				}
+				return $sql;
+			} );
+		};
+
+		// A test provider: charges succeed, refunds succeed or fail, and refund calls are counted.
+		$gw = static function ( bool $refund_ok, bool $marks_paid = false ) use ( $team ) {
+			return new class( $team, $refund_ok, $marks_paid ) implements \CGC\Championship\Domain\Payment\PaymentGateway {
+				public int $refunds = 0;
+				public function __construct( private int $team, private bool $ok, private bool $marks_paid ) {}
+				public function createCheckout( int $team_id, int $amount_pence, string $currency ): \CGC\Championship\Domain\Payment\GatewayResult {
+					if ( $this->marks_paid ) {
+						\CGC\Championship\Infrastructure\TeamRepository::set_status( $this->team, 'paid' );
+					}
+					return new \CGC\Championship\Domain\Payment\GatewayResult( \CGC\Championship\Domain\Payment\GatewayResult::PAID, 'demo_pi_x' . wp_generate_password( 8, false ), '' );
+				}
+				public function refund( string $provider_ref, int $amount_pence, string $reason ): \CGC\Championship\Domain\Payment\GatewayResult {
+					++$this->refunds;
+					return new \CGC\Championship\Domain\Payment\GatewayResult( $this->ok ? \CGC\Championship\Domain\Payment\GatewayResult::REFUNDED : \CGC\Championship\Domain\Payment\GatewayResult::FAILED, 'demo_re_x' . $this->refunds, '' );
+				}
+				public function handleWebhook( string $raw_body, array $headers ): \CGC\Championship\Domain\Payment\GatewayResult {
+					return new \CGC\Championship\Domain\Payment\GatewayResult( \CGC\Championship\Domain\Payment\GatewayResult::FAILED, '', '' );
+				}
+			};
+		};
+		$query_fails = static function ( callable $match ) {
+			$cb = static function ( $sql ) use ( $match ) {
+				return $match( $sql ) ? 'SELECT * FROM cgc_test_no_such_table' : $sql;
+			};
+			add_filter( 'query', $cb );
+			return $cb;
+		};
+
+		if ( 'duplicate_refund' === $case || 'auto_refunded' === $case ) {
+			$original = $payments::checkout( $team, $captain );
+			$teams::set_status( $team, 'draft' );
+			$gateway  = new class( $team, 'duplicate_refund' === $case ) implements \CGC\Championship\Domain\Payment\PaymentGateway {
+				public function __construct( private int $team, private bool $fail ) {}
+				public function createCheckout( int $team_id, int $amount_pence, string $currency ): \CGC\Championship\Domain\Payment\GatewayResult {
+					\CGC\Championship\Infrastructure\TeamRepository::set_status( $this->team, 'paid' );
+					return new \CGC\Championship\Domain\Payment\GatewayResult( \CGC\Championship\Domain\Payment\GatewayResult::PAID, 'demo_pi_dup' . $this->team, '' );
+				}
+				public function refund( string $provider_ref, int $amount_pence, string $reason ): \CGC\Championship\Domain\Payment\GatewayResult {
+					return new \CGC\Championship\Domain\Payment\GatewayResult( $this->fail ? \CGC\Championship\Domain\Payment\GatewayResult::FAILED : \CGC\Championship\Domain\Payment\GatewayResult::REFUNDED, 'demo_re_dup', '' );
+				}
+				public function handleWebhook( string $raw_body, array $headers ): \CGC\Championship\Domain\Payment\GatewayResult {
+					return new \CGC\Championship\Domain\Payment\GatewayResult( \CGC\Championship\Domain\Payment\GatewayResult::FAILED, '', '' );
+				}
+			};
+			$dup      = $payments::checkout( $team, $captain, $gateway );
+			$dup_id   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM {$wpdb->prefix}cgc_payments WHERE team_id = %d", $team ) );
+			$out      = array( 'original_id' => (int) $original['id'], 'duplicate_id' => $dup_id, 'duplicate_code' => $code( $dup ) );
+			if ( 'duplicate_refund' === $case ) {
+				$refunded           = $payments::refund( $dup_id, 'Refund the leftover duplicate' );
+				$out['refund_code'] = $code( $refunded );
+				$out['withdrawn']   = is_array( $refunded ) ? $refunded['team_withdrawn'] : null;
+				$audit              = $wpdb->get_var( $wpdb->prepare( "SELECT after_json FROM {$wpdb->prefix}cgc_audit_log WHERE entity_type = 'payment' AND entity_id = %d AND action = 'payment.refund'", $dup_id ) );
+				$out['audit_team']  = json_decode( (string) $audit, true )['team']['status'] ?? null;
+				$out['duplicate_status'] = $payments::get( $dup_id )['status'];
+				$out['original_status']  = $payments::get( (int) $original['id'] )['status'];
+			}
+			$latest                = $payments::latest_for_team( $team );
+			$out['latest_id']      = (int) $latest['id'];
+			$out['latest_status']  = $latest['status'];
+			$listed                = array_values( array_filter( $teams::list_for_admin( $tid ), static fn ( $row ) => (int) $row['id'] === $team ) );
+			$out['listed_payment'] = $listed[0]['payment_status'] ?? null;
+			$out['team_status']    = $status();
+			$out['active_members'] = $active();
+		} elseif ( 'db_fail' === $case ) {
+			add_filter( 'query', static function ( $sql ) {
+				return ( 0 === stripos( ltrim( $sql ), 'UPDATE' ) && false !== strpos( $sql, 'cgc_teams' ) && false !== strpos( $sql, "'draft'" ) ) ? 'SELECT * FROM cgc_test_no_such_table' : $sql;
+			} );
+			$suppress = $wpdb->suppress_errors( true );
+			$result   = $payments::checkout( $team, $captain );
+			$wpdb->suppress_errors( $suppress );
+			$pay      = $wpdb->get_row( $wpdb->prepare( "SELECT status FROM {$wpdb->prefix}cgc_payments WHERE team_id = %d ORDER BY id DESC LIMIT 1", $team ), ARRAY_A );
+			$out      = array( 'code' => $code( $result ), 'payment_status' => $pay['status'] ?? null, 'team_status' => $status() );
+		} elseif ( 'two_payments' === $case ) {
+			// Two paid payments on one team. While the first is being refunded, the second is refunded to the end.
+			$original = $payments::checkout( $team, $captain );
+			$teams::set_status( $team, 'draft' );
+			$payments::checkout( $team, $captain, $gw( false, true ) );
+			$dup_id   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM {$wpdb->prefix}cgc_payments WHERE team_id = %d", $team ) );
+			$orig_id  = (int) $original['id'];
+			$inner    = null;
+			$running  = false;
+			add_filter( 'query', static function ( $sql ) use ( &$running, &$inner, $orig_id, $dup_id, $payments ) {
+				if ( ! $running && false !== strpos( $sql, 'cgc_refund_claim_' . $orig_id ) && 0 === stripos( ltrim( $sql ), 'SELECT' ) ) {
+					$running = true;
+					$inner   = $payments::refund( $dup_id, 'Refund B' );
+				}
+				return $sql;
+			} );
+			$outer = $payments::refund( $orig_id, 'Refund A' );
+			$out   = array( 'inner' => $code( $inner ), 'outer' => $code( $outer ), 'team_status' => $status(), 'active_members' => $active() );
+		} elseif ( 'stranded' === $case ) {
+			// The team update fails after the charge and the provider will not refund: the payment stays paid on a draft team.
+			$cb      = $query_fails( static fn ( $sql ) => 0 === stripos( ltrim( $sql ), 'UPDATE' ) && false !== strpos( $sql, 'cgc_teams' ) && false !== strpos( $sql, "'draft'" ) );
+			$suppress = $wpdb->suppress_errors( true );
+			$result  = $payments::checkout( $team, $captain, $gw( false ) );
+			$wpdb->suppress_errors( $suppress );
+			remove_filter( 'query', $cb );
+			$pay_id  = (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM {$wpdb->prefix}cgc_payments WHERE team_id = %d", $team ) );
+			$out     = array( 'checkout_code' => $code( $result ), 'payment_status' => $payments::get( $pay_id )['status'] );
+			$out['refund_code']    = $code( $payments::refund( $pay_id, 'Refund the stranded payment' ) );
+			$out['payment_after']  = $payments::get( $pay_id )['status'];
+			$out['team_status']    = $status();
+			$out['active_members'] = $active();
+		} elseif ( 'unmarked' === $case ) {
+			// The provider refunds the duplicate but the site cannot mark it. Refunding it later must not ask the provider again.
+			$payments::checkout( $team, $captain );
+			$teams::set_status( $team, 'draft' );
+			$cb       = $query_fails( static fn ( $sql ) => 0 === stripos( ltrim( $sql ), 'UPDATE' ) && false !== strpos( $sql, 'cgc_payments' ) && false !== strpos( $sql, 'Duplicate payment' ) );
+			$suppress = $wpdb->suppress_errors( true );
+			$dup      = $payments::checkout( $team, $captain, $gw( true, true ) );
+			$wpdb->suppress_errors( $suppress );
+			remove_filter( 'query', $cb );
+			$dup_id   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM {$wpdb->prefix}cgc_payments WHERE team_id = %d", $team ) );
+			$out      = array( 'checkout_code' => $code( $dup ), 'status_before' => $payments::get( $dup_id )['status'] );
+			$again    = $gw( true );
+			$out['refund_code']      = $code( $payments::refund( $dup_id, 'Finish saving', $again ) );
+			$out['provider_refunds'] = $again->refunds;
+			$out['status_after']     = $payments::get( $dup_id )['status'];
+			$out['team_status']      = $status();
+		} elseif ( 'unmarked_retry' === $case ) {
+			// The team update fails, the provider gives the charge back, and the site cannot mark that. The captain pays again.
+			$cb       = $query_fails( static fn ( $sql ) => 0 === stripos( ltrim( $sql ), 'UPDATE' ) && ( ( false !== strpos( $sql, 'cgc_teams' ) && false !== strpos( $sql, "'draft'" ) ) || ( false !== strpos( $sql, 'cgc_payments' ) && false !== strpos( $sql, 'Duplicate payment' ) ) ) );
+			$suppress = $wpdb->suppress_errors( true );
+			$first    = $payments::checkout( $team, $captain, $gw( true ) );
+			$wpdb->suppress_errors( $suppress );
+			remove_filter( 'query', $cb );
+			$old_id   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM {$wpdb->prefix}cgc_payments WHERE team_id = %d", $team ) );
+			$second   = $payments::checkout( $team, $captain );
+			$new_id   = is_array( $second ) ? (int) $second['id'] : 0;
+			$out      = array( 'first_code' => $code( $first ), 'old_status' => $payments::get( $old_id )['status'], 'second_code' => $code( $second ), 'team_after_pay' => $status() );
+			// The real fee is refunded while the old row is still marked paid: nothing holds money, so the team goes.
+			$out['refund_code']    = $code( $payments::refund( $new_id, 'Region cancelled' ) );
+			$out['team_status']    = $status();
+			$out['active_members'] = $active();
+		} elseif ( 'unmarked_original' === $case ) {
+			// A real duplicate the provider refunded but the site could not mark; then the real fee is refunded first.
+			$original = $payments::checkout( $team, $captain );
+			$teams::set_status( $team, 'draft' );
+			$cb       = $query_fails( static fn ( $sql ) => 0 === stripos( ltrim( $sql ), 'UPDATE' ) && false !== strpos( $sql, 'cgc_payments' ) && false !== strpos( $sql, 'Duplicate payment' ) );
+			$suppress = $wpdb->suppress_errors( true );
+			$dup      = $payments::checkout( $team, $captain, $gw( true, true ) );
+			$wpdb->suppress_errors( $suppress );
+			remove_filter( 'query', $cb );
+			$out      = array( 'checkout_code' => $code( $dup ) );
+			$out['refund_code']    = $code( $payments::refund( (int) $original['id'], 'Region cancelled' ) );
+			$out['team_status']    = $status();
+			$out['active_members'] = $active();
+		} elseif ( 'later_status' === $case ) {
+			// A team in a later state (grouped and playing) loses its place when its only payment is refunded.
+			$paid = $payments::checkout( $team, $captain );
+			$teams::set_status( $team, 'active' );
+			$out  = array( 'refund_code' => $code( $payments::refund( (int) $paid['id'], 'Region cancelled' ) ), 'team_status' => $status(), 'active_members' => $active() );
+		} elseif ( 'unmarked_views' === $case ) {
+			// A payment the provider gave back but the site could not mark must not count as paid anywhere.
+			$cb       = $query_fails( static fn ( $sql ) => 0 === stripos( ltrim( $sql ), 'UPDATE' ) && ( ( false !== strpos( $sql, 'cgc_teams' ) && false !== strpos( $sql, "'draft'" ) ) || ( false !== strpos( $sql, 'cgc_payments' ) && false !== strpos( $sql, 'Duplicate payment' ) ) ) );
+			$suppress = $wpdb->suppress_errors( true );
+			$payments::checkout( $team, $captain, $gw( true ) );
+			$wpdb->suppress_errors( $suppress );
+			remove_filter( 'query', $cb );
+			$old_id   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM {$wpdb->prefix}cgc_payments WHERE team_id = %d", $team ) );
+			$view     = static function () use ( $payments, $teams, $team, $tid, $wpdb ) {
+				$latest = $payments::latest_for_team( $team );
+				$listed = array_values( array_filter( $teams::list_for_admin( $tid ), static fn ( $row ) => (int) $row['id'] === $team ) );
+				return array( 'latest_id' => (int) $latest['id'], 'latest_status' => $latest['status'], 'listed' => $listed[0]['payment_status'] ?? null, 'funnel_paid' => \CGC\Championship\Infrastructure\FunnelReport::counts( $tid )['paid'] );
+			};
+			$out      = array( 'old_id' => $old_id, 'only_flagged' => $view() );
+			$second   = $payments::checkout( $team, $captain );
+			$out['new_id']       = is_array( $second ) ? (int) $second['id'] : 0;
+			$out['after_paying'] = $view();
+		} elseif ( 'charge_unsaved' === $case || 'charge_unsaved_stuck' === $case || 'charge_unsaved_nolog' === $case ) {
+			// The provider takes the money but the site cannot save that the payment is paid.
+			$cb       = $query_fails( static fn ( $sql ) => 0 === stripos( ltrim( $sql ), 'UPDATE' ) && false !== strpos( $sql, 'cgc_payments' ) && false !== strpos( $sql, "'paid'" ) );
+			$cb_log   = 'charge_unsaved_nolog' === $case ? $query_fails( static fn ( $sql ) => 0 === stripos( ltrim( $sql ), 'INSERT' ) && false !== strpos( $sql, 'cgc_audit_log' ) ) : null;
+			$suppress = $wpdb->suppress_errors( true );
+			$gateway  = $gw( 'charge_unsaved' === $case );
+			$result   = $payments::checkout( $team, $captain, $gateway );
+			$wpdb->suppress_errors( $suppress );
+			remove_filter( 'query', $cb );
+			if ( null !== $cb_log ) {
+				remove_filter( 'query', $cb_log );
+			}
+			$pay_id   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM {$wpdb->prefix}cgc_payments WHERE team_id = %d", $team ) );
+			$audit    = $wpdb->get_var( $wpdb->prepare( "SELECT after_json FROM {$wpdb->prefix}cgc_audit_log WHERE entity_type = 'payment' AND entity_id = %d AND action IN ( 'payment.charge_not_saved', 'payment.charge_stuck' )", $pay_id ) );
+			$out      = array( 'code' => $code( $result ), 'message' => is_wp_error( $result ) ? $result->get_error_message() : '', 'payment_status' => $payments::get( $pay_id )['status'], 'team_status' => $status(), 'provider_refunds' => $gateway->refunds, 'audit_ref' => json_decode( (string) $audit, true )['payment']['provider_ref'] ?? null );
+			if ( 'charge_unsaved_nolog' === $case ) {
+				$out['second_code'] = $code( $payments::checkout( $team, $captain ) );
+			}
+			if ( 'charge_unsaved_stuck' === $case ) {
+				$listed_team        = array_values( array_filter( $teams::list_for_admin( $tid ), static fn ( $row ) => (int) $row['id'] === $team ) );
+				$latest             = $payments::latest_for_team( $team );
+				$out['views']       = array( 'registrations' => $listed_team[0]['payment_status'] ?? null, 'latest' => $latest['status'] ?? null, 'funnel_paid' => \CGC\Championship\Infrastructure\FunnelReport::counts( $tid )['paid'] );
+				$out['second_code'] = $code( $payments::checkout( $team, $captain ) );
+				$listed             = array_values( array_filter( $payments::list_for_tournament( $tid ), static fn ( $row ) => (int) $row['id'] === $pay_id ) );
+				$out['listed']      = array( 'status' => $listed[0]['status'] ?? null, 'ref' => $listed[0]['provider_ref'] ?? null );
+				$refund_gw          = $gw( true );
+				$out['refund_code'] = $code( $payments::refund( $pay_id, 'Refund the stuck charge', $refund_gw ) );
+				$out['refunds']     = $refund_gw->refunds;
+				$out['after']       = $payments::get( $pay_id )['status'];
+				$out['third_code']  = $code( $payments::checkout( $team, $captain ) );
+			}
+		} elseif ( 'approve_race' === $case ) {
+			$payments::checkout( $team, $captain );
+			$withdraw_on( "'approved'" );
+			$result = \CGC\Championship\Infrastructure\Registration::approve_team( $team );
+			$out    = array( 'code' => $code( $result ), 'team_status' => $status() );
+		} elseif ( 'approve_unmarked' === $case ) {
+			// The team's only fee was given back by the provider but the site could not mark it: it must not be approved.
+			$paid = $payments::checkout( $team, $captain );
+			\CGC\Championship\Infrastructure\AuditLogger::log( 'payment.refund_unsaved', 'payment', (int) $paid['id'], 'Provider refunded, site could not save', array(), array() );
+			$result = \CGC\Championship\Infrastructure\Registration::approve_team( $team );
+			$out    = array( 'code' => $code( $result ), 'message' => is_wp_error( $result ) ? $result->get_error_message() : '', 'team_status' => $status() );
+		} elseif ( 'recheck_race' === $case ) {
+			$payments::checkout( $team, $captain );
+			$teams::set_status( $team, 'approved' );
+			$wpdb->update( $wpdb->prefix . 'cgc_players', array( 'verification_status' => 'unverified' ), array( 'id' => $captain ) );
+			$withdraw_on( "'paid'" );
+			$changed = $teams::recheck_approval( $team );
+			$out     = array( 'changed' => $changed, 'team_status' => $status() );
+		}
+	} elseif ( 'age_claim' === $mode ) {
+		// Makes a claim left behind look old, as if the request that made it died long ago.
+		$out = array( 'updated' => $wpdb->update( $wpdb->options, array( 'option_value' => 'pending:' . ( time() - 3600 ) ), array( 'option_name' => 'cgc_refund_claim_' . absint( $_GET['id'] ?? 0 ) ) ) );
+	} elseif ( 'refund_race' === $mode ) {
+		// Refund B has read the payment as paid and found no claim when refund A runs to the end and lets go
+		// of its claim. B must then see the payment is refunded and never ask the provider.
+		$tid     = \CGC\Championship\Infrastructure\TournamentRepository::create( array( 'name' => 'E2E race ' . wp_generate_password( 6, false ), 'template_key' => 'e2e_' . wp_generate_password( 8, false ) ) );
+		$player  = static function () {
+			$uid = random_int( 1000000, 2000000000 );
+			return \CGC\Championship\Infrastructure\PlayerRepository::create( $uid, array( 'display_name' => 'Race ' . $uid, 'gender' => 'male', 'dob' => '1985-01-01', 'verification_status' => 'verified' ) );
+		};
+		$captain = $player();
+		$team    = $teams::create_team( $tid, $captain, 'Race refund ' . $tid, 0 );
+		$invite  = $teams::invite( $team, 'race-' . $tid . '@example.test', 'player2' );
+		$teams::accept( $invite['member_id'], $player() );
+		$paid    = \CGC\Championship\Infrastructure\PaymentService::checkout( $team, $captain );
+		$id      = is_array( $paid ) ? (int) $paid['id'] : 0;
+		$counter = new class() implements \CGC\Championship\Domain\Payment\PaymentGateway {
+			public int $refunds = 0;
+			public function createCheckout( int $team_id, int $amount_pence, string $currency ): \CGC\Championship\Domain\Payment\GatewayResult {
+				return new \CGC\Championship\Domain\Payment\GatewayResult( \CGC\Championship\Domain\Payment\GatewayResult::FAILED, '', '' );
+			}
+			public function refund( string $provider_ref, int $amount_pence, string $reason ): \CGC\Championship\Domain\Payment\GatewayResult {
+				++$this->refunds;
+				return new \CGC\Championship\Domain\Payment\GatewayResult( \CGC\Championship\Domain\Payment\GatewayResult::REFUNDED, 'demo_re_race' . $this->refunds, '' );
+			}
+			public function handleWebhook( string $raw_body, array $headers ): \CGC\Championship\Domain\Payment\GatewayResult {
+				return new \CGC\Championship\Domain\Payment\GatewayResult( \CGC\Championship\Domain\Payment\GatewayResult::FAILED, '', '' );
+			}
+		};
+		$first   = null;
+		$running = false;
+		add_filter( 'query', static function ( $sql ) use ( &$running, &$first, $id, $counter ) {
+			// B's first look at the claim comes after it read the payment. Refund A runs to the end here.
+			if ( ! $running && false !== strpos( $sql, 'cgc_refund_claim_' . $id ) && 0 === stripos( ltrim( $sql ), 'SELECT' ) ) {
+				$running = true;
+				$first   = \CGC\Championship\Infrastructure\PaymentService::refund( $id, 'Refund A', $counter );
+			}
+			return $sql;
+		} );
+		$second  = \CGC\Championship\Infrastructure\PaymentService::refund( $id, 'Refund B', $counter );
+		$out     = array(
+			'provider_refunds' => $counter->refunds,
+			'first'            => is_wp_error( $first ) ? $first->get_error_code() : 'refunded',
+			'second'           => is_wp_error( $second ) ? $second->get_error_code() : 'refunded',
+			'claim_left'       => (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->options} WHERE option_name = %s", 'cgc_refund_claim_' . $id ) ),
+			'audit_rows'       => (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->prefix}cgc_audit_log WHERE entity_type = 'payment' AND entity_id = %d AND action = 'payment.refund'", $id ) ),
+		);
+	} elseif ( 'clear_claim' === $mode ) {
+		$out = array( 'deleted' => $wpdb->delete( $wpdb->options, array( 'option_name' => 'cgc_refund_claim_' . absint( $_GET['id'] ?? 0 ) ) ) );
+	} elseif ( 'refund_plain' === $mode ) {
+		$result = \CGC\Championship\Infrastructure\PaymentService::refund( absint( $_GET['id'] ?? 0 ), 'Retry after failed save' );
+		$out    = array( 'code' => is_wp_error( $result ) ? $result->get_error_code() : 'refunded' );
+	} elseif ( 'refund_no_reason' === $mode ) {
+		$result = \CGC\Championship\Infrastructure\PaymentService::refund( absint( $_GET['id'] ?? 0 ), '   ' );
+		$out    = array( 'code' => is_wp_error( $result ) ? $result->get_error_code() : 'refunded' );
+	}
+	wp_send_json( $out );
+} );
 `;
 
 // The plugin folder the test site really loads (the site may link or copy it).

@@ -9,6 +9,8 @@ declare(strict_types=1);
 
 namespace CGC\Championship;
 
+use CGC\Championship\Http\Admin;
+use CGC\Championship\Http\Portal;
 use CGC\Championship\Infrastructure\Installer;
 
 /**
@@ -22,5 +24,7 @@ final class Plugin {
 	public static function boot(): void {
 		Installer::maybe_upgrade();
 		add_action( 'admin_notices', array( Installer::class, 'failure_notice' ) );
+		Portal::register();
+		Admin::register();
 	}
 }

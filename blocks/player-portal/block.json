@@ -1,0 +1,25 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "cgc/player-portal",
+	"title": "Player portal",
+	"category": "widgets",
+	"description": "Sign up, enter a team, pay the entry fee and send a handicap screenshot.",
+	"textdomain": "cgc",
+	"attributes": {
+		"heading": { "type": "string", "default": "Enter your team" },
+		"intro": { "type": "string", "default": "Create an account, name your team, invite your partner and pay the entry fee." }
+	},
+	"supports": {
+		"html": false,
+		"color": false,
+		"typography": false,
+		"spacing": false,
+		"align": false,
+		"customClassName": false
+	},
+	"editorScript": "file:./edit.js",
+	"style": "file:./style.css",
+	"viewScript": "file:./view.js",
+	"render": "file:./render.php"
+}

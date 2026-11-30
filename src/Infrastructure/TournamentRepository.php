@@ -1,0 +1,294 @@
+<?php
+/**
+ * Tournaments and playing locations.
+ *
+ * @package CGC\Championship
+ */
+
+declare(strict_types=1);
+
+namespace CGC\Championship\Infrastructure;
+
+use CGC\Championship\Clock;
+use CGC\Championship\DemoMode;
+use DateTimeImmutable;
+use DateTimeZone;
+
+// Table names come from Schema::table(), never from input.
+// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+
+/**
+ * Data layer for cgc_tournaments, the first stage's start date and cgc_locations.
+ */
+final class TournamentRepository {
+
+	public const DEFAULT_TEMPLATE = 'cgc_championship_2027';
+
+	/**
+	 * Start of the 2027 season: the 2026 grid moved on a year, keeping a Monday start. A placeholder
+	 * until CGC publishes the 2027 calendar (BUILD_BRIEF section 2).
+	 */
+	public const DEFAULT_START = '2027-04-26';
+
+	/**
+	 * Playing locations entrants can pick (Entry details page): country => cities.
+	 *
+	 * @return array<string, list<string>>
+	 */
+	public static function default_locations(): array {
+		return array(
+			'United Kingdom' => array( '' ),
+			'Australia'      => array( 'Brisbane', 'Melbourne', 'Sydney' ),
+			'Belgium'        => array( '' ),
+			'Canada'         => array( 'Toronto' ),
+			'Ireland'        => array( '' ),
+			'Netherlands'    => array( '' ),
+			'UAE'            => array( 'Abu Dhabi', 'Dubai' ),
+			'USA'            => array( 'New York City' ),
+		);
+	}
+
+	/**
+	 * Makes sure the default tournament, its first stage and its locations exist.
+	 *
+	 * @param int $tenant_id Tenant.
+	 * @return int Tournament id, or 0 when it could not be saved.
+	 */
+	public static function ensure_default( int $tenant_id = 1 ): int {
+		$id = self::default_id( $tenant_id );
+		if ( 0 === $id ) {
+			$id = self::create(
+				array(
+					'name'         => 'CGC Championship 2027',
+					'season_year'  => 2027,
+					'status'       => 'registering',
+					'fee_pence'    => 15000,
+					'template_key' => self::DEFAULT_TEMPLATE,
+				),
+				$tenant_id
+			);
+		}
+		if ( 0 === $id ) {
+			return 0;
+		}
+		foreach ( self::default_locations() as $country => $cities ) {
+			foreach ( $cities as $city ) {
+				if ( ! self::ensure_location( $id, $country, $city, $tenant_id ) ) {
+					return 0;
+				}
+			}
+		}
+		return $id;
+	}
+
+	/**
+	 * Adds a tournament and its first stage.
+	 *
+	 * @param array<string, mixed> $data      name, season_year, status, fee_pence, template_key, start (Y-m-d).
+	 * @param int                  $tenant_id Tenant.
+	 * @return int New id, or 0 on failure.
+	 */
+	public static function create( array $data, int $tenant_id = 1 ): int {
+		global $wpdb;
+
+		$start = (string) ( $data['start'] ?? self::DEFAULT_START );
+		$ok    = $wpdb->insert(
+			Schema::table( 'tournaments' ),
+			self::base_row( $tenant_id ) + array(
+				'name'              => (string) ( $data['name'] ?? 'Tournament' ),
+				'season_year'       => (int) ( $data['season_year'] ?? 2027 ),
+				'status'            => (string) ( $data['status'] ?? 'registering' ),
+				'registration_mode' => 'open',
+				'fee_mode'          => 'team',
+				'fee_pence'         => (int) ( $data['fee_pence'] ?? 15000 ),
+				'currency'          => 'GBP',
+				'team_size'         => 2,
+				'timezone'          => 'Europe/London',
+				'template_key'      => (string) ( $data['template_key'] ?? '' ),
+			)
+		);
+		if ( false === $ok ) {
+			return 0;
+		}
+		$id = (int) $wpdb->insert_id;
+
+		$wpdb->insert(
+			Schema::table( 'stages' ),
+			self::base_row( $tenant_id ) + array(
+				'tournament_id' => $id,
+				'seq'           => 1,
+				'type'          => 'group_ko',
+				'format'        => 'knockout_mp',
+				'team_size'     => 2,
+				'starts_at'     => $start . ' 00:00:00',
+			)
+		);
+		return $id;
+	}
+
+	/**
+	 * Id of the default tournament, or 0.
+	 *
+	 * @param int $tenant_id Tenant.
+	 */
+	public static function default_id( int $tenant_id = 1 ): int {
+		global $wpdb;
+
+		$table = Schema::table( 'tournaments' );
+		return (int) $wpdb->get_var(
+			$wpdb->prepare( "SELECT id FROM {$table} WHERE tenant_id = %d AND template_key = %s ORDER BY id ASC LIMIT 1", $tenant_id, self::DEFAULT_TEMPLATE )
+		);
+	}
+
+	/**
+	 * One tournament as a row, or null.
+	 *
+	 * @param int $id        Tournament id.
+	 * @param int $tenant_id Tenant.
+	 * @return array<string, mixed>|null
+	 */
+	public static function get( int $id, int $tenant_id = 1 ): ?array {
+		global $wpdb;
+
+		$table = Schema::table( 'tournaments' );
+		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d AND tenant_id = %d", $id, $tenant_id ), ARRAY_A );
+		return is_array( $row ) ? $row : null;
+	}
+
+	/**
+	 * Every tournament, newest first.
+	 *
+	 * @param int $tenant_id Tenant.
+	 * @return list<array<string, mixed>>
+	 */
+	public static function all( int $tenant_id = 1 ): array {
+		global $wpdb;
+
+		$table = Schema::table( 'tournaments' );
+		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE tenant_id = %d ORDER BY id DESC", $tenant_id ), ARRAY_A );
+		return is_array( $rows ) ? array_values( $rows ) : array();
+	}
+
+	/**
+	 * The day the tournament starts (first stage), used for the age rules.
+	 *
+	 * @param int $tournament_id Tournament id.
+	 * @param int $tenant_id     Tenant.
+	 */
+	public static function start_date( int $tournament_id, int $tenant_id = 1 ): DateTimeImmutable {
+		global $wpdb;
+
+		$table = Schema::table( 'stages' );
+		$value = $wpdb->get_var(
+			$wpdb->prepare( "SELECT starts_at FROM {$table} WHERE tournament_id = %d AND tenant_id = %d ORDER BY seq ASC LIMIT 1", $tournament_id, $tenant_id )
+		);
+		$utc   = new DateTimeZone( 'UTC' );
+		$day   = is_string( $value ) && '' !== $value ? substr( $value, 0, 10 ) : self::DEFAULT_START;
+		$date  = DateTimeImmutable::createFromFormat( '!Y-m-d', $day, $utc );
+		return false === $date ? new DateTimeImmutable( self::DEFAULT_START, $utc ) : $date;
+	}
+
+	/**
+	 * Locations of a tournament.
+	 *
+	 * @param int $tournament_id Tournament id.
+	 * @param int $tenant_id     Tenant.
+	 * @return list<array{id: int, country: string, city: string, label: string}>
+	 */
+	public static function locations( int $tournament_id, int $tenant_id = 1 ): array {
+		global $wpdb;
+
+		$table = Schema::table( 'locations' );
+		$rows  = $wpdb->get_results(
+			$wpdb->prepare( "SELECT id, country, city FROM {$table} WHERE tournament_id = %d AND tenant_id = %d ORDER BY id ASC", $tournament_id, $tenant_id ),
+			ARRAY_A
+		);
+		$out   = array();
+		foreach ( is_array( $rows ) ? $rows : array() as $row ) {
+			$out[] = array(
+				'id'      => (int) $row['id'],
+				'country' => (string) $row['country'],
+				'city'    => (string) $row['city'],
+				'label'   => '' === $row['city'] ? (string) $row['country'] : $row['country'] . ' - ' . $row['city'],
+			);
+		}
+		return $out;
+	}
+
+	/**
+	 * Label for one location id, or an empty string.
+	 *
+	 * @param int $location_id Location id.
+	 * @param int $tenant_id   Tenant.
+	 */
+	public static function location_label( int $location_id, int $tenant_id = 1 ): string {
+		global $wpdb;
+
+		$table = Schema::table( 'locations' );
+		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT country, city FROM {$table} WHERE id = %d AND tenant_id = %d", $location_id, $tenant_id ), ARRAY_A );
+		if ( ! is_array( $row ) ) {
+			return '';
+		}
+		return '' === $row['city'] ? (string) $row['country'] : $row['country'] . ' - ' . $row['city'];
+	}
+
+	/**
+	 * Whether a location belongs to a tournament.
+	 *
+	 * @param int $location_id   Location id.
+	 * @param int $tournament_id Tournament id.
+	 * @param int $tenant_id     Tenant.
+	 */
+	public static function location_belongs( int $location_id, int $tournament_id, int $tenant_id = 1 ): bool {
+		global $wpdb;
+
+		$table = Schema::table( 'locations' );
+		return null !== $wpdb->get_var(
+			$wpdb->prepare( "SELECT id FROM {$table} WHERE id = %d AND tournament_id = %d AND tenant_id = %d", $location_id, $tournament_id, $tenant_id )
+		);
+	}
+
+	/**
+	 * Adds a location unless it exists.
+	 *
+	 * @param int    $tournament_id Tournament id.
+	 * @param string $country       Country.
+	 * @param string $city          City, or empty.
+	 * @param int    $tenant_id     Tenant.
+	 */
+	private static function ensure_location( int $tournament_id, string $country, string $city, int $tenant_id ): bool {
+		global $wpdb;
+
+		$table  = Schema::table( 'locations' );
+		$exists = $wpdb->get_var(
+			$wpdb->prepare( "SELECT id FROM {$table} WHERE tournament_id = %d AND country = %s AND city = %s AND tenant_id = %d", $tournament_id, $country, $city, $tenant_id )
+		);
+		if ( null !== $exists ) {
+			return true;
+		}
+		return false !== $wpdb->insert(
+			$table,
+			self::base_row( $tenant_id ) + array(
+				'tournament_id' => $tournament_id,
+				'country'       => $country,
+				'city'          => $city,
+			)
+		);
+	}
+
+	/**
+	 * Columns every row shares.
+	 *
+	 * @param int $tenant_id Tenant.
+	 * @return array<string, mixed>
+	 */
+	private static function base_row( int $tenant_id ): array {
+		$now = Clock::mysql();
+		return array(
+			'tenant_id'  => $tenant_id,
+			'created_at' => $now,
+			'updated_at' => $now,
+			'is_demo'    => DemoMode::enabled() ? 1 : 0,
+		);
+	}
+}

@@ -5,6 +5,7 @@ parameters:
         - cgc-championship.php
     scanFiles:
         - vendor/woocommerce/action-scheduler/action-scheduler.php
+        - assets/blueworx-admin-design.php
     excludePaths:
         - vendor
     bootstrapFiles:

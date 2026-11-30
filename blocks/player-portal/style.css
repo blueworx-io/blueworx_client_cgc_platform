@@ -1,0 +1,94 @@
+.cgc-portal {
+	max-width: 60ch;
+	margin-inline: auto;
+	padding: var(--space-4, 1rem);
+	color: var(--color-text, inherit);
+}
+
+.cgc-portal__card {
+	margin-block: var(--space-4, 1rem);
+	padding: var(--space-4, 1rem);
+	border: 1px solid var(--color-border, currentColor);
+	border-radius: var(--radius-2, 0.5rem);
+	background: var(--color-surface, transparent);
+}
+
+.cgc-portal__form p {
+	display: grid;
+	gap: 0.25rem;
+}
+
+.cgc-portal__form input[type="text"],
+.cgc-portal__form input[type="email"],
+.cgc-portal__form input[type="password"],
+.cgc-portal__form input[type="date"],
+.cgc-portal__form input[type="number"],
+.cgc-portal__form select,
+.cgc-portal__invite-link {
+	width: 100%;
+	box-sizing: border-box;
+	padding: 0.5rem;
+}
+
+.cgc-portal__button {
+	padding: 0.6rem 1.2rem;
+	border: 0;
+	border-radius: var(--radius-2, 0.5rem);
+	background: var(--color-primary, currentColor);
+	color: var(--color-on-primary, var(--color-surface, inherit));
+	cursor: pointer;
+}
+
+.cgc-portal__button[disabled] {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+.cgc-portal__button--secondary {
+	background: transparent;
+	color: var(--color-primary, currentColor);
+	border: 1px solid var(--color-primary, currentColor);
+}
+
+.cgc-portal__button--link {
+	background: transparent;
+	color: var(--color-primary, currentColor);
+	text-decoration: underline;
+	padding: 0 0.5rem;
+}
+
+.cgc-portal__inline {
+	display: inline-block;
+}
+
+.cgc-portal__notice {
+	margin-block: var(--space-3, 0.75rem);
+	padding: var(--space-3, 0.75rem);
+	border-left: 4px solid var(--color-primary, currentColor);
+}
+
+.cgc-portal__notice--error {
+	border-left-color: var(--color-danger, currentColor);
+}
+
+.cgc-portal__help,
+.cgc-portal__meta {
+	font-size: var(--text-sm, 0.875rem);
+}
+
+.cgc-portal__badge {
+	display: inline-block;
+	padding: 0 0.5rem;
+	border: 1px solid var(--color-primary, currentColor);
+	border-radius: 999px;
+	font-size: var(--text-sm, 0.875rem);
+}
+
+.cgc-portal__members {
+	padding: 0;
+	list-style: none;
+}
+
+.cgc-portal__members li {
+	padding-block: 0.25rem;
+}

@@ -2,7 +2,7 @@
 /**
  * Plugin Name: CGC Championship
  * Description: Creator Golf Club championship platform: entry, groups, brackets, scoring and finals (demo build).
- * Version: 0.2.3
+ * Version: 0.3.0
  * Requires at least: 6.5
  * Requires PHP: 8.1
  * Author: BlueWorx
@@ -18,10 +18,10 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 // Mirrors the Version header above. Used for asset cache-busting.
-const CGC_VERSION = '0.2.3';
+const CGC_VERSION = '0.3.0';
 
 // Changes only when the database schema changes. Triggers dbDelta and data migrations.
-const CGC_DB_VERSION = '5';
+const CGC_DB_VERSION = '7';
 
 const CGC_PLUGIN_FILE = __FILE__;
 
@@ -33,12 +33,15 @@ if ( ! defined( 'CGC_DEMO_MODE' ) ) {
 
 $cgc_autoload = __DIR__ . '/vendor/autoload.php';
 if ( ! is_readable( $cgc_autoload ) ) {
+	// The notice uses the shared design system, loaded here because nothing else of the plugin is.
+	require_once __DIR__ . '/assets/blueworx-admin-design.php';
+	add_action( 'admin_enqueue_scripts', 'blueworx_admin_design_enqueue' );
 	add_action(
 		'admin_notices',
 		static function (): void {
-			echo '<div class="notice notice-error"><p>'
+			echo '<div class="bw-admin"><div class="bw-notice bw-notice--danger" role="alert"><div class="bw-notice__body"><p class="bw-notice__text">'
 				. esc_html__( 'CGC Championship: run "composer install" in the plugin folder.', 'cgc' )
-				. '</p></div>';
+				. '</p></div></div></div>';
 		}
 	);
 	return;

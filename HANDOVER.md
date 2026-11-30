@@ -2,7 +2,7 @@
 
 For the production dev team. Updated at the end of every milestone. Spec: `docs/BUILD_BRIEF.md`.
 
-Current state: **M1 Handicap engine, v0.2.3.** Checked: 132 PHPUnit tests and 4 Playwright tests pass.
+Current state: **M2 Registration, teams and mock payment, v0.3.0.** Checked: 153 PHPUnit tests and 22 Playwright tests for M2 (26 with the earlier milestones) pass.
 
 ## What is real vs mocked
 
@@ -10,15 +10,36 @@ Current state: **M1 Handicap engine, v0.2.3.** Checked: 132 PHPUnit tests and 4 
 |---|---|
 | Custom tables, roles, Clock, Settings, audit logger | Real (M0) |
 | Handicap engine, stroke allocation, handicap snapshots, course/tee/hole data with validation, Stableford and matchplay scorers | Real (M1) |
+| Sign-up, sign-in link, teams, invites, entry rules, player profile and tier badge, handicap verification queue, registration funnel, audit of refunds and decisions | Real (M2) |
+| Payments (`PaymentGateway`) | Mocked (M2): `MockGateway` |
+| Email (`Notifier`) | Mocked (M2): demo mode logs to `cgc_email_log` and sends nothing |
+| WHS handicap | Manual (M2): the player types the index and uploads a screenshot, an organiser decides. No lookup yet |
 | Brackets, match lifecycle, results storage | Not built yet (M3+) |
-| Payments (`PaymentGateway`) | Will be mocked (M2) |
-| Wedge scoring link, WHS handicap lookup, email delivery | Will be mocked (M2, M5) |
+| Wedge scoring link | Will be mocked (M5) |
 
 ## Mocks and the interface a real version must implement
 
-None yet. Each mock added in a later milestone is listed here with its interface.
+- **Payments:** `Domain/Payment/PaymentGateway` has `createCheckout( team_id, amount_pence, currency )`, `refund( provider_ref, amount_pence, reason )` and `handleWebhook( raw_body, headers )`, each returning a `GatewayResult`. `Infrastructure/MockGateway` is the demo copy: no keys, no network, fake references `demo_pi_xxx` and `demo_re_xxx`, and the setting `mock_payment_fail` makes every payment fail. `PaymentService::gateway()` is the one place to choose a real provider. No URL calls `handleWebhook` yet.
+- **Email:** `Infrastructure/Notifier::send( to, template, data )`. Templates are `templates/emails/<name>.php` (a theme can override with `cgc/emails/<name>.php`). In demo mode nothing is sent and the whole message, including sign-in links, is stored in `cgc_email_log` and shown on the Email outbox screen. Outside demo mode it uses `wp_mail` and stores no body.
+- **WHS handicap:** the `ManualProvider` of the brief is the profile form plus the verification queue. The `MockLookupProvider` ("Check handicap" button) and the `HandicapProvider::lookup()` interface are **not built**.
 
 ## Known shortcuts and limits
+
+- M2 forms post to `admin-post.php` handlers (`Http/PortalActions`, `Http/Admin`) instead of the REST routes in the brief. The rules live in `Infrastructure/Registration`, `PaymentService`, `HandicapService` and `TeamRepository`, so REST controllers can call the same code. Handlers check a nonce and a capability; the services check "is the captain".
+- Handicap screenshots are saved as private media items with a random file name, but the file can still be opened by its address. Production should store them privately and serve them through a checked route.
+- Password sign-up does not verify the email address. A sign-up without a password emails a sign-in link instead. Rate limits (`Infrastructure/RateLimiter`, in transients) are per address and per IP and are demo-grade. The filter `cgc_rate_limit` changes them (the test site raises them).
+- The portal needs a page holding the `cgc/player-portal` block (page layout "Player portal page"). The plugin finds it when the page is saved and stores its id in the `portal_page_id` setting. Email links fall back to the home page if there is none. The plugin does not create or lock pages: the site's shared page lock must cover that page.
+- Entry rules are checked when the captain pays, when someone accepts an invite (the roster with them in it must not break a rule it was not already breaking, and a guardian must be 18 or over), when a player is removed, and when a player of a paid team changes their date of birth or pro flag (refused if it would break a rule; ask an organiser). A team with an under-18 or a pro needs the guardian or amateur on it before it can pay.
+- A draft team may still lack a guardian or an amateur partner while players join (those two rules are checked when it pays). A captain who is 18 or over says they are the parent or guardian of an under-18 on the team with the button "I am the parent or guardian of ..." (self-declared, no proof). Guardian and pro rules are strict on paid and approved teams.
+- An invite can name the adult already on the team who is the invitee's parent or guardian (`team_members.intended_guardian_id`, database version 7). That lets an under-18 join a paid or approved team; accepting sets the player's `guardian_player_id`.
+- The guardian named on an invite is only used for an invitee who is under 18 on the tournament start date, and never replaces a guardian who is already on the team. The invitee sees the name before accepting, and everyone on the team sees an under-18's named guardian. The named adult is not asked to confirm (self-declared, like the captain's "I am the parent or guardian" button); a production version should ask the adult to confirm.
+- An approved team goes back to paid, with an audit row `team.approval_withdrawn`, when it no longer has a verified captain and second player or follows the rules (a removal, a join, a handicap change or a rejection). An organiser approves it again.
+- Sign-in links are only for accounts whose one role is `cgc_player`. Administrators and organisers use the normal WordPress login. Invites are rate limited (20 a day per captain, 40 per IP, 3 per address).
+- A refund withdraws the team, sets every member's `left_at` and frees the players to enter another team. Refunds are full only. The payment update, team withdrawal and audit row are saved in one transaction after the provider refunds. If that save fails, an audit row `payment.refund_unsaved` keeps the provider's reference and Refund again saves it without asking the provider a second time (a real gateway should also make `refund()` safe to repeat). `refund()` claims the payment first with a plain INSERT on the unique options row `cgc_refund_claim_<payment id>` (value `pending`, then the provider's reference), and checks that a transaction can start before it calls the provider. No database lock is used. After claiming, `refund()` reads the payment again and stops unless it is still paid, so two overlapping refunds ask the provider once. The claim holds `pending:<unix time>`. A claim under 5 minutes old says the refund is still going through (`cgc_refund_in_progress`); an older claim left at `pending` (the request died while the provider was being asked) refuses every later refund of that payment until a person has checked with the provider and deleted the row; a claim holding a reference is saved again without asking the provider. If the save fails and neither the claim nor an audit row holds the reference, the error says not to refund again and shows it.
+- A second payment taken for a team that already paid is refunded straight away. If the provider refuses, the payment stays Paid, an audit row `payment.duplicate_not_refunded` is written and an organiser must refund it by hand (the Refund button refunds that payment alone and leaves the team entered, because the team has another paid payment; check with the provider first that the money is still held).
+- Refunding a payment withdraws the team only when the team is entered (any status except draft, withdrawn and dq) and has no other payment that still holds money (so a leftover duplicate, or a payment left on a draft team by a failure, can be refunded alone). A payment the provider refunded but the site could not mark (audit row `payment.refund_unsaved`) does not count as holding money: `PaymentService::holds_money_sql()` is the one test used by the refund check, `Registration::approve_team()` (via `PaymentService::team_holds_money()`), `latest_for_team()`, the Registrations payment column and the funnel. The Payments list still shows such a row as Paid so Refund can finish saving it. `save_refund()` decides this inside its transaction after locking the team row with `FOR UPDATE`, so refunds of two payments of one team save one after the other. `PaymentService::latest_for_team()` and the payment column of the Registrations screen use the first paid payment, otherwise the newest. Approving and withdrawing an approval only change a team that still has the status they read (`TeamRepository::set_status( ..., $only_from )`).
+- The registration funnel counts a step only for teams that passed the earlier steps. "Handicap verified" means the captain and the second player are both verified. "Approved" is a manual admin action (a paid team with two verified players). "Grouped" counts a team with a `group_id` (set by M3).
+- The tournament start used for the age rules is the first stage's `starts_at`. The default tournament starts on 26 April 2027, the 2026 grid moved on a year (a placeholder).
 
 - `CGC_DEMO_MODE` defaults to `false`. Set `define( 'CGC_DEMO_MODE', true );` in `wp-config.php` on the demo site.
 - Schema is created with `dbDelta` from PHP arrays in `src/Infrastructure/Schema.php`. No foreign keys (dbDelta does not manage them); integrity is the code's job.
@@ -27,6 +48,17 @@ None yet. Each mock added in a later milestone is listed here with its interface
 - `cgc_group_manager` has the tournament admin capabilities for now. Scoping to assigned regions/groups through `map_meta_cap` comes later.
 - `vendor/` is not committed. Run `composer install` (the plugin shows an admin notice if it is missing).
 - Activation was tested on the Foundation test site (SQLite). Run it once on MySQL/MariaDB as well before relying on index behaviour.
+
+## Registration, teams and payment (M2)
+
+- `Domain/Registration/Eligibility`: pure rules (age on the start day, guardian, pro pairing, team size). `TierBadge`: Tier 1 is 12 or more rounds, Tier 2 is 3 to 11, fewer than 3 is no tier (from `HandicapProfile::cgc()`).
+- `Infrastructure`: `TournamentRepository` (default tournament and locations, created on install), `PlayerRepository`, `TeamRepository` (teams, members, invites; invite tokens are stored only as SHA-256 hashes), `Registration` (sign-up, team, invites, pay, approve), `PaymentService`, `HandicapService` (profile, upload, decisions), `MagicLink` (32 random bytes, hashed, single use, 10 minutes, `hash_equals`), `FunnelReport`, `Notifier`, `RateLimiter`.
+- `team_members.invite_status` is `invited`, `accepted`, `declined` or `removed`. `guardian_of_player_id` marks an invite for the parent or guardian of a player; accepting it sets that player's `guardian_player_id`.
+- If the provider takes a payment and the site cannot save the status, `checkout()` gives the charge back at once (`charge_not_saved()`); if that fails too, the audit row `payment.charge_stuck` keeps the provider's reference, the payment is marked paid again if possible, and `checkout()` refuses a second charge while it is unresolved (`has_stuck_charge()`). A still-pending stuck charge counts as holding money in `holds_money_sql()` (so every screen and the funnel agree), `list_for_tournament()` shows it as paid with its reference (`stuck_ref()`, which falls back to the option `cgc_stuck_charge_<payment id>` when no audit row could be written), and `refund()` saves it as paid first, so an organiser can refund it and free the team. `payment.charge_not_saved` is the row for a charge that was given back. `refund()` returns `team_withdrawn` so the Payments notice is accurate.
+- Audit rows written: `payment.refund`, `handicap.approve`, `handicap.reject`, `handicap.adjust` and `team.approve`, each with the reason and before and after.
+- Screens: the CGC menu (Registrations, Payments, Handicap queue, and Email outbox in demo mode), built from the shared design system (`assets/blueworx-admin-design.*`, `.claude/skills/blueworx-admin-design`).
+- Tests: `tests/Unit/EligibilityTest`, `TierBadgeTest`, `PaymentGatewayTest`. `tests/e2e/registration-m2.spec.js` covers the acceptance tests: under-18 without a guardian blocked, a second team blocked, Paid (demo) in admin, funnel counts equal seeded data, refund writes an audit row and changes the status.
+- Not run on real MySQL or MariaDB yet (only SQLite): the invite acceptance race (unique key `one_active_team`) and the conditional updates in `PaymentService` should be checked there.
 
 ## Handicap engine and scorers (M1)
 
@@ -68,14 +100,14 @@ Main relationships: tournament → stages → groups → rounds/matches; teams b
 
 ## Layout
 
-`src/Domain` (rules engines: `Handicap`, `Course`, `Scoring` so far), `src/Infrastructure` (Installer, Schema, Roles, AuditLogger), `src/Http`, `src/Jobs`, `src/Cli`, `src/Demo` (demo-only code), `assets/src` (React), `templates/emails`, `tests`.
+`src/Domain` (rules engines: `Handicap`, `Course`, `Scoring`, `Payment`, `Registration` so far), `src/Infrastructure` (Installer, Schema, Roles, AuditLogger, repositories and services), `src/Http` (player portal view and form handlers, admin screens), `blocks/player-portal` (the portal section block), `src/Jobs`, `src/Cli`, `src/Demo` (demo-only code), `assets/src` (React), `templates/emails`, `tests`.
 
 Domain code takes "now" only from `CGC\Championship\Clock::now()`. Never call `time()` or `current_time()` there.
 
 ## Running things
 
 - Install: `composer install` (and `npm install` when front-end code exists).
-- Unit tests: `vendor/bin/phpunit`. Version check tests: `npm run test:version`.
+- Unit tests: `vendor/bin/phpunit`. Version check tests: `npm run test:version`. Browser tests: start the test site with the Foundation script, then `PLAYWRIGHT_BASE_URL=http://127.0.0.1:<port> npx playwright test --workers=1`. The test site runs in demo mode, set by a test-only mu-plugin that `tests/e2e/global-setup.js` writes.
 - Coding standards: `vendor/bin/phpcs`. Static analysis: `vendor/bin/phpstan analyse`.
 - Activation check on a real WordPress: `php tests/integration/activation-check.php <path-to-wordpress>`.
 - Turn on the pre-commit version check once per clone: `npm run hooks`. It blocks a commit if the plugin `Version:` header is unchanged from HEAD, or if the header, `CGC_VERSION` and `package.json` disagree. In CI use `node scripts/check-version.mjs --base origin/main`.
