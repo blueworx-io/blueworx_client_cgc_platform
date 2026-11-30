@@ -535,7 +535,7 @@ final class TeamRepository {
 		if ( $verified >= 2 && array() === self::roster_issues( $team_id, $tenant_id, $members ) ) {
 			return false;
 		}
-		$wpdb->update(
+		$changed = $wpdb->update(
 			Schema::table( 'teams' ),
 			array(
 				'status'     => self::PAID,
@@ -544,8 +544,13 @@ final class TeamRepository {
 			array(
 				'id'        => $team_id,
 				'tenant_id' => $tenant_id,
+				'status'    => self::APPROVED,
 			)
 		);
+		if ( 1 !== $changed ) {
+			// A refund withdrew the team in the meantime: leave it withdrawn.
+			return false;
+		}
 		AuditLogger::log(
 			'team.approval_withdrawn',
 			'team',
@@ -594,8 +599,9 @@ final class TeamRepository {
 	 * @param int    $team_id   Team.
 	 * @param string $status    New status.
 	 * @param int    $tenant_id Tenant.
+	 * @param string $only_from When not empty, the team changes only if it has this status now, and true means a row changed.
 	 */
-	public static function set_status( int $team_id, string $status, int $tenant_id = 1 ): bool {
+	public static function set_status( int $team_id, string $status, int $tenant_id = 1, string $only_from = '' ): bool {
 		global $wpdb;
 
 		$where = array(
@@ -608,6 +614,10 @@ final class TeamRepository {
 		);
 		if ( self::PAID === $status ) {
 			$row['paid_at'] = Clock::mysql();
+		}
+		if ( '' !== $only_from ) {
+			$where['status'] = $only_from;
+			return 1 === $wpdb->update( Schema::table( 'teams' ), $row, $where );
 		}
 		return false !== $wpdb->update( Schema::table( 'teams' ), $row, $where );
 	}
@@ -630,7 +640,7 @@ final class TeamRepository {
 		$rows     = $wpdb->get_results(
 			$wpdb->prepare(
 				"SELECT t.id, t.name, t.status, t.group_id, t.paid_at, cp.display_name AS captain_name, l.country, l.city,
-					( SELECT p.status FROM {$payments} p WHERE p.team_id = t.id AND p.tenant_id = t.tenant_id ORDER BY p.id DESC LIMIT 1 ) AS payment_status,
+					( SELECT p.status FROM {$payments} p WHERE p.team_id = t.id AND p.tenant_id = t.tenant_id ORDER BY ( p.status = 'paid' ) DESC, CASE WHEN p.status = 'paid' THEN p.id END ASC, p.id DESC LIMIT 1 ) AS payment_status,
 					( SELECT COUNT(*) FROM {$members} m INNER JOIN {$players} pl ON pl.id = m.player_id
 						WHERE m.team_id = t.id AND m.role IN ( 'captain', 'player2' ) AND m.invite_status = 'accepted' AND m.left_at IS NULL
 						AND pl.verification_status = 'verified' ) AS verified_core

@@ -300,8 +300,9 @@ final class Registration {
 		if ( $verified < 2 || array() !== TeamRepository::roster_issues( $team_id ) ) {
 			return new WP_Error( 'cgc_not_approvable', __( 'Both the captain and the second player need a verified handicap, and the team must follow the entry rules.', 'cgc' ) );
 		}
-		if ( ! TeamRepository::set_status( $team_id, TeamRepository::APPROVED ) ) {
-			return new WP_Error( 'cgc_db_error', __( 'The database could not save that.', 'cgc' ) );
+		// Only a team that is still paid can be approved: a refund may have withdrawn it since it was read.
+		if ( ! TeamRepository::set_status( $team_id, TeamRepository::APPROVED, 1, TeamRepository::PAID ) ) {
+			return new WP_Error( 'cgc_db_error', __( 'The team could not be approved. It may have been withdrawn or changed. Reload and check its status.', 'cgc' ) );
 		}
 		AuditLogger::log( 'team.approve', 'team', $team_id, __( 'Approved: paid, handicaps verified and the roster follows the entry rules.', 'cgc' ), array( 'status' => TeamRepository::PAID ), array( 'status' => TeamRepository::APPROVED ) );
 		return true;

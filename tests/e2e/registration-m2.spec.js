@@ -680,3 +680,45 @@ test( 'two refunds of one payment at the same moment ask the provider once', asy
 	expect( race.audit_rows ).toBe( 1 );
 	expect( race.claim_left ).toBe( 0 );
 } );
+
+test( 'refunding a leftover duplicate payment keeps the team and its players', async ( { page } ) => {
+	await login( page );
+	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=duplicate_refund' ) ).json();
+	expect( r.duplicate_code ).toBe( 'cgc_duplicate_not_refunded' );
+	expect( r.refund_code ).toBe( 'ok' );
+	expect( r.duplicate_status ).toBe( 'refunded' );
+	expect( r.original_status ).toBe( 'paid' );
+	expect( r.team_status ).toBe( 'paid' );
+	expect( r.audit_team ).toBe( 'paid' );
+	expect( r.active_members ).toBe( 2 );
+	expect( r.latest_id ).toBe( r.original_id );
+} );
+
+test( 'a duplicate that was refunded automatically does not hide the payment that is still paid', async ( { page } ) => {
+	await login( page );
+	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=auto_refunded' ) ).json();
+	expect( r.duplicate_code ).toBe( 'cgc_already_paid' );
+	expect( r.duplicate_id ).toBeGreaterThan( r.original_id );
+	expect( r.latest_id ).toBe( r.original_id );
+	expect( r.latest_status ).toBe( 'paid' );
+	expect( r.listed_payment ).toBe( 'paid' );
+	expect( r.team_status ).toBe( 'paid' );
+} );
+
+test( 'a database failure when marking the team paid gives the money back and says to try again', async ( { page } ) => {
+	await login( page );
+	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=db_fail' ) ).json();
+	expect( r.code ).toBe( 'cgc_db_error' );
+	expect( r.payment_status ).toBe( 'refunded' );
+	expect( r.team_status ).toBe( 'draft' );
+} );
+
+test( 'approving or rechecking a team that a refund just withdrew does not bring it back', async ( { page } ) => {
+	await login( page );
+	const approve = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=approve_race' ) ).json();
+	expect( approve.code ).toBe( 'cgc_db_error' );
+	expect( approve.team_status ).toBe( 'withdrawn' );
+	const recheck = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=recheck_race' ) ).json();
+	expect( recheck.changed ).toBe( false );
+	expect( recheck.team_status ).toBe( 'withdrawn' );
+} );

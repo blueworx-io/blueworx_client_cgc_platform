@@ -158,7 +158,7 @@ final class Admin {
 
 		self::open( __( 'Payments', 'cgc' ), __( 'Entry fees for each team. Payments are simulated: no card is charged and no money moves.', 'cgc' ) );
 		self::tournament_picker( 'cgc-payments', $tournament_id );
-		echo '<div class="bw-notice bw-notice--warning" role="status"><i class="bw-icon bw-notice__icon" data-lucide="triangle-alert"></i><div class="bw-notice__body"><p class="bw-notice__text">' . esc_html__( 'Entry fees are non-refundable except when a region is cancelled for low numbers. A refund withdraws the team and frees its players to enter another team.', 'cgc' ) . '</p></div></div>';
+		echo '<div class="bw-notice bw-notice--warning" role="status"><i class="bw-icon bw-notice__icon" data-lucide="triangle-alert"></i><div class="bw-notice__body"><p class="bw-notice__text">' . esc_html__( 'Entry fees are non-refundable except when a region is cancelled for low numbers. Refunding a team\'s entry fee withdraws the team and frees its players to enter another team. Refunding a second payment taken for a team that has another paid payment does not withdraw the team.', 'cgc' ) . '</p></div></div>';
 
 		echo '<section class="bw-card bw-card--flush"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Payments', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
 		if ( array() === $payments ) {

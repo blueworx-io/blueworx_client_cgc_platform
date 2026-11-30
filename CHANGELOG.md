@@ -2,6 +2,8 @@
 
 ## 0.3.0
 
+- Review fixes, round 11 (same version): refunding a leftover duplicate payment (a team with another payment still paid) no longer withdraws the team or frees its players; the Payments notice says so. The portal ticket and the Registrations payment column now look at the payment that is still paid instead of the newest row, so an automatically refunded duplicate does not hide it. Approving a team, and withdrawing its approval after a profile or handicap change, only change a team that still has the status they read, so a team withdrawn by a refund at the same moment stays withdrawn. If the database fails while marking a team paid, the charge is still given back but the player is told to try again instead of that the team has already paid.
+
 - Review fixes, round 10 (same version): two refunds of one payment started at the same moment can no longer both reach the provider: after a refund claims the payment it reads the payment again and stops if it is no longer paid. A refund claim now carries the time it was made; a recent claim shows "This refund is still going through" (code `cgc_refund_in_progress`) instead of the "result not known" error, which is kept for a claim older than 5 minutes.
 
 - Review fixes, round 9 (same version): when a second payment is taken for a team that has already paid and the provider cannot give it back, the payment is no longer marked Refunded. It stays Paid, an audit row `payment.duplicate_not_refunded` records it, and the player is told an organiser must refund it.
