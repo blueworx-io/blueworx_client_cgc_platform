@@ -722,3 +722,35 @@ test( 'approving or rechecking a team that a refund just withdrew does not bring
 	expect( recheck.changed ).toBe( false );
 	expect( recheck.team_status ).toBe( 'withdrawn' );
 } );
+
+test( 'refunding both payments of a team at the same moment withdraws the team', async ( { page } ) => {
+	await login( page );
+	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=two_payments' ) ).json();
+	expect( r.inner ).toBe( 'ok' );
+	expect( r.outer ).toBe( 'ok' );
+	// The second refund to be saved sees that nothing is paid any more.
+	expect( r.team_status ).toBe( 'withdrawn' );
+	expect( r.active_members ).toBe( 0 );
+} );
+
+test( 'refunding a payment left behind on a draft team does not withdraw the team', async ( { page } ) => {
+	await login( page );
+	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=stranded' ) ).json();
+	expect( r.checkout_code ).toBe( 'cgc_paid_not_saved' );
+	expect( r.payment_status ).toBe( 'paid' );
+	expect( r.refund_code ).toBe( 'ok' );
+	expect( r.payment_after ).toBe( 'refunded' );
+	expect( r.team_status ).toBe( 'draft' );
+	expect( r.active_members ).toBe( 2 );
+} );
+
+test( 'a duplicate the provider refunded but the site could not mark is finished later without a second provider refund', async ( { page } ) => {
+	await login( page );
+	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=unmarked' ) ).json();
+	expect( r.checkout_code ).toBe( 'cgc_refund_not_saved' );
+	expect( r.status_before ).toBe( 'paid' );
+	expect( r.refund_code ).toBe( 'ok' );
+	expect( r.provider_refunds ).toBe( 0 );
+	expect( r.status_after ).toBe( 'refunded' );
+	expect( r.team_status ).toBe( 'paid' );
+} );

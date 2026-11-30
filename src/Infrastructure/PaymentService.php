@@ -143,7 +143,7 @@ final class PaymentService {
 				}
 				return new WP_Error( 'cgc_duplicate_not_refunded', __( 'This team has already paid, and this second payment could not be given back automatically. An organiser needs to refund it. Do not pay again.', 'cgc' ) );
 			}
-			$wpdb->update(
+			$marked = $wpdb->update(
 				Schema::table( 'payments' ),
 				array(
 					'status'         => GatewayResult::REFUNDED,
@@ -156,6 +156,36 @@ final class PaymentService {
 					'tenant_id' => $tenant_id,
 				)
 			);
+			if ( 1 !== $marked ) {
+				// The provider gave the money back but the site could not say so. Keep the provider's reference
+				// in the audit log, where Refund looks for it, so refunding this payment later saves the refund
+				// without asking the provider a second time.
+				$kept = AuditLogger::log(
+					'payment.refund_unsaved',
+					'payment',
+					$payment_id,
+					'Duplicate payment',
+					array( 'payment' => array( 'status' => GatewayResult::PAID ) ),
+					array(
+						'payment' => array(
+							'status'     => GatewayResult::REFUNDED,
+							'refund_ref' => $give_back->provider_ref,
+						),
+					),
+					$tenant_id
+				);
+				if ( false === $kept ) {
+					return new WP_Error(
+						'cgc_refund_not_saved_manual',
+						sprintf(
+							/* translators: %s: the provider's refund reference. */
+							__( 'The second payment was refunded by the provider (reference %s) but the site could not save or note it. Do NOT use Refund on it. Write the reference down and ask the developer to record it.', 'cgc' ),
+							$give_back->provider_ref
+						)
+					);
+				}
+				return new WP_Error( 'cgc_refund_not_saved', __( 'The second payment was given back but the site could not save that, so it still shows as paid. An organiser can use Refund on it to finish saving; the money will not be refunded twice.', 'cgc' ) );
+			}
 			if ( $db_failed ) {
 				return new WP_Error( 'cgc_db_error', __( 'The database could not save that. The payment was given back and nothing was charged. Try again.', 'cgc' ) );
 			}
@@ -207,9 +237,6 @@ final class PaymentService {
 			'member_ids' => array_map( 'intval', array_column( TeamRepository::members( $team_id, false, $tenant_id ), 'player_id' ) ),
 		);
 		$amount  = (int) $payment['amount_pence'];
-		// A payment that is not the team's only paid fee (a leftover duplicate) is refunded alone: the team
-		// keeps its place because its other payment is still paid.
-		$withdraw = ! self::other_paid_exists( $payment_id, $team_id, $tenant_id );
 
 		// A refund the provider made but the site could not save is remembered, so trying again saves it
 		// without asking the provider to refund a second time.
@@ -254,11 +281,11 @@ final class PaymentService {
 				'refunded_pence' => $amount,
 				'refund_ref'     => $ref,
 			),
-			'team'    => array( 'status' => $withdraw ? TeamRepository::WITHDRAWN : (string) ( $team['status'] ?? '' ) ),
+			'team'    => array( 'status' => (string) ( $team['status'] ?? '' ) ), // Set by save_refund() when it withdraws the team.
 		);
 
 		// The payment, the team and the audit row are saved together or not at all.
-		$saved = self::save_refund( $payment_id, $team_id, $amount, $reason, $before, $after, $withdraw, $tenant_id );
+		$saved = self::save_refund( $payment_id, $team_id, $amount, $reason, $before, $after, $tenant_id );
 		if ( true !== $saved ) {
 			if ( 'cgc_not_refundable' === $saved->get_error_code() ) {
 				// The payment stopped being paid while the provider was asked. Keep the reference so the
@@ -298,7 +325,12 @@ final class PaymentService {
 	}
 
 	/**
-	 * Saves a refund in one transaction: marks the payment refunded, withdraws the team and writes the audit row.
+	 * Saves a refund in one transaction: marks the payment refunded, withdraws the team when this refund took away
+	 * its last paid fee, and writes the audit row.
+	 *
+	 * The team row is locked first, so refunds of two payments of the same team save one after the other and
+	 * the second sees the first. A team is withdrawn only if it is paid or approved (a draft team whose payment
+	 * was left behind by a failure is not) and no other payment of it is still paid.
 	 *
 	 * @param int                  $payment_id Payment.
 	 * @param int                  $team_id    Team.
@@ -306,15 +338,21 @@ final class PaymentService {
 	 * @param string               $reason     Reason.
 	 * @param array<string, mixed> $before     Audit snapshot before.
 	 * @param array<string, mixed> $after      Audit snapshot after.
-	 * @param bool                 $withdraw   Whether the team is withdrawn too (false for a leftover duplicate payment).
+
 	 * @param int                  $tenant_id  Tenant.
 	 * @return true|WP_Error cgc_not_refundable when the payment was no longer paid, cgc_refund_not_saved on any other failure.
 	 */
-	private static function save_refund( int $payment_id, int $team_id, int $amount, string $reason, array $before, array $after, bool $withdraw, int $tenant_id ): bool|WP_Error {
+	private static function save_refund( int $payment_id, int $team_id, int $amount, string $reason, array $before, array $after, int $tenant_id ): bool|WP_Error {
 		global $wpdb;
 
 		$failed = new WP_Error( 'cgc_refund_not_saved', '' );
 		if ( ! Db::begin( array( 'payments', 'teams', 'team_members', 'audit_log' ) ) ) {
+			return $failed;
+		}
+		$teams_table = Schema::table( 'teams' );
+		$team_status = $wpdb->get_var( $wpdb->prepare( "SELECT status FROM {$teams_table} WHERE id = %d AND tenant_id = %d FOR UPDATE", $team_id, $tenant_id ) );
+		if ( Db::last_query_failed() ) {
+			Db::rollback();
 			return $failed;
 		}
 		// Only a payment that is still paid can be refunded, so two admins cannot refund it twice.
@@ -336,7 +374,23 @@ final class PaymentService {
 			Db::rollback();
 			return new WP_Error( 'cgc_not_refundable', __( 'Only a paid payment can be refunded.', 'cgc' ) );
 		}
-		if ( 1 !== $changed || ( $withdraw && ! TeamRepository::withdraw( $team_id, $tenant_id ) ) || false === AuditLogger::log( 'payment.refund', 'payment', $payment_id, $reason, $before, $after, $tenant_id ) ) {
+		if ( 1 !== $changed ) {
+			Db::rollback();
+			return $failed;
+		}
+		$withdraw = false;
+		if ( in_array( $team_status, array( TeamRepository::PAID, TeamRepository::APPROVED ), true ) ) {
+			$other = self::other_paid_exists( $payment_id, $team_id, $tenant_id );
+			if ( null === $other ) {
+				Db::rollback();
+				return $failed;
+			}
+			$withdraw = ! $other;
+		}
+		if ( $withdraw ) {
+			$after['team'] = array( 'status' => TeamRepository::WITHDRAWN );
+		}
+		if ( ( $withdraw && ! TeamRepository::withdraw( $team_id, $tenant_id ) ) || false === AuditLogger::log( 'payment.refund', 'payment', $payment_id, $reason, $before, $after, $tenant_id ) ) {
 			Db::rollback();
 			return $failed;
 		}
@@ -344,25 +398,28 @@ final class PaymentService {
 	}
 
 	/**
-	 * Whether the team has another payment that is still paid.
+	 * Whether the team has another payment that is still paid. A locking read, so it sees refunds saved
+	 * by other requests. Call it inside the refund transaction, after the team row is locked.
 	 *
 	 * @param int $payment_id Payment being refunded.
 	 * @param int $team_id    Team.
 	 * @param int $tenant_id  Tenant.
+	 * @return bool|null Null when the query failed.
 	 */
-	private static function other_paid_exists( int $payment_id, int $team_id, int $tenant_id ): bool {
+	private static function other_paid_exists( int $payment_id, int $team_id, int $tenant_id ): ?bool {
 		global $wpdb;
 
 		$table = Schema::table( 'payments' );
-		return (int) $wpdb->get_var(
+		$found = $wpdb->get_var(
 			$wpdb->prepare(
-				"SELECT COUNT(*) FROM {$table} WHERE team_id = %d AND tenant_id = %d AND id <> %d AND status = %s",
+				"SELECT id FROM {$table} WHERE team_id = %d AND tenant_id = %d AND id <> %d AND status = %s LIMIT 1 FOR UPDATE",
 				$team_id,
 				$tenant_id,
 				$payment_id,
 				GatewayResult::PAID
 			)
-		) > 0;
+		);
+		return Db::last_query_failed() ? null : null !== $found;
 	}
 
 	/**
