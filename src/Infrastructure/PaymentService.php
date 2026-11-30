@@ -63,6 +63,9 @@ final class PaymentService {
 		if ( TeamRepository::DRAFT !== $team['status'] ) {
 			return new WP_Error( 'cgc_already_paid', __( 'This team has already paid.', 'cgc' ) );
 		}
+		if ( self::has_stuck_charge( $team_id, $tenant_id ) ) {
+			return new WP_Error( 'cgc_paid_not_saved', __( 'A payment for this team was taken but could not be saved or given back. An organiser needs to check it. Do not pay again.', 'cgc' ) );
+		}
 		$issues = TeamRepository::roster_issues( $team_id, $tenant_id );
 		if ( array() !== $issues ) {
 			return new WP_Error( 'cgc_team_not_eligible', $issues[0]['message'] );
@@ -95,8 +98,8 @@ final class PaymentService {
 		}
 		$payment_id = (int) $wpdb->insert_id;
 
-		$gateway = $gateway ?? self::gateway();
-		$result  = $gateway->createCheckout( $team_id, $amount, $currency );
+		$gateway      = $gateway ?? self::gateway();
+		$result       = $gateway->createCheckout( $team_id, $amount, $currency );
 		$status_saved = self::save_status( $payment_id, $result->status, $result->provider_ref, $tenant_id );
 		if ( GatewayResult::PAID === $result->status && ! $status_saved ) {
 			return self::charge_not_saved( $gateway, $payment_id, $result->provider_ref, $amount, $tenant_id );
@@ -699,7 +702,7 @@ final class PaymentService {
 		$give_back = $gateway->refund( $provider_ref, $amount, 'Payment could not be saved' );
 		$gave_back = GatewayResult::REFUNDED === $give_back->status;
 		$kept      = AuditLogger::log(
-			'payment.charge_not_saved',
+			$gave_back ? 'payment.charge_not_saved' : 'payment.charge_stuck',
 			'payment',
 			$payment_id,
 			$gave_back ? 'Charge taken but not saved; given back at once' : 'Charge taken but not saved; automatic refund failed',
@@ -717,16 +720,31 @@ final class PaymentService {
 			self::save_status( $payment_id, GatewayResult::REFUNDED, $provider_ref, $tenant_id );
 			return new WP_Error( 'cgc_db_error', __( 'The database could not save that. The payment was given back, so nothing was charged. Try again.', 'cgc' ) );
 		}
-		if ( false === $kept ) {
-			return new WP_Error(
-				'cgc_paid_not_saved',
-				sprintf(
-					/* translators: %s: the provider's payment reference. */
-					__( 'The payment was taken (reference %s) but the site could not save it, and it could not be given back automatically. An organiser needs to check it. Do not pay again.', 'cgc' ),
-					$provider_ref
-				)
-			);
-		}
-		return new WP_Error( 'cgc_paid_not_saved', __( 'The payment was taken but the site could not save it, and it could not be given back automatically. An organiser needs to check it. Do not pay again.', 'cgc' ) );
+		// Try once more to mark it paid, so it shows in the Payments list with a Refund button.
+		self::save_status( $payment_id, GatewayResult::PAID, $provider_ref, $tenant_id );
+		return new WP_Error(
+			'cgc_paid_not_saved',
+			sprintf(
+				/* translators: %s: the provider's payment reference. */
+				__( 'The payment was taken (reference %s) but the site could not save it, and it could not be given back automatically. An organiser needs to check it. Do not pay again.', 'cgc' ),
+				$provider_ref
+			)
+		);
+	}
+
+	/**
+	 * Whether a charge for the team was taken but could neither be saved nor given back (audit row
+	 * `payment.charge_stuck`) and its payment is not refunded yet.
+	 *
+	 * @param int $team_id   Team.
+	 * @param int $tenant_id Tenant.
+	 */
+	private static function has_stuck_charge( int $team_id, int $tenant_id ): bool {
+		global $wpdb;
+
+		$payments = Schema::table( 'payments' );
+		$audit    = Schema::table( 'audit_log' );
+		$found    = $wpdb->get_var( $wpdb->prepare( "SELECT p.id FROM {$payments} p INNER JOIN {$audit} a ON a.tenant_id = p.tenant_id AND a.entity_type = 'payment' AND a.entity_id = p.id AND a.action = 'payment.charge_stuck' WHERE p.team_id = %d AND p.tenant_id = %d AND p.status IN ( 'pending', 'paid' ) LIMIT 1", $team_id, $tenant_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Tables come from the plugin.
+		return null !== $found && false !== $found;
 	}
 }

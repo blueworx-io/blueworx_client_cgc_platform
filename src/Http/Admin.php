@@ -293,7 +293,7 @@ final class Admin {
 		if ( ! current_user_can( 'cgc_manage_payments' ) ) {
 			wp_die( esc_html__( 'You do not have permission to do that.', 'cgc' ), '', array( 'response' => 403 ) );
 		}
-		$done = PaymentService::refund(
+		$done    = PaymentService::refund(
 			isset( $_POST['payment_id'] ) ? absint( $_POST['payment_id'] ) : 0,
 			isset( $_POST['reason'] ) ? sanitize_textarea_field( wp_unslash( (string) $_POST['reason'] ) ) : ''
 		);

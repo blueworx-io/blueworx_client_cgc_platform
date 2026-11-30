@@ -464,8 +464,11 @@ add_action( 'init', function () {
 			$wpdb->suppress_errors( $suppress );
 			remove_filter( 'query', $cb );
 			$pay_id   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM {$wpdb->prefix}cgc_payments WHERE team_id = %d", $team ) );
-			$audit    = $wpdb->get_var( $wpdb->prepare( "SELECT after_json FROM {$wpdb->prefix}cgc_audit_log WHERE entity_type = 'payment' AND entity_id = %d AND action = 'payment.charge_not_saved'", $pay_id ) );
+			$audit    = $wpdb->get_var( $wpdb->prepare( "SELECT after_json FROM {$wpdb->prefix}cgc_audit_log WHERE entity_type = 'payment' AND entity_id = %d AND action IN ( 'payment.charge_not_saved', 'payment.charge_stuck' )", $pay_id ) );
 			$out      = array( 'code' => $code( $result ), 'message' => is_wp_error( $result ) ? $result->get_error_message() : '', 'payment_status' => $payments::get( $pay_id )['status'], 'team_status' => $status(), 'provider_refunds' => $gateway->refunds, 'audit_ref' => json_decode( (string) $audit, true )['payment']['provider_ref'] ?? null );
+			if ( 'charge_unsaved_stuck' === $case ) {
+				$out['second_code'] = $code( $payments::checkout( $team, $captain ) );
+			}
 		} elseif ( 'approve_race' === $case ) {
 			$payments::checkout( $team, $captain );
 			$withdraw_on( "'approved'" );

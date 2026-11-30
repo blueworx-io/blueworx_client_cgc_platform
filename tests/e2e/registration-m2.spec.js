@@ -822,6 +822,9 @@ test( 'a charge the site could not save and the provider will not give back keep
 	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=charge_unsaved_stuck' ) ).json();
 	expect( r.code ).toBe( 'cgc_paid_not_saved' );
 	expect( r.message ).toContain( 'Do not pay again' );
+	expect( r.message ).toMatch( /reference demo_pi_x/ );
+	// A second payment is refused while the first is neither saved nor given back.
+	expect( r.second_code ).toBe( 'cgc_paid_not_saved' );
 	expect( r.team_status ).toBe( 'draft' );
 	expect( r.audit_ref ).toMatch( /^demo_pi_x/ );
 } );
