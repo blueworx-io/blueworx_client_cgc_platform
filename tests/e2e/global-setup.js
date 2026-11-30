@@ -436,6 +436,23 @@ add_action( 'init', function () {
 			$paid = $payments::checkout( $team, $captain );
 			$teams::set_status( $team, 'active' );
 			$out  = array( 'refund_code' => $code( $payments::refund( (int) $paid['id'], 'Region cancelled' ) ), 'team_status' => $status(), 'active_members' => $active() );
+		} elseif ( 'unmarked_views' === $case ) {
+			// A payment the provider gave back but the site could not mark must not count as paid anywhere.
+			$cb       = $query_fails( static fn ( $sql ) => 0 === stripos( ltrim( $sql ), 'UPDATE' ) && ( ( false !== strpos( $sql, 'cgc_teams' ) && false !== strpos( $sql, "'draft'" ) ) || ( false !== strpos( $sql, 'cgc_payments' ) && false !== strpos( $sql, 'Duplicate payment' ) ) ) );
+			$suppress = $wpdb->suppress_errors( true );
+			$payments::checkout( $team, $captain, $gw( true ) );
+			$wpdb->suppress_errors( $suppress );
+			remove_filter( 'query', $cb );
+			$old_id   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM {$wpdb->prefix}cgc_payments WHERE team_id = %d", $team ) );
+			$view     = static function () use ( $payments, $teams, $team, $tid, $wpdb ) {
+				$latest = $payments::latest_for_team( $team );
+				$listed = array_values( array_filter( $teams::list_for_admin( $tid ), static fn ( $row ) => (int) $row['id'] === $team ) );
+				return array( 'latest_id' => (int) $latest['id'], 'latest_status' => $latest['status'], 'listed' => $listed[0]['payment_status'] ?? null, 'funnel_paid' => \CGC\Championship\Infrastructure\FunnelReport::counts( $tid )['paid'] );
+			};
+			$out      = array( 'old_id' => $old_id, 'only_flagged' => $view() );
+			$second   = $payments::checkout( $team, $captain );
+			$out['new_id']       = is_array( $second ) ? (int) $second['id'] : 0;
+			$out['after_paying'] = $view();
 		} elseif ( 'approve_race' === $case ) {
 			$payments::checkout( $team, $captain );
 			$withdraw_on( "'approved'" );

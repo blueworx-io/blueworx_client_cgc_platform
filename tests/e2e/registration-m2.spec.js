@@ -781,3 +781,18 @@ test( 'refunding the only payment of a team in a later state withdraws it', asyn
 	expect( r.team_status ).toBe( 'withdrawn' );
 	expect( r.active_members ).toBe( 0 );
 } );
+
+test( 'a payment the provider gave back but the site could not mark does not count as paid on any screen or in the funnel', async ( { page } ) => {
+	await login( page );
+	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=unmarked_views' ) ).json();
+	expect( r.only_flagged.latest_id ).toBe( r.old_id );
+	expect( r.only_flagged.latest_status ).toBe( 'refunded' );
+	expect( r.only_flagged.listed ).toBe( 'refunded' );
+	expect( r.only_flagged.funnel_paid ).toBe( 0 );
+	// After a real payment, the real one is the one shown even though the old row has the lower id.
+	expect( r.new_id ).toBeGreaterThan( r.old_id );
+	expect( r.after_paying.latest_id ).toBe( r.new_id );
+	expect( r.after_paying.latest_status ).toBe( 'paid' );
+	expect( r.after_paying.listed ).toBe( 'paid' );
+	expect( r.after_paying.funnel_paid ).toBe( 1 );
+} );

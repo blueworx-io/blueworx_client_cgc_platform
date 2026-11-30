@@ -418,18 +418,13 @@ final class PaymentService {
 		global $wpdb;
 
 		$table = Schema::table( 'payments' );
-		$audit = Schema::table( 'audit_log' );
+		$holds = self::holds_money_sql( 'p' );
 		$found = $wpdb->get_var(
 			$wpdb->prepare(
-				"SELECT p.id FROM {$table} p WHERE p.team_id = %d AND p.tenant_id = %d AND p.id <> %d AND p.status = %s
-				AND NOT EXISTS ( SELECT 1 FROM {$audit} a WHERE a.tenant_id = p.tenant_id AND a.action = %s AND a.entity_type = %s AND a.entity_id = p.id )
-				LIMIT 1 FOR UPDATE",
+				"SELECT p.id FROM {$table} p WHERE p.team_id = %d AND p.tenant_id = %d AND p.id <> %d AND {$holds} LIMIT 1 FOR UPDATE",
 				$team_id,
 				$tenant_id,
-				$payment_id,
-				GatewayResult::PAID,
-				'payment.refund_unsaved',
-				'payment'
+				$payment_id
 			)
 		);
 		return Db::last_query_failed() ? null : null !== $found;
@@ -545,6 +540,18 @@ final class PaymentService {
 	}
 
 	/**
+	 * SQL that is true for a payment that really holds money: marked paid, and not one the provider refunded
+	 * without the site being able to mark it (an audit row `payment.refund_unsaved`). Every screen and count
+	 * that asks "has this team paid" uses it, so they agree. The text has no placeholders and no input.
+	 *
+	 * @param string $alias Alias of the payments table in the query.
+	 */
+	public static function holds_money_sql( string $alias ): string {
+		$audit = Schema::table( 'audit_log' );
+		return "( {$alias}.status = 'paid' AND NOT EXISTS ( SELECT 1 FROM {$audit} ua WHERE ua.tenant_id = {$alias}.tenant_id AND ua.action = 'payment.refund_unsaved' AND ua.entity_type = 'payment' AND ua.entity_id = {$alias}.id ) )";
+	}
+
+	/**
 	 * One payment, or null.
 	 *
 	 * @param int $id        Payment id.
@@ -571,8 +578,17 @@ final class PaymentService {
 		global $wpdb;
 
 		$table = Schema::table( 'payments' );
-		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE team_id = %d AND tenant_id = %d ORDER BY ( status = 'paid' ) DESC, CASE WHEN status = 'paid' THEN id END ASC, id DESC LIMIT 1", $team_id, $tenant_id ), ARRAY_A );
-		return is_array( $row ) ? $row : null;
+		$holds = self::holds_money_sql( 'p' );
+		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT p.*, {$holds} AS holds_money FROM {$table} p WHERE p.team_id = %d AND p.tenant_id = %d ORDER BY {$holds} DESC, CASE WHEN {$holds} THEN p.id END ASC, p.id DESC LIMIT 1", $team_id, $tenant_id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table and SQL fragment come from the plugin, not input.
+		if ( ! is_array( $row ) ) {
+			return null;
+		}
+		if ( GatewayResult::PAID === $row['status'] && 1 !== (int) $row['holds_money'] ) {
+			// The provider gave this payment back; the site only could not mark it.
+			$row['status'] = GatewayResult::REFUNDED;
+		}
+		unset( $row['holds_money'] );
+		return $row;
 	}
 
 	/**

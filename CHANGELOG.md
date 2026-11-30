@@ -2,6 +2,8 @@
 
 ## 0.3.0
 
+- Review fixes, round 14 (same version): a payment the provider refunded but the site could not mark refunded no longer counts as paid anywhere: the Registrations payment column shows it as Refunded, the portal gives no ticket for it, the funnel does not count it as paid, and a later real payment is chosen over it. One shared SQL test (`PaymentService::holds_money_sql()`) is used by all of them and by the refund's check for another paid payment. The Payments list still shows the row as Paid so an organiser can use Refund on it to finish saving.
+
 - Review fixes, round 13 (same version): a payment the provider refunded but the site could not mark refunded (audit row `payment.refund_unsaved`) no longer counts as money held, so refunding the team's real fee later still withdraws the team. If that happens when a database failure stopped the team being marked paid, the captain is told to try again. A refund now withdraws any entered team (every status except draft, withdrawn and dq), so later statuses such as active are not left entered. HANDOVER and the code comments no longer say a duplicate refund withdraws the team.
 
 - Review fixes, round 12 (same version): whether a refund withdraws the team is now decided inside the refund's save, after locking the team row, so two refunds of one team's two payments at once leave the team withdrawn when nothing is paid any more. A team is only withdrawn if it is paid or approved, so refunding a payment left behind on a draft team (after a database failure) no longer withdraws it. When the provider refunds an automatic duplicate refund but the site cannot mark it, the provider's reference is kept in the audit log, so Refund on that payment finishes the save without asking the provider again.

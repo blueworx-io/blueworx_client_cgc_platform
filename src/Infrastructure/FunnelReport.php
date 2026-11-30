@@ -61,11 +61,12 @@ final class FunnelReport {
 		$payments = Schema::table( 'payments' );
 		$members  = Schema::table( 'team_members' );
 		$players  = Schema::table( 'players' );
+		$holds    = PaymentService::holds_money_sql( 'p' );
 
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
 				"SELECT t.id, t.status, t.group_id,
-					( SELECT COUNT(*) FROM {$payments} p WHERE p.team_id = t.id AND p.tenant_id = t.tenant_id AND p.status = 'paid' ) AS paid,
+					( SELECT COUNT(*) FROM {$payments} p WHERE p.team_id = t.id AND p.tenant_id = t.tenant_id AND {$holds} ) AS paid,
 					( SELECT COUNT(*) FROM {$members} m WHERE m.team_id = t.id AND m.tenant_id = t.tenant_id AND m.role = 'player2' AND m.left_at IS NULL AND m.invite_status IN ( 'invited', 'accepted' ) ) AS invited,
 					( SELECT COUNT(*) FROM {$members} m WHERE m.team_id = t.id AND m.tenant_id = t.tenant_id AND m.role = 'player2' AND m.left_at IS NULL AND m.invite_status = 'accepted' ) AS accepted,
 					( SELECT COUNT(*) FROM {$members} m INNER JOIN {$players} pl ON pl.id = m.player_id
