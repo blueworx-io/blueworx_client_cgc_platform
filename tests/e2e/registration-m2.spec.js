@@ -825,6 +825,13 @@ test( 'a charge the site could not save and the provider will not give back keep
 	expect( r.message ).toMatch( /reference demo_pi_x/ );
 	// A second payment is refused while the first is neither saved nor given back.
 	expect( r.second_code ).toBe( 'cgc_paid_not_saved' );
+	// The Payments list shows it as paid with its reference, and an organiser can refund it, which frees the team to pay.
+	expect( r.listed.status ).toBe( 'paid' );
+	expect( r.listed.ref ).toMatch( /^demo_pi_x/ );
+	expect( r.refund_code ).toBe( 'ok' );
+	expect( r.refunds ).toBe( 1 );
+	expect( r.after ).toBe( 'refunded' );
+	expect( r.third_code ).toBe( 'ok' );
 	expect( r.team_status ).toBe( 'draft' );
 	expect( r.audit_ref ).toMatch( /^demo_pi_x/ );
 } );

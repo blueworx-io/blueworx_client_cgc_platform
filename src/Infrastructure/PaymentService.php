@@ -229,6 +229,16 @@ final class PaymentService {
 			return new WP_Error( 'cgc_reason_required', __( 'Give a reason for the refund.', 'cgc' ) );
 		}
 		$payment = self::get( $payment_id, $tenant_id );
+		if ( null !== $payment && GatewayResult::PENDING === $payment['status'] ) {
+			// A charge the provider took that the site could not save as paid: save it now so it can be refunded.
+			$stuck_ref = self::stuck_ref( $payment_id, $tenant_id );
+			if ( null !== $stuck_ref ) {
+				if ( ! self::save_status( $payment_id, GatewayResult::PAID, $stuck_ref, $tenant_id ) ) {
+					return new WP_Error( 'cgc_refund_cannot_save', __( 'The payment was taken but the site cannot save it yet. Nothing was refunded. Try again in a moment.', 'cgc' ) );
+				}
+				$payment = self::get( $payment_id, $tenant_id );
+			}
+		}
 		if ( null === $payment ) {
 			return new WP_Error( 'cgc_payment_missing', __( 'That payment could not be found.', 'cgc' ) );
 		}
@@ -641,7 +651,18 @@ final class PaymentService {
 			),
 			ARRAY_A
 		);
-		return is_array( $rows ) ? array_values( $rows ) : array();
+		$rows = is_array( $rows ) ? array_values( $rows ) : array();
+		foreach ( $rows as $i => $row ) {
+			if ( GatewayResult::PENDING === $row['status'] ) {
+				// A stuck charge (taken, but the site could not save it) is listed as paid with its reference, so Refund is offered.
+				$ref = self::stuck_ref( (int) $row['id'], $tenant_id );
+				if ( null !== $ref ) {
+					$rows[ $i ]['status']       = GatewayResult::PAID;
+					$rows[ $i ]['provider_ref'] = $ref;
+				}
+			}
+		}
+		return $rows;
 	}
 
 	/**
@@ -730,6 +751,23 @@ final class PaymentService {
 				$provider_ref
 			)
 		);
+	}
+
+	/**
+	 * The provider reference of a stuck charge (audit row `payment.charge_stuck`) whose payment row is still
+	 * pending, or null.
+	 *
+	 * @param int $payment_id Payment.
+	 * @param int $tenant_id  Tenant.
+	 */
+	private static function stuck_ref( int $payment_id, int $tenant_id ): ?string {
+		global $wpdb;
+
+		$audit = Schema::table( 'audit_log' );
+		$json  = $wpdb->get_var( $wpdb->prepare( "SELECT after_json FROM {$audit} WHERE tenant_id = %d AND entity_type = 'payment' AND entity_id = %d AND action = 'payment.charge_stuck' ORDER BY id DESC LIMIT 1", $tenant_id, $payment_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table comes from the plugin.
+		$data  = is_string( $json ) ? json_decode( $json, true ) : null;
+		$ref   = is_array( $data ) && isset( $data['payment']['provider_ref'] ) ? (string) $data['payment']['provider_ref'] : '';
+		return '' === $ref ? null : $ref;
 	}
 
 	/**

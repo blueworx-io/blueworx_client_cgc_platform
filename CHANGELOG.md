@@ -2,6 +2,8 @@
 
 ## 0.3.0
 
+- Review fixes, round 18 (same version): a stuck charge (taken by the provider, not saved, not given back) no longer stays hidden when the database is still failing. The Payments list shows it as Paid with its provider reference from the audit row, and Refund first saves it as paid and then refunds it, which also lets the captain pay again.
+
 - Review fixes, round 17 (same version): a charge the site could not save and the provider would not give back now writes the audit row `payment.charge_stuck`, tries once more to mark the payment paid (so it can be refunded from the Payments list), always shows the captain the provider's reference, and stops the captain paying again while it is neither refunded nor saved. Fixed three code-style alignment warnings.
 
 - Review fixes, round 16 (same version): when the provider takes a payment but the site cannot save that it is paid, the charge is given back at once and the captain is told to try again; if the provider will not give it back, the captain is told not to pay again and an audit row `payment.charge_not_saved` keeps the provider's reference for an organiser. The Refund message on the Payments screen now says whether the team was really withdrawn (`PaymentService::refund()` returns `team_withdrawn`).

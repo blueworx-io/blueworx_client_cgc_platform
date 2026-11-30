@@ -468,6 +468,13 @@ add_action( 'init', function () {
 			$out      = array( 'code' => $code( $result ), 'message' => is_wp_error( $result ) ? $result->get_error_message() : '', 'payment_status' => $payments::get( $pay_id )['status'], 'team_status' => $status(), 'provider_refunds' => $gateway->refunds, 'audit_ref' => json_decode( (string) $audit, true )['payment']['provider_ref'] ?? null );
 			if ( 'charge_unsaved_stuck' === $case ) {
 				$out['second_code'] = $code( $payments::checkout( $team, $captain ) );
+				$listed             = array_values( array_filter( $payments::list_for_tournament( $tid ), static fn ( $row ) => (int) $row['id'] === $pay_id ) );
+				$out['listed']      = array( 'status' => $listed[0]['status'] ?? null, 'ref' => $listed[0]['provider_ref'] ?? null );
+				$refund_gw          = $gw( true );
+				$out['refund_code'] = $code( $payments::refund( $pay_id, 'Refund the stuck charge', $refund_gw ) );
+				$out['refunds']     = $refund_gw->refunds;
+				$out['after']       = $payments::get( $pay_id )['status'];
+				$out['third_code']  = $code( $payments::checkout( $team, $captain ) );
 			}
 		} elseif ( 'approve_race' === $case ) {
 			$payments::checkout( $team, $captain );
