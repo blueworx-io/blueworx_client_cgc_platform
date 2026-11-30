@@ -552,6 +552,21 @@ final class PaymentService {
 	}
 
 	/**
+	 * Whether the team has a payment that really holds money (see holds_money_sql()).
+	 *
+	 * @param int $team_id   Team.
+	 * @param int $tenant_id Tenant.
+	 */
+	public static function team_holds_money( int $team_id, int $tenant_id = 1 ): bool {
+		global $wpdb;
+
+		$table = Schema::table( 'payments' );
+		$holds = self::holds_money_sql( 'p' );
+		$found = $wpdb->get_var( $wpdb->prepare( "SELECT p.id FROM {$table} p WHERE p.team_id = %d AND p.tenant_id = %d AND {$holds} LIMIT 1", $team_id, $tenant_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table and SQL fragment come from the plugin, not input.
+		return null !== $found && false !== $found;
+	}
+
+	/**
 	 * One payment, or null.
 	 *
 	 * @param int $id        Payment id.

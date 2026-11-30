@@ -291,6 +291,9 @@ final class Registration {
 		if ( null === $team || TeamRepository::PAID !== $team['status'] ) {
 			return new WP_Error( 'cgc_not_approvable', __( 'Only a team that has paid can be approved.', 'cgc' ) );
 		}
+		if ( ! PaymentService::team_holds_money( $team_id ) ) {
+			return new WP_Error( 'cgc_not_approvable', __( 'This team has no paid fee left: its payment was refunded by the payment provider. Check the Payments screen before approving it.', 'cgc' ) );
+		}
 		$verified = 0;
 		foreach ( TeamRepository::members( $team_id, true ) as $member ) {
 			if ( Eligibility::ROLE_RESERVE !== $member['role'] && PlayerRepository::VERIFIED === $member['verification_status'] ) {

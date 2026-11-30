@@ -458,6 +458,12 @@ add_action( 'init', function () {
 			$withdraw_on( "'approved'" );
 			$result = \CGC\Championship\Infrastructure\Registration::approve_team( $team );
 			$out    = array( 'code' => $code( $result ), 'team_status' => $status() );
+		} elseif ( 'approve_unmarked' === $case ) {
+			// The team's only fee was given back by the provider but the site could not mark it: it must not be approved.
+			$paid = $payments::checkout( $team, $captain );
+			\CGC\Championship\Infrastructure\AuditLogger::log( 'payment.refund_unsaved', 'payment', (int) $paid['id'], 'Provider refunded, site could not save', array(), array() );
+			$result = \CGC\Championship\Infrastructure\Registration::approve_team( $team );
+			$out    = array( 'code' => $code( $result ), 'message' => is_wp_error( $result ) ? $result->get_error_message() : '', 'team_status' => $status() );
 		} elseif ( 'recheck_race' === $case ) {
 			$payments::checkout( $team, $captain );
 			$teams::set_status( $team, 'approved' );

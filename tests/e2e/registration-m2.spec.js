@@ -796,3 +796,11 @@ test( 'a payment the provider gave back but the site could not mark does not cou
 	expect( r.after_paying.listed ).toBe( 'paid' );
 	expect( r.after_paying.funnel_paid ).toBe( 1 );
 } );
+
+test( 'a team whose only fee the provider gave back cannot be approved, and the organiser is told why', async ( { page } ) => {
+	await login( page );
+	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=approve_unmarked' ) ).json();
+	expect( r.code ).toBe( 'cgc_not_approvable' );
+	expect( r.message ).toContain( 'refunded' );
+	expect( r.team_status ).toBe( 'paid' );
+} );
