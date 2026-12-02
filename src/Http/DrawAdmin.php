@@ -352,7 +352,10 @@ final class DrawAdmin {
 	public static function handle_resolve(): void {
 		self::guard_post( 'cgc_draw_resolve' );
 		$result = DrawService::repair_withdrawals( self::post_int( 'group' ) );
-		Admin::back( self::DRAW, is_wp_error( $result ) ? $result : true, __( 'The draw was updated for the teams that left. It is in the audit log.', 'cgc' ) );
+		$text   = is_wp_error( $result ) || 0 === $result['teams']
+			? __( 'No team that left is still in an unplayed fixture of this draw, so nothing was changed.', 'cgc' )
+			: __( 'The draw was updated for the teams that left. It is in the audit log.', 'cgc' );
+		Admin::back( self::DRAW, is_wp_error( $result ) ? $result : true, $text );
 	}
 
 	/**

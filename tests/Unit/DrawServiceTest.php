@@ -97,18 +97,21 @@ final class DrawServiceTest extends TestCase {
 				$fixture['home_team'] = $fixture['home_team'] === $fixture['team_a'] ? $fixture['team_b'] : $fixture['team_a'];
 			}
 			$rows[] = array(
-				'id'             => (string) ( 100 + $i ),
-				'bracket'        => $fixture['bracket'],
-				'round_no'       => (string) $fixture['round'],
-				'slot'           => (string) $fixture['slot'],
-				'status'         => 'bye' === $fixture['status'] ? 'bye' : $status,
-				'team_a_id'      => null === $fixture['team_a'] ? null : (string) $fixture['team_a'],
-				'team_b_id'      => null === $fixture['team_b'] ? null : (string) $fixture['team_b'],
-				'home_team_id'   => null === $fixture['home_team'] ? null : (string) $fixture['home_team'],
-				'winner_team_id' => null,
-				'completed_at'   => null,
-				'next_match_id'  => null === $next ? null : (string) $ids[ BracketEngine::key( $next['bracket'], $next['round'], $next['slot'] ) ],
-				'next_slot'      => null === $next ? null : ( 'a' === $next['side'] ? '1' : '2' ),
+				'id'                  => (string) ( 100 + $i ),
+				'bracket'             => $fixture['bracket'],
+				'round_no'            => (string) $fixture['round'],
+				'slot'                => (string) $fixture['slot'],
+				'status'              => 'bye' === $fixture['status'] ? 'bye' : $status,
+				'team_a_id'           => null === $fixture['team_a'] ? null : (string) $fixture['team_a'],
+				'team_b_id'           => null === $fixture['team_b'] ? null : (string) $fixture['team_b'],
+				'home_team_id'        => null === $fixture['home_team'] ? null : (string) $fixture['home_team'],
+				'winner_team_id'      => null,
+				'completed_at'        => null,
+				'next_match_id'       => null === $next ? null : (string) $ids[ BracketEngine::key( $next['bracket'], $next['round'], $next['slot'] ) ],
+				'next_slot'           => null === $next ? null : ( 'a' === $next['side'] ? '1' : '2' ),
+				'loser_next_match_id' => null === $fixture['loser_next'] ? null : (string) $ids[ BracketEngine::key( $fixture['loser_next']['bracket'], $fixture['loser_next']['round'], $fixture['loser_next']['slot'] ) ],
+				'loser_next_slot'     => null === $fixture['loser_next'] ? null : ( 'a' === $fixture['loser_next']['side'] ? '1' : '2' ),
+				'result_method'       => null,
 			);
 		}
 		if ( null !== $tweak ) {
@@ -587,5 +590,159 @@ final class DrawServiceTest extends TestCase {
 		$this->four_team_draw( 'open', 3 );
 
 		$this->assertSame( array( 11 => 'Team 11' ), DrawService::withdrawn_in_draw( self::GROUP ) );
+	}
+
+	public function test_an_empty_place_whose_feeder_winner_left_counts_as_forfeited(): void {
+		// Team 14 won match 1 and then left, so its place in the final was emptied. Team 13 now leaves from match 2.
+		$this->group( '2027-04-01 10:00:00' );
+		$this->db->when(
+			'/SELECT \* FROM wp_cgc_teams WHERE id = 13 /',
+			array(
+				'id'       => '13',
+				'name'     => 'Team 13',
+				'status'   => 'withdrawn',
+				'group_id' => (string) self::GROUP,
+			)
+		)->when(
+			'/SELECT id, status FROM wp_cgc_teams WHERE/',
+			array(
+				array(
+					'id'     => '13',
+					'status' => 'withdrawn',
+				),
+				array(
+					'id'     => '14',
+					'status' => 'withdrawn',
+				),
+			)
+		);
+		$this->four_team_draw(
+			'open',
+			2,
+			false,
+			static function ( array $rows ): array {
+				$rows[0]['status']         = 'completed';
+				$rows[0]['winner_team_id'] = '14';
+				$rows[2]['team_a_id']      = null;
+				return $rows;
+			}
+		);
+		$result = DrawService::resolve_withdrawal( 13 );
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 2, $result['walkovers'], 'Team 12 wins match 2 and then the final, as nobody can arrive in the other place.' );
+		$final = array_values( array_filter( $this->db->updates, static fn( array $u ): bool => 'wp_cgc_matches' === $u[0] && 102 === $u[2]['id'] && isset( $u[1]['result_method'] ) ) );
+		$this->assertSame( 12, $final[0][1]['winner_team_id'] );
+	}
+
+	public function test_a_second_chance_place_whose_main_loser_never_arrives_is_forfeited(): void {
+		// Team 11 left its Round 1 match by walkover, so its 2nd Chance place stays empty. Team 13 lost match 2 and waits there.
+		$this->group( '2027-04-01 10:00:00' );
+		$this->db->when(
+			'/SELECT \* FROM wp_cgc_teams WHERE id = 11 /',
+			array(
+				'id'       => '11',
+				'name'     => 'Team 11',
+				'status'   => 'withdrawn',
+				'group_id' => (string) self::GROUP,
+			)
+		);
+		$this->four_team_draw(
+			'open',
+			3,
+			false,
+			static function ( array $rows ): array {
+				$rows[0]['status']         = 'completed';
+				$rows[0]['winner_team_id'] = '14';
+				$rows[0]['result_method']  = 'walkover';
+				$rows[3]['team_b_id']      = '13';
+				return $rows;
+			}
+		);
+		$result = DrawService::resolve_withdrawal( 11 );
+
+		$this->assertIsArray( $result );
+		$second = array_values( array_filter( $this->db->updates, static fn( array $u ): bool => 'wp_cgc_matches' === $u[0] && 103 === $u[2]['id'] ) );
+		$this->assertSame( 13, $second[0][1]['winner_team_id'] );
+		$this->assertSame( 'walkover', $second[0][1]['result_method'] );
+	}
+
+	public function test_the_roster_is_locked_before_the_first_plain_read_of_a_publish(): void {
+		$row = array(
+			'id'                => self::GROUP,
+			'stage_id'          => 2,
+			'region_id'         => 3,
+			'name'              => 'South West 1',
+			'seeding_method'    => 'random',
+			'bye_policy'        => 'late_entry',
+			'draw_seed'         => 'abc123',
+			'draw_published_at' => null,
+		);
+		$this->db->when( '/FROM wp_cgc_groups WHERE id = ' . self::GROUP . ' /', $row );
+		$this->four_team_draw( 'draft' );
+		$this->assertIsArray( DrawService::publish( self::GROUP, DrawService::fixtures_revision( $this->fixture_rows, 'abc123', 'late_entry' ) ) );
+
+		$lock = $this->db->position( '/FROM wp_cgc_team_members m.*wp_cgc_players.*FOR UPDATE/s' );
+		$this->assertLessThan( $this->db->position( '/FROM wp_cgc_matches WHERE group_id/' ), $lock, 'The snapshot of a plain read must start after the lock.' );
+	}
+
+	public function test_the_team_that_arrived_first_is_home_when_the_waiting_team_finished_later(): void {
+		// The waiting team is a bye team whose round has not opened yet, so its finish time is still ahead.
+		$this->group( '2027-04-01 10:00:00' );
+		$this->db->when(
+			'/SELECT \* FROM wp_cgc_teams WHERE id = 11 /',
+			array(
+				'id'       => '11',
+				'name'     => 'Team 11',
+				'status'   => 'withdrawn',
+				'group_id' => (string) self::GROUP,
+			)
+		);
+		$this->four_team_draw(
+			'open',
+			3,
+			false,
+			static function ( array $rows ): array {
+				$rows[1]['status']         = 'completed';
+				$rows[1]['winner_team_id'] = '12';
+				$rows[1]['completed_at']   = '2999-01-01 10:00:00';
+				$rows[2]['team_b_id']      = '12';
+				return $rows;
+			}
+		);
+		$this->assertIsArray( DrawService::resolve_withdrawal( 11 ) );
+
+		$final = array_values( array_filter( $this->db->updates, static fn( array $u ): bool => 'wp_cgc_matches' === $u[0] && 102 === $u[2]['id'] ) );
+		$this->assertSame( 14, $final[0][1]['home_team_id'] );
+	}
+
+	public function test_update_the_draw_reports_a_failed_read_and_an_empty_result(): void {
+		$this->group( '2027-04-01 10:00:00' );
+		$this->db->when( '/SELECT id, name FROM wp_cgc_teams WHERE group_id/', null, true );
+		$failed = DrawService::repair_withdrawals( self::GROUP );
+		$this->assertInstanceOf( \WP_Error::class, $failed );
+		$this->assertSame( 'cgc_db_error', $failed->get_error_code() );
+
+		$this->setUp();
+		$this->group( '2027-04-01 10:00:00' );
+		$this->db->when( '/SELECT id, name FROM wp_cgc_teams WHERE group_id/', array() );
+		$this->assertSame( array( 'teams' => 0 ), DrawService::repair_withdrawals( self::GROUP ) );
+	}
+
+	public function test_update_the_draw_reports_a_failed_fixture_read(): void {
+		$this->group( '2027-04-01 10:00:00' );
+		$this->db->when(
+			'/SELECT id, name FROM wp_cgc_teams WHERE group_id/',
+			array(
+				array(
+					'id'   => '11',
+					'name' => 'Team 11',
+				),
+			)
+		)->when( '/FROM wp_cgc_matches WHERE group_id/', null, true );
+		$failed = DrawService::repair_withdrawals( self::GROUP );
+
+		$this->assertInstanceOf( \WP_Error::class, $failed );
+		$this->assertSame( 'cgc_db_error', $failed->get_error_code() );
 	}
 }

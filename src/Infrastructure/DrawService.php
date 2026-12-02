@@ -241,18 +241,18 @@ final class DrawService {
 				if ( ! empty( $group['draw_published_at'] ) ) {
 					return new WP_Error( 'cgc_already_published', __( 'This draw is already published.', 'cgc' ) );
 				}
-				$rows = self::match_rows( $group_id, $tenant_id );
 				// Locked: a team cannot be refunded or withdrawn until the draw is published and the transaction ends.
 				$teams = GroupService::teams( $group_id, $tenant_id, true );
+				// The members and players the entry rules read are locked too, before any plain read starts this transaction's snapshot.
+				if ( ! TeamRepository::lock_roster( array_map( 'intval', array_column( $teams, 'id' ) ), $tenant_id ) ) {
+					return StructureTransaction::db_error();
+				}
+				$rows = self::match_rows( $group_id, $tenant_id );
 				if ( array() === $rows || count( $teams ) < 2 ) {
 					return new WP_Error( 'cgc_no_draw', __( 'Draw the group and check the preview before publishing.', 'cgc' ) );
 				}
 				if ( ! self::draw_matches_teams( $rows, $teams ) ) {
 					return new WP_Error( 'cgc_draw_stale', __( 'The teams in this group changed after the draw (a team left or was moved). Draw it again before publishing.', 'cgc' ) );
-				}
-				// The members and players the entry rules read are locked until the draw is saved.
-				if ( ! TeamRepository::lock_roster( array_map( 'intval', array_column( $teams, 'id' ) ), $tenant_id ) ) {
-					return StructureTransaction::db_error();
 				}
 				$ineligible = self::ineligible_teams( $teams, $tenant_id );
 				if ( array() !== $ineligible ) {
@@ -450,6 +450,39 @@ final class DrawService {
 	 * @return array<int, string> Team id => name. Empty when nothing is pending or a read failed.
 	 */
 	public static function withdrawn_in_draw( int $group_id, int $tenant_id = 1 ): array {
+		return self::pending_withdrawals( $group_id, $tenant_id ) ?? array();
+	}
+
+	/**
+	 * Runs resolve_withdrawal() for every team of a group that has left but is still in an unplayed fixture.
+	 * It does not touch any payment, so it can be used when the update after a refund failed.
+	 *
+	 * @param int $group_id  Group id.
+	 * @param int $tenant_id Tenant.
+	 * @return array{teams: int}|WP_Error teams is how many teams were settled: 0 means there was nothing to do.
+	 */
+	public static function repair_withdrawals( int $group_id, int $tenant_id = 1 ): array|WP_Error {
+		$pending = self::pending_withdrawals( $group_id, $tenant_id );
+		if ( null === $pending ) {
+			return StructureTransaction::db_error();
+		}
+		foreach ( array_keys( $pending ) as $team_id ) {
+			$done = self::resolve_withdrawal( $team_id, $tenant_id );
+			if ( is_wp_error( $done ) ) {
+				return $done;
+			}
+		}
+		return array( 'teams' => count( $pending ) );
+	}
+
+	/**
+	 * The teams that have left and are still in an unplayed fixture of a group.
+	 *
+	 * @param int $group_id  Group id.
+	 * @param int $tenant_id Tenant.
+	 * @return array<int, string>|null Team id => name, or null when a read failed.
+	 */
+	private static function pending_withdrawals( int $group_id, int $tenant_id ): ?array {
 		global $wpdb;
 
 		$teams = Schema::table( 'teams' );
@@ -457,11 +490,18 @@ final class DrawService {
 			$wpdb->prepare( "SELECT id, name FROM {$teams} WHERE group_id = %d AND tenant_id = %d AND status IN ( 'withdrawn', 'dq' )", $group_id, $tenant_id ),
 			ARRAY_A
 		);
-		if ( ! is_array( $left ) || array() === $left || Db::last_query_failed() ) {
+		if ( ! is_array( $left ) || Db::last_query_failed() ) {
+			return null;
+		}
+		if ( array() === $left ) {
 			return array();
 		}
+		$rows = self::match_rows( $group_id, $tenant_id );
+		if ( Db::last_query_failed() ) {
+			return null;
+		}
 		$still_in = array();
-		foreach ( self::match_rows( $group_id, $tenant_id ) as $row ) {
+		foreach ( $rows as $row ) {
 			if ( in_array( (string) $row['status'], array( self::DRAFT, self::OPEN, self::PENDING ), true ) ) {
 				foreach ( array( 'team_a_id', 'team_b_id' ) as $column ) {
 					$still_in[ (int) $row[ $column ] ] = true;
@@ -476,26 +516,6 @@ final class DrawService {
 		}
 		return $out;
 	}
-
-	/**
-	 * Runs resolve_withdrawal() for every team of a group that has left but is still in an unplayed fixture.
-	 * It does not touch any payment, so it can be used when the update after a refund failed.
-	 *
-	 * @param int $group_id  Group id.
-	 * @param int $tenant_id Tenant.
-	 * @return array{teams: int}|WP_Error
-	 */
-	public static function repair_withdrawals( int $group_id, int $tenant_id = 1 ): array|WP_Error {
-		$pending = self::withdrawn_in_draw( $group_id, $tenant_id );
-		foreach ( array_keys( $pending ) as $team_id ) {
-			$done = self::resolve_withdrawal( $team_id, $tenant_id );
-			if ( is_wp_error( $done ) ) {
-				return $done;
-			}
-		}
-		return array( 'teams' => count( $pending ) );
-	}
-
 	/**
 	 * Ids of the teams in these fixtures that have left the championship, with the one just withdrawn.
 	 *
@@ -527,21 +547,28 @@ final class DrawService {
 	}
 
 	/**
-	 * Whether the match that feeds a place ended with no winner (a double forfeit), so nobody will arrive.
+	 * Whether nobody can still arrive in an empty place. A winner feeder is finished (a bye, or a played
+	 * match) and its winner is not coming: no winner, or a winner that has left and was taken out of the
+	 * place. A loser feeder (Main Round 1 into 2nd Chance) ended by a walkover or a double forfeit: its loser
+	 * left, or there was none.
 	 *
 	 * @param list<array<string, mixed>> $rows     Match rows.
 	 * @param int                        $match_id Match with the empty place.
 	 * @param int                        $slot     1 for team A, 2 for team B.
+	 * @param array<int, true>           $gone     Teams that have left.
 	 */
-	private static function feeder_is_dead( array $rows, int $match_id, int $slot ): bool {
+	private static function feeder_is_dead( array $rows, int $match_id, int $slot, array $gone ): bool {
 		foreach ( $rows as $row ) {
 			if ( (int) $row['next_match_id'] === $match_id && (int) $row['next_slot'] === $slot ) {
-				return 'completed' === (string) $row['status'] && empty( $row['winner_team_id'] );
+				$winner = (int) ( $row['winner_team_id'] ?? 0 );
+				return in_array( (string) $row['status'], array( 'completed', self::BYE ), true ) && ( 0 === $winner || isset( $gone[ $winner ] ) );
+			}
+			if ( (int) ( $row['loser_next_match_id'] ?? 0 ) === $match_id && (int) ( $row['loser_next_slot'] ?? 0 ) === $slot ) {
+				return 'completed' === (string) $row['status'] && in_array( (string) ( $row['result_method'] ?? '' ), array( 'walkover', 'double_forfeit' ), true );
 			}
 		}
 		return false;
 	}
-
 	/**
 	 * Settles every unplayed fixture that holds a team that left, until nothing more changes: the opponent
 	 * of a team that left wins by walkover and moves on, two teams that left are a double forfeit (and the
@@ -585,8 +612,8 @@ final class DrawService {
 				$b     = (int) $row['team_b_id'];
 				$in_a  = $a > 0 && ! isset( $gone[ $a ] );
 				$in_b  = $b > 0 && ! isset( $gone[ $b ] );
-				$out_a = $a > 0 ? isset( $gone[ $a ] ) : self::feeder_is_dead( $rows, $id, 1 );
-				$out_b = $b > 0 ? isset( $gone[ $b ] ) : self::feeder_is_dead( $rows, $id, 2 );
+				$out_a = $a > 0 ? isset( $gone[ $a ] ) : self::feeder_is_dead( $rows, $id, 1, $gone );
+				$out_b = $b > 0 ? isset( $gone[ $b ] ) : self::feeder_is_dead( $rows, $id, 2, $gone );
 				$now   = Clock::mysql();
 				$where = array(
 					'id'        => $id,
@@ -695,10 +722,14 @@ final class DrawService {
 	private static function home_after_walkover( array $rows, int $target_id, int $from_id, int $arrived, int $waiting, string $now, string $draw_seed, array $target ): int {
 		foreach ( $rows as $row ) {
 			if ( (int) $row['next_match_id'] === $target_id && (int) $row['id'] !== $from_id && ! empty( $row['completed_at'] ) ) {
+				// The team that finished first is home. A bye finishes when its round opens, which can still be ahead.
 				if ( (string) $row['completed_at'] < $now ) {
 					return $waiting;
 				}
-				break;
+				if ( (string) $row['completed_at'] > $now ) {
+					return $arrived;
+				}
+				break; // The same second: random.
 			}
 		}
 		$key  = BracketEngine::key( (string) $target['bracket'], (int) $target['round_no'], (int) $target['slot'] );

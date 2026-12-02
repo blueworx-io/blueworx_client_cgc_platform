@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.3
+
+- Review round 2 fixes. An empty place nobody can still reach (a bye or a played match whose winner left, or a 2nd Chance place whose Main loser never arrives) now counts as forfeited, so the opponent gets a walkover; publishing locks the roster before its first plain read; the earlier finisher is home after a walkover and only an exact tie is random; Update the draw reports a failed read and says when nothing needed changing. Plugin version 0.4.3.
+
 ## 0.4.2
 
 - Review round 1 fixes. A swap is refused when the group no longer matches its draw; publishing locks the member and player rows the entry rules read; a failed read while settling a withdrawal is reported, a draft that never held the team is kept, two withdrawn opponents are a double forfeit, and the earlier finisher is home after a walkover; the Draw screen has an Update the draw button for teams that left but are still in unplayed fixtures, and shows who won a walkover; the template setup returns failure (so the upgrade is tried again) when a stage update or the location lookup fails, and reuses a course or venue saved by an earlier try. Plugin version 0.4.2.
