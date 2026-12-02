@@ -114,12 +114,13 @@ final class GroupService {
 	/**
 	 * Teams of a group in seed order (unseeded teams last), with the combined handicap index.
 	 *
-	 * @param int $group_id  Group id.
-	 * @param int $tenant_id Tenant.
+	 * @param int  $group_id  Group id.
+	 * @param int  $tenant_id Tenant.
+	 * @param bool $lock      Lock the team rows until the open transaction ends, so a team cannot be refunded or withdrawn meanwhile.
 	 * @return list<array<string, mixed>> Rows with id, name, seed, status, location and combined_index (float or null).
 	 */
-	public static function teams( int $group_id, int $tenant_id = 1 ): array {
-		return self::team_rows( 't.group_id = %d', $group_id, $tenant_id );
+	public static function teams( int $group_id, int $tenant_id = 1, bool $lock = false ): array {
+		return self::team_rows( 't.group_id = %d', $group_id, $tenant_id, $lock );
 	}
 
 	/**
@@ -583,15 +584,17 @@ final class GroupService {
 	 * @param string $where     Condition with one %d placeholder.
 	 * @param int    $value     Value for it.
 	 * @param int    $tenant_id Tenant.
+	 * @param bool   $lock      Lock the rows.
 	 * @return list<array<string, mixed>>
 	 */
-	private static function team_rows( string $where, int $value, int $tenant_id ): array {
+	private static function team_rows( string $where, int $value, int $tenant_id, bool $lock = false ): array {
 		global $wpdb;
 
 		$teams   = Schema::table( 'teams' );
 		$members = Schema::table( 'team_members' );
 		$players = Schema::table( 'players' );
 		$loc     = Schema::table( 'locations' );
+		$suffix  = $lock ? 'FOR UPDATE' : '';
 		$rows    = $wpdb->get_results(
 			$wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- The condition passed in holds one placeholder.
 				"SELECT t.id, t.name, t.seed, t.status, t.group_id, l.country, l.city,
@@ -599,7 +602,7 @@ final class GroupService {
 						WHERE m.team_id = t.id AND m.role IN ( 'captain', 'player2' ) AND m.invite_status = 'accepted' AND m.left_at IS NULL AND pl.handicap_index IS NOT NULL ) AS combined_index
 				FROM {$teams} t LEFT JOIN {$loc} l ON l.id = t.location_id
 				WHERE {$where} AND t.tenant_id = %d AND t.status IN ( 'approved', 'active' )
-				ORDER BY CASE WHEN t.seed IS NULL THEN 1 ELSE 0 END, t.seed ASC, t.id ASC",
+				ORDER BY CASE WHEN t.seed IS NULL THEN 1 ELSE 0 END, t.seed ASC, t.id ASC {$suffix}",
 				$value,
 				$tenant_id
 			),

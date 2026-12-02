@@ -92,6 +92,16 @@ final class DrawAdmin {
 		}
 		echo '</div>';
 
+		if ( array() !== $unassigned ) {
+			echo '<div class="bw-notice bw-notice--warning" role="status" data-cgc-unassigned-notice><i class="bw-icon bw-notice__icon" data-lucide="triangle-alert"></i><div class="bw-notice__body"><p class="bw-notice__text">' . esc_html(
+				sprintf(
+					/* translators: %d: number of teams without a group. */
+					_n( '%d team is not in a group. Drag it into a group that is not yet published.', '%d teams are not in a group. Drag them into groups that are not yet published.', count( $unassigned ), 'cgc' ),
+					count( $unassigned )
+				)
+			) . '</p></div></div>';
+		}
+
 		// Build.
 		echo '<section class="bw-card"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Build groups', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
 		echo '<p>' . esc_html__( 'Puts every approved team into a group by location. UK teams are spread over South West, North West, Midlands and South East in turn until CGC supplies a postcode map. Building again replaces the groups and any draft draw, so moves you made by hand are lost.', 'cgc' ) . '</p>';
@@ -190,7 +200,7 @@ final class DrawAdmin {
 			) . '</p>';
 		}
 
-		self::run_card( $group, $teams, $drawn, $published, $tournament_id );
+		self::run_card( $group, $teams, $fixtures, $published, $tournament_id );
 		if ( $drawn ) {
 			self::swap_card( $group_id, $teams, $tournament_id );
 			self::fixture_tables( $fixtures );
@@ -333,7 +343,7 @@ final class DrawAdmin {
 			/* translators: 1: venue name, 2: date. */
 			__( 'Regional Final: %1$s, %2$s', 'cgc' ),
 			(string) $group['venue_name'],
-			empty( $group['venue_date'] ) ? __( 'date not set', 'cgc' ) : wp_date( 'j M Y', (int) strtotime( (string) $group['venue_date'] . ' 12:00:00 UTC' ) )
+			empty( $group['venue_date'] ) ? __( 'date not set', 'cgc' ) : wp_date( 'j M Y', (int) strtotime( (string) $group['venue_date'] . ' 12:00:00 UTC' ), new \DateTimeZone( 'UTC' ) )
 		);
 	}
 
@@ -377,12 +387,13 @@ final class DrawAdmin {
 	 *
 	 * @param array<string, mixed>       $group         Group row.
 	 * @param list<array<string, mixed>> $teams         Teams of the group.
-	 * @param bool                       $drawn         Whether a draft or published draw exists.
+	 * @param list<array<string, mixed>> $fixtures      The fixtures shown on this screen. The publish button is tied to exactly these.
 	 * @param bool                       $published     Whether the draw is published.
 	 * @param int                        $tournament_id Tournament.
 	 */
-	private static function run_card( array $group, array $teams, bool $drawn, bool $published, int $tournament_id ): void {
+	private static function run_card( array $group, array $teams, array $fixtures, bool $published, int $tournament_id ): void {
 		$group_id = (int) $group['id'];
+		$drawn    = array() !== $fixtures;
 		echo '<section class="bw-card"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Run the draw', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
 		if ( $published ) {
 			echo '<div class="bw-notice bw-notice--info" role="status" data-cgc-published><i class="bw-icon bw-notice__icon" data-lucide="info"></i><div class="bw-notice__body"><p class="bw-notice__text">' . esc_html__( 'This draw is published, so it can no longer be run again. You can still swap two teams, and each swap is audited.', 'cgc' ) . '</p></div></div>';
@@ -410,7 +421,7 @@ final class DrawAdmin {
 
 		if ( $drawn && ! $published ) {
 			self::form_open( 'cgc_draw_publish', $tournament_id );
-			echo '<input type="hidden" name="group" value="' . esc_attr( (string) $group_id ) . '"><input type="hidden" name="revision" value="' . esc_attr( DrawService::revision( $group_id ) ) . '">';
+			echo '<input type="hidden" name="group" value="' . esc_attr( (string) $group_id ) . '"><input type="hidden" name="revision" value="' . esc_attr( DrawService::fixtures_revision( $fixtures ) ) . '">';
 			echo '<button type="submit" class="bw-btn bw-btn--primary" data-cgc-publish>' . esc_html__( 'Publish draw', 'cgc' ) . '</button> <span class="bw-table__sub">' . esc_html__( 'Opens the first round. You cannot run the draw again afterwards.', 'cgc' ) . '</span></form>';
 		}
 		echo '</div></section>';

@@ -350,9 +350,13 @@ final class BracketEngineTest extends TestCase {
 		$this->assertSame( array( 10 ), BracketEngine::group_sizes( 10 ) );
 		$this->assertSame( array( 16 ), BracketEngine::group_sizes( 16 ) );
 		$this->assertSame( array(), BracketEngine::group_sizes( 0 ) );
-		foreach ( array( 17, 31, 47, 63, 95, 130 ) as $n ) {
+		foreach ( array( 18, 31, 47, 63, 95, 130 ) as $n ) {
 			$this->assertSame( $n, array_sum( BracketEngine::group_sizes( $n ) ), "n=$n: every team is placed" );
 		}
+		// A lone team left over gets no group: a group of one cannot play.
+		$this->assertSame( array( 64 ), BracketEngine::group_sizes( 65 ) );
+		$this->assertSame( array( 16 ), BracketEngine::group_sizes( 17 ) );
+		$this->assertSame( array(), BracketEngine::group_sizes( 1 ) );
 	}
 
 	public function test_seeded_random_is_repeatable_and_in_range(): void {

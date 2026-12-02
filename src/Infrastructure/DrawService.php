@@ -220,7 +220,7 @@ final class DrawService {
 	 * Publishes a draft draw: fixtures open, and the draw can no longer be re-run.
 	 *
 	 * @param int    $group_id  Group id.
-	 * @param string $revision  The draft the organiser checked, from revision(). A draft changed since then is refused.
+	 * @param string $revision  The draft the organiser checked, from fixtures_revision() of the fixtures shown. A draft changed since then is refused.
 	 * @param int    $tenant_id Tenant.
 	 * @return array{matches: int}|WP_Error
 	 */
@@ -237,15 +237,16 @@ final class DrawService {
 				if ( ! empty( $group['draw_published_at'] ) ) {
 					return new WP_Error( 'cgc_already_published', __( 'This draw is already published.', 'cgc' ) );
 				}
-				$rows  = self::match_rows( $group_id, $tenant_id );
-				$teams = GroupService::teams( $group_id, $tenant_id );
+				$rows = self::match_rows( $group_id, $tenant_id );
+				// Locked: a team cannot be refunded or withdrawn until the draw is published and the transaction ends.
+				$teams = GroupService::teams( $group_id, $tenant_id, true );
 				if ( array() === $rows || count( $teams ) < 2 ) {
 					return new WP_Error( 'cgc_no_draw', __( 'Draw the group and check the preview before publishing.', 'cgc' ) );
 				}
 				if ( count( BracketEngine::structure( count( $teams ) ) ) !== count( $rows ) || self::drawn_team_ids( $rows ) !== self::team_ids( $teams ) ) {
 					return new WP_Error( 'cgc_draw_stale', __( 'The teams in this group changed after the draw (a team left or was moved). Draw it again before publishing.', 'cgc' ) );
 				}
-				if ( '' === $revision || ! hash_equals( self::revision_of( $group, $teams ), $revision ) ) {
+				if ( '' === $revision || ! hash_equals( self::fixtures_revision( $rows ), $revision ) ) {
 					return new WP_Error( 'cgc_draw_changed', __( 'This draw was changed after you opened it, perhaps in another window. Check the draw as it is now, then publish it.', 'cgc' ) );
 				}
 				if ( ! BracketEngine::can_publish( count( $teams ), (string) $group['bye_policy'] ) ) {
@@ -304,29 +305,29 @@ final class DrawService {
 	}
 
 	/**
-	 * A short code for the draft as it stands: it changes when the draw is run again or two teams are
-	 * swapped. The publish form carries it, so only the draft the organiser looked at is published.
+	 * A short code for a set of fixtures: it changes when the draw is run again or two teams are
+	 * swapped. The screen works it out from the very fixtures it shows, and the publish form carries
+	 * it, so only the draft the organiser looked at is published.
 	 *
-	 * @param int $group_id  Group id.
-	 * @param int $tenant_id Tenant.
+	 * @param list<array<string, mixed>> $fixtures Rows with bracket, round_no, slot, team_a_id, team_b_id and home_team_id.
 	 */
-	public static function revision( int $group_id, int $tenant_id = 1 ): string {
-		$group = GroupService::get( $group_id, $tenant_id );
-		return null === $group ? '' : self::revision_of( $group, GroupService::teams( $group_id, $tenant_id ) );
-	}
-
-	/**
-	 * Revision of a group and its teams.
-	 *
-	 * @param array<string, mixed>       $group Group row.
-	 * @param list<array<string, mixed>> $teams Teams in seed order.
-	 */
-	private static function revision_of( array $group, array $teams ): string {
-		$seeds = array();
-		foreach ( $teams as $team ) {
-			$seeds[] = $team['id'] . ':' . ( null === $team['seed'] ? '' : $team['seed'] );
+	public static function fixtures_revision( array $fixtures ): string {
+		$lines = array();
+		foreach ( $fixtures as $fixture ) {
+			$lines[] = implode(
+				':',
+				array(
+					(string) $fixture['bracket'],
+					(int) $fixture['round_no'],
+					(int) $fixture['slot'],
+					(int) $fixture['team_a_id'],
+					(int) $fixture['team_b_id'],
+					(int) $fixture['home_team_id'],
+				)
+			);
 		}
-		return substr( hash( 'sha256', $group['id'] . '|' . $group['draw_seed'] . '|' . $group['seeding_method'] . '|' . $group['bye_policy'] . '|' . implode( ',', $seeds ) ), 0, 20 );
+		sort( $lines );
+		return substr( hash( 'sha256', implode( '|', $lines ) ), 0, 20 );
 	}
 
 	/**

@@ -28,6 +28,13 @@ final class DrawServiceTest extends TestCase {
 	 */
 	private FakeWpdb $db;
 
+	/**
+	 * The fixture rows last scripted by four_team_draw().
+	 *
+	 * @var list<array<string, mixed>>
+	 */
+	private array $fixture_rows = array();
+
 	protected function setUp(): void {
 		$this->db        = new FakeWpdb();
 		$GLOBALS['wpdb'] = $this->db; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
@@ -75,7 +82,8 @@ final class DrawServiceTest extends TestCase {
 				'combined_index' => null,
 			);
 		}
-		$rows = array();
+		$rows               = array();
+		$this->fixture_rows = array();
 		foreach ( BracketEngine::build( array( 11, 12, 13, 14 ), 'abc123' ) as $i => $fixture ) {
 			$rows[] = array(
 				'id'             => (string) ( 100 + $i ),
@@ -89,6 +97,7 @@ final class DrawServiceTest extends TestCase {
 				'winner_team_id' => null,
 			);
 		}
+		$this->fixture_rows = $rows;
 		$this->db->when( '/FROM wp_cgc_teams t/', array_slice( $teams, 0, $still_entered ) )->when( '/FROM wp_cgc_matches WHERE group_id/', $rows );
 	}
 
@@ -161,11 +170,12 @@ final class DrawServiceTest extends TestCase {
 		$this->assertSame( 'cgc_draw_changed', $stale->get_error_code() );
 		$this->assertSame( array(), $this->db->inserts );
 
-		$revision = DrawService::revision( self::GROUP );
+		$revision = DrawService::fixtures_revision( $this->fixture_rows );
 		$this->assertNotSame( '', $revision );
 		$done = DrawService::publish( self::GROUP, $revision );
 		$this->assertIsArray( $done );
 		$this->assertNotEmpty( $this->db->matching( '/^UPDATE wp_cgc_groups SET draw_published_at/' ) );
+		$this->assertNotEmpty( $this->db->matching( '/FROM wp_cgc_teams t.*FOR UPDATE/s' ), 'The teams are locked while the draw is published, so none can be refunded half way.' );
 		$this->assertSame( 'draw.publish', $this->db->inserts[0][1]['action'] );
 	}
 

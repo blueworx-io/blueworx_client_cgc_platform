@@ -32,14 +32,85 @@ final class ChampionshipSetup {
 	public static function ensure( int $tournament_id, int $tenant_id = 1 ): bool {
 		// Two requests upgrading at once must not both add the same stage or region: the tables have no unique key for them.
 		$lock = 'cgc_template_' . $tenant_id . '_' . $tournament_id;
-		if ( ! Db::lock( $lock ) ) {
-			return false;
+		$mode = self::acquire( $lock );
+		if ( '' === $mode ) {
+			return false; // Another request is writing it. The install tries again later.
 		}
 		try {
 			return self::write( $tournament_id, $tenant_id );
 		} finally {
-			Db::unlock( $lock );
+			self::release( $lock, $mode );
 		}
+	}
+
+	/**
+	 * Takes the lock: a database lock where the server has them, otherwise a claim in the options table
+	 * (a plain INSERT on the unique option name, so only one request wins). SQLite has no named locks,
+	 * and some hosts refuse them, so both use the claim.
+	 *
+	 * @param string $name Lock name.
+	 * @return string 'db', 'option', or '' when someone else holds it.
+	 */
+	private static function acquire( string $name ): string {
+		if ( ! Db::is_sqlite() ) {
+			if ( Db::lock( $name ) ) {
+				return 'db';
+			}
+			if ( '' === Db::lock_failure() ) {
+				return ''; // The server answered: another request holds it.
+			}
+		}
+		global $wpdb;
+
+		$key      = 'cgc_lock_' . substr( md5( $name ), 0, 20 );
+		$suppress = $wpdb->suppress_errors( true );
+		$got      = 1 === $wpdb->insert(
+			$wpdb->options,
+			array(
+				'option_name'  => $key,
+				'option_value' => (string) time(),
+				'autoload'     => 'no',
+			)
+		);
+		if ( ! $got ) {
+			// A claim older than two minutes was left by a request that died: take it over.
+			$held = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $key ) );
+			if ( is_string( $held ) && time() - (int) $held > 120 ) {
+				$wpdb->delete(
+					$wpdb->options,
+					array(
+						'option_name'  => $key,
+						'option_value' => $held,
+					)
+				);
+				$got = 1 === $wpdb->insert(
+					$wpdb->options,
+					array(
+						'option_name'  => $key,
+						'option_value' => (string) time(),
+						'autoload'     => 'no',
+					)
+				);
+			}
+		}
+		$wpdb->suppress_errors( $suppress );
+		return $got ? 'option' : '';
+	}
+
+	/**
+	 * Lets go of the lock taken by acquire().
+	 *
+	 * @param string $name Lock name.
+	 * @param string $mode 'db' or 'option'.
+	 */
+	private static function release( string $name, string $mode ): void {
+		if ( 'db' === $mode ) {
+			Db::unlock( $name );
+			return;
+		}
+		global $wpdb;
+
+		$wpdb->delete( $wpdb->options, array( 'option_name' => 'cgc_lock_' . substr( md5( $name ), 0, 20 ) ) );
 	}
 
 	/**
