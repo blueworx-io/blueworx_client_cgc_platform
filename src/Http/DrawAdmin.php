@@ -172,10 +172,12 @@ final class DrawAdmin {
 		$teams = GroupService::teams( $group_id );
 		$count = count( $teams );
 		// The group row is read straight before the fixtures, and the Publish button is tied to both.
-		$current   = GroupService::get( $group_id ) ?? $group;
-		$fixtures  = DrawService::fixtures( $group_id );
-		$revision  = DrawService::fixtures_revision( $fixtures, (string) $current['draw_seed'], (string) $current['bye_policy'] );
-		$published = (bool) $group['published'];
+		$current  = GroupService::get( $group_id ) ?? $group;
+		$fixtures = DrawService::fixtures( $group_id );
+		$revision = DrawService::fixtures_revision( $fixtures, (string) $current['draw_seed'], (string) $current['bye_policy'] );
+		// Everything shown below (policy, warnings, seed, status) comes from that same read, so the page matches what Publish will check.
+		$group     = array_merge( $group, array_intersect_key( $current, array_flip( array( 'draw_seed', 'seeding_method', 'bye_policy', 'draw_published_at' ) ) ) );
+		$published = ! empty( $current['draw_published_at'] );
 		$drawn     = array() !== $fixtures;
 		$sizes     = BracketEngine::sizes( max( 2, $count ) );
 		$policy    = (string) $group['bye_policy'];

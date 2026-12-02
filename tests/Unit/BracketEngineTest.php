@@ -356,8 +356,10 @@ final class BracketEngineTest extends TestCase {
 		// A lone team left over would be alone in a group of one: the pool is shared out evenly, so every team can play.
 		$this->assertSame( array( 33, 32 ), BracketEngine::group_sizes( 65 ) );
 		$this->assertSame( array( 17 ), BracketEngine::group_sizes( 17 ) );
-		$this->assertSame( array( 43, 43, 43 ), BracketEngine::group_sizes( 129 ) );
-		$this->assertSame( array( 1 ), BracketEngine::group_sizes( 1 ) );
+		$this->assertSame( array( 64, 33, 32 ), BracketEngine::group_sizes( 129 ), 'The full groups before the last one stay publishable.' );
+		$this->assertSame( array( 64, 17 ), BracketEngine::group_sizes( 81 ) );
+		$this->assertSame( array( 64, 64, 33, 32 ), BracketEngine::group_sizes( 193 ) );
+		$this->assertSame( array(), BracketEngine::group_sizes( 1 ), 'A pool of one team makes no group: the team stays unassigned.' );
 		foreach ( array( 17, 33, 65, 81, 129, 193 ) as $n ) {
 			$this->assertSame( $n, array_sum( BracketEngine::group_sizes( $n ) ), "n=$n: every team is placed" );
 			$this->assertNotContains( 1, BracketEngine::group_sizes( $n ), "n=$n: nobody is alone" );

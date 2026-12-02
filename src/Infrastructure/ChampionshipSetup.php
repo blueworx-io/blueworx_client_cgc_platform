@@ -23,6 +23,12 @@ use CGC\Championship\Domain\Championship\ChampionshipTemplate;
 final class ChampionshipSetup {
 
 	/**
+	 * How long a setup claim holds before it counts as left behind by a request that died. Far longer
+	 * than any PHP time limit, so a request still writing never loses its claim.
+	 */
+	private const CLAIM_SECONDS = 900;
+
+	/**
 	 * Makes sure a tournament has the whole template.
 	 *
 	 * @param int $tournament_id Tournament id.
@@ -58,9 +64,9 @@ final class ChampionshipSetup {
 		$suppress = $wpdb->suppress_errors( true );
 		$got      = self::insert_claim( $name, $token );
 		if ( ! $got ) {
-			// A claim older than two minutes was left by a request that died: take it over.
+			// A claim older than CLAIM_SECONDS was left by a request that died: take it over.
 			$held = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $name ) );
-			if ( is_string( $held ) && time() - (int) $held > 120 ) {
+			if ( is_string( $held ) && time() - (int) $held > self::CLAIM_SECONDS ) {
 				$wpdb->delete(
 					$wpdb->options,
 					array(
