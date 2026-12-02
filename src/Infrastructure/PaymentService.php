@@ -343,8 +343,15 @@ final class PaymentService {
 		}
 		self::release( $payment_id );
 
-		$row                   = self::get( $payment_id, $tenant_id ) ?? $payment;
-		$row['team_withdrawn'] = $withdrew;
+		// A team that left is taken out of its draw: a draft draw is cleared, and in a published draw its opponents win by walkover.
+		$resolved = $withdrew ? DrawService::resolve_withdrawal( $team_id, $tenant_id ) : array();
+		if ( $withdrew && is_wp_error( $resolved ) ) {
+			AuditLogger::log( 'draw.withdrawal_unresolved', 'team', $team_id, $resolved->get_error_message(), array(), array( 'payment_id' => $payment_id ), $tenant_id );
+		}
+
+		$row                      = self::get( $payment_id, $tenant_id ) ?? $payment;
+		$row['team_withdrawn']    = $withdrew;
+		$row['fixtures_resolved'] = ! is_wp_error( $resolved );
 		return $row;
 	}
 

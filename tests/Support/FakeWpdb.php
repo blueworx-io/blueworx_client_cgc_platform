@@ -23,6 +23,20 @@ class FakeWpdb {
 	public string $prefix = 'wp_';
 
 	/**
+	 * Name of the options table, like wpdb's.
+	 *
+	 * @var string
+	 */
+	public string $options = 'wp_options';
+
+	/**
+	 * Name of the users table, like wpdb's.
+	 *
+	 * @var string
+	 */
+	public string $users = 'wp_users';
+
+	/**
 	 * Database name.
 	 *
 	 * @var string
@@ -56,6 +70,20 @@ class FakeWpdb {
 	 * @var list<string>
 	 */
 	public array $log = array();
+
+	/**
+	 * Every insert: table and row, in order.
+	 *
+	 * @var list<array{0: string, 1: array<string, mixed>}>
+	 */
+	public array $inserts = array();
+
+	/**
+	 * Every update: table, values and match, in order.
+	 *
+	 * @var list<array{0: string, 1: array<string, mixed>, 2: array<string, mixed>}>
+	 */
+	public array $updates = array();
 
 	/**
 	 * Rules: pattern, answer and whether the statement fails.
@@ -249,8 +277,8 @@ class FakeWpdb {
 	 * @param array<string, mixed> $data  Row.
 	 */
 	public function insert( string $table, array $data ): int|false {
-		unset( $data );
-		$answer = $this->run( 'INSERT INTO ' . $table, 1, false );
+		$this->inserts[] = array( $table, $data );
+		$answer          = $this->run( 'INSERT INTO ' . $table, 1, false );
 		if ( false !== $answer ) {
 			++$this->insert_id;
 		}
@@ -265,7 +293,7 @@ class FakeWpdb {
 	 * @param array<string, mixed> $where Match.
 	 */
 	public function update( string $table, array $data, array $where ): int|false {
-		unset( $data, $where );
+		$this->updates[] = array( $table, $data, $where );
 		return $this->run( 'UPDATE ' . $table, 1, false ); // @phpstan-ignore-line
 	}
 

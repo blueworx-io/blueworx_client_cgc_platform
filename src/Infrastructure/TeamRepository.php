@@ -510,6 +510,45 @@ final class TeamRepository {
 	}
 
 	/**
+	 * Locks the member and player rows the entry rules are read from, until the open transaction ends,
+	 * so a player cannot lose a verified handicap between the check and the save.
+	 *
+	 * @param array<int, int> $team_ids Teams.
+	 * @param int             $tenant_id Tenant.
+	 * @return bool False when the database failed.
+	 */
+	public static function lock_roster( array $team_ids, int $tenant_id = 1 ): bool {
+		global $wpdb;
+
+		if ( array() === $team_ids ) {
+			return true;
+		}
+		$members = Schema::table( 'team_members' );
+		$players = Schema::table( 'players' );
+		$list    = implode( ',', array_map( 'intval', $team_ids ) );
+		$wpdb->get_results( $wpdb->prepare( "SELECT m.id, p.id AS player FROM {$members} m LEFT JOIN {$players} p ON p.id = m.player_id WHERE m.team_id IN ( {$list} ) AND m.tenant_id = %d FOR UPDATE", $tenant_id ) );
+		return ! Db::last_query_failed();
+	}
+
+	/**
+	 * Whether a team still qualifies to play: a verified captain and second player, and a roster that
+	 * follows the entry rules. Approval, the approval recheck and publishing a draw all ask this.
+	 *
+	 * @param int $team_id   Team.
+	 * @param int $tenant_id Tenant.
+	 */
+	public static function meets_entry_rules( int $team_id, int $tenant_id = 1 ): bool {
+		$members  = self::members( $team_id, true, $tenant_id );
+		$verified = 0;
+		foreach ( $members as $member ) {
+			if ( Eligibility::ROLE_RESERVE !== $member['role'] && PlayerRepository::VERIFIED === $member['verification_status'] ) {
+				++$verified;
+			}
+		}
+		return $verified >= 2 && array() === self::roster_issues( $team_id, $tenant_id, $members );
+	}
+
+	/**
 	 * Puts an approved team back to paid when it no longer qualifies: it needs a verified captain and
 	 * second player and a roster that follows the entry rules. The change is audited. Call it after
 	 * anything that changes the roster or a member's verification or details.
@@ -525,14 +564,7 @@ final class TeamRepository {
 		if ( null === $team || self::APPROVED !== $team['status'] ) {
 			return false;
 		}
-		$members  = self::members( $team_id, true, $tenant_id );
-		$verified = 0;
-		foreach ( $members as $member ) {
-			if ( Eligibility::ROLE_RESERVE !== $member['role'] && PlayerRepository::VERIFIED === $member['verification_status'] ) {
-				++$verified;
-			}
-		}
-		if ( $verified >= 2 && array() === self::roster_issues( $team_id, $tenant_id, $members ) ) {
+		if ( self::meets_entry_rules( $team_id, $tenant_id ) ) {
 			return false;
 		}
 		$changed = $wpdb->update(

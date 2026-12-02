@@ -564,6 +564,125 @@ add_action( 'init', function () {
 	}
 	wp_send_json( $out );
 } );
+
+// M3: seeds entered teams for the group builder and reads back groups, fixtures and audit rows.
+add_action( 'init', function () {
+	if ( ! isset( $_GET['cgc_test_m3'] ) || ! current_user_can( 'manage_options' ) || ! class_exists( \CGC\Championship\Infrastructure\GroupService::class ) ) {
+		return;
+	}
+	global $wpdb;
+	$p    = $wpdb->prefix . 'cgc_';
+	$mode = sanitize_key( wp_unslash( $_GET['cgc_test_m3'] ) );
+	$out  = array();
+
+	if ( 'seed' === $mode ) {
+		// Teams from earlier specs leave the championship, so only this run's teams are grouped.
+		$tid = \CGC\Championship\Infrastructure\TournamentRepository::default_id();
+		$wpdb->query( $wpdb->prepare( "UPDATE {$p}teams SET status = 'withdrawn', group_id = NULL, seed = NULL WHERE tournament_id = %d AND status IN ( 'approved', 'active' )", $tid ) );
+		// A site used by an earlier run may hold published draws, which lock the groups: start from none.
+		foreach ( array( 'matches', 'rounds', 'groups' ) as $table ) {
+			$wpdb->query( $wpdb->prepare( "DELETE FROM {$p}{$table} WHERE stage_id IN ( SELECT id FROM {$p}stages WHERE tournament_id = %d )", $tid ) );
+		}
+		$now = gmdate( 'Y-m-d H:i:s' );
+		foreach ( array( 'United Kingdom' => absint( $_GET['uk'] ?? 64 ), 'Ireland' => absint( $_GET['ireland'] ?? 3 ), 'Australia' => absint( $_GET['australia'] ?? 5 ) ) as $country => $count ) {
+			$location = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}locations WHERE tournament_id = %d AND country = %s ORDER BY id ASC LIMIT 1", $tid, $country ) );
+			for ( $i = 1; $i <= $count; $i++ ) {
+				$wpdb->insert( $p . 'teams', array( 'tenant_id' => 1, 'created_at' => $now, 'updated_at' => $now, 'tournament_id' => $tid, 'name' => sprintf( 'E2E %s %02d', $country, $i ), 'captain_player_id' => 0, 'location_id' => $location, 'status' => 'approved', 'route' => 'main' ) );
+				// Publishing checks the entry rules: each team has a verified captain and second player.
+				$team_id = (int) $wpdb->insert_id;
+				foreach ( array( 'captain', 'player2' ) as $role ) {
+					$wpdb->insert( $p . 'players', array( 'tenant_id' => 1, 'created_at' => $now, 'updated_at' => $now, 'user_id' => 9000000 + $team_id * 2 + ( 'captain' === $role ? 0 : 1 ), 'display_name' => 'E2E player ' . $team_id . ' ' . $role, 'dob' => '1990-01-01', 'governing_body' => 'WHS', 'handicap_index' => 10, 'verification_status' => 'verified' ) );
+					$player_id = (int) $wpdb->insert_id;
+					$wpdb->insert( $p . 'team_members', array( 'tenant_id' => 1, 'created_at' => $now, 'updated_at' => $now, 'tournament_id' => $tid, 'team_id' => $team_id, 'player_id' => $player_id, 'active_player_id' => $player_id, 'role' => $role, 'invite_status' => 'accepted', 'joined_at' => $now ) );
+				}
+			}
+		}
+		$out = array( 'tournament_id' => $tid );
+	} elseif ( 'structure' === $mode ) {
+		$tid    = \CGC\Championship\Infrastructure\TournamentRepository::default_id();
+		$out    = array(
+			'stages'  => $wpdb->get_results( $wpdb->prepare( "SELECT seq, type, starts_at, ends_at FROM {$p}stages WHERE tournament_id = %d ORDER BY seq ASC", $tid ), ARRAY_A ),
+			'regions' => $wpdb->get_results( $wpdb->prepare( "SELECT r.name, r.kind, c.name AS venue, v.event_date FROM {$p}regions r LEFT JOIN {$p}venues v ON v.id = r.regional_final_venue_id LEFT JOIN {$p}courses c ON c.id = v.course_id WHERE r.tournament_id = %d ORDER BY r.id ASC", $tid ), ARRAY_A ),
+			'db_version' => get_option( 'cgc_db_version' ),
+		);
+	} elseif ( 'group' === $mode ) {
+		$gid     = absint( $_GET['id'] ?? 0 );
+		$group   = $wpdb->get_row( $wpdb->prepare( "SELECT id, name, draw_seed, draw_published_at, seeding_method, bye_policy, bracket_size FROM {$p}groups WHERE id = %d", $gid ), ARRAY_A );
+		$counts  = $wpdb->get_results( $wpdb->prepare( "SELECT bracket, COUNT(*) AS n FROM {$p}matches WHERE group_id = %d GROUP BY bracket", $gid ), ARRAY_A );
+		$seeds   = $wpdb->get_results( $wpdb->prepare( "SELECT id, seed FROM {$p}teams WHERE group_id = %d AND status IN ( 'approved', 'active' ) ORDER BY seed ASC", $gid ), ARRAY_A );
+		$slot_of = static function ( $seed ) use ( $wpdb, $p, $gid, $seeds ) {
+			$team = 0;
+			foreach ( $seeds as $row ) {
+				if ( (int) $row['seed'] === $seed ) {
+					$team = (int) $row['id'];
+				}
+			}
+			return (int) $wpdb->get_var( $wpdb->prepare( "SELECT slot FROM {$p}matches WHERE group_id = %d AND bracket = 'main' AND round_no = 1 AND ( team_a_id = %d OR team_b_id = %d )", $gid, $team, $team ) );
+		};
+		$byes    = $wpdb->get_results( $wpdb->prepare( "SELECT team_a_id, status, winner_team_id FROM {$p}matches WHERE group_id = %d AND status = 'bye'", $gid ), ARRAY_A );
+		$bye_seed = array();
+		foreach ( $byes as $bye ) {
+			foreach ( $seeds as $row ) {
+				if ( (int) $row['id'] === (int) $bye['team_a_id'] ) {
+					$bye_seed[] = (int) $row['seed'];
+				}
+			}
+		}
+		sort( $bye_seed );
+		$linked  = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$p}matches WHERE group_id = %d AND next_match_id IS NOT NULL", $gid ) );
+		$loser   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$p}matches WHERE group_id = %d AND loser_next_match_id IS NOT NULL", $gid ) );
+		$status  = $wpdb->get_results( $wpdb->prepare( "SELECT status, COUNT(*) AS n FROM {$p}matches WHERE group_id = %d GROUP BY status", $gid ), ARRAY_A );
+		$out     = array(
+			'group'     => $group,
+			'counts'    => array_column( $counts, 'n', 'bracket' ),
+			'seeds'     => array_map( 'intval', array_column( $seeds, 'seed' ) ),
+			'seed1_slot' => $slot_of( 1 ),
+			'seed2_slot' => $slot_of( 2 ),
+			'bye_seeds' => $bye_seed,
+			'linked'    => $linked,
+			'loser_linked' => $loser,
+			'statuses'  => array_column( $status, 'n', 'status' ),
+			'swaps'     => (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$p}audit_log WHERE action = 'draw.swap' AND entity_type = 'group' AND entity_id = %d", $gid ) ),
+			'publishes' => (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$p}audit_log WHERE action = 'draw.publish' AND entity_type = 'group' AND entity_id = %d", $gid ) ),
+		);
+	} elseif ( 'team_group' === $mode ) {
+		$out = $wpdb->get_row( $wpdb->prepare( "SELECT id, group_id FROM {$p}teams WHERE name = %s ORDER BY id DESC LIMIT 1", sanitize_text_field( wp_unslash( $_GET['name'] ?? '' ) ) ), ARRAY_A );
+		$out['moves'] = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$p}audit_log WHERE action = 'group.move_team' AND entity_type = 'team' AND entity_id = %d", $out['id'] ?? 0 ) );
+	} elseif ( 'add_teams' === $mode ) {
+		// Late entries: entered UK teams that are in no group, each with a verified captain and second player.
+		$tid      = \CGC\Championship\Infrastructure\TournamentRepository::default_id();
+		$now      = gmdate( 'Y-m-d H:i:s' );
+		$location = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}locations WHERE tournament_id = %d AND country = 'United Kingdom' ORDER BY id ASC LIMIT 1", $tid ) );
+		$added    = 0;
+		for ( $i = 1; $i <= absint( $_GET['count'] ?? 2 ); $i++ ) {
+			$wpdb->insert( $p . 'teams', array( 'tenant_id' => 1, 'created_at' => $now, 'updated_at' => $now, 'tournament_id' => $tid, 'name' => sprintf( 'E2E Late %02d', $i ), 'captain_player_id' => 0, 'location_id' => $location, 'status' => 'approved', 'route' => 'main' ) );
+			$team_id = (int) $wpdb->insert_id;
+			foreach ( array( 'captain', 'player2' ) as $role ) {
+				$wpdb->insert( $p . 'players', array( 'tenant_id' => 1, 'created_at' => $now, 'updated_at' => $now, 'user_id' => 9500000 + $team_id * 2 + ( 'captain' === $role ? 0 : 1 ), 'display_name' => 'E2E late ' . $team_id . ' ' . $role, 'dob' => '1990-01-01', 'governing_body' => 'WHS', 'handicap_index' => 10, 'verification_status' => 'verified' ) );
+				$player_id = (int) $wpdb->insert_id;
+				$wpdb->insert( $p . 'team_members', array( 'tenant_id' => 1, 'created_at' => $now, 'updated_at' => $now, 'tournament_id' => $tid, 'team_id' => $team_id, 'player_id' => $player_id, 'active_player_id' => $player_id, 'role' => $role, 'invite_status' => 'accepted', 'joined_at' => $now ) );
+			}
+			++$added;
+		}
+		$out = array( 'added' => $added );
+	} elseif ( 'withdraw_first' === $mode ) {
+		// Withdraws team A of the first open Round 1 match of a group, the way a refund does, and reads back what became of the fixtures.
+		$gid   = absint( $_GET['id'] ?? 0 );
+		$match = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$p}matches WHERE group_id = %d AND bracket = 'main' AND round_no = 1 AND status = %s ORDER BY slot ASC LIMIT 1", $gid, sanitize_key( wp_unslash( $_GET['status'] ?? 'open' ) ) ), ARRAY_A );
+		\CGC\Championship\Infrastructure\TeamRepository::withdraw( (int) $match['team_a_id'] );
+		$resolved = empty( $_GET['raw'] ) ? \CGC\Championship\Infrastructure\DrawService::resolve_withdrawal( (int) $match['team_a_id'] ) : array();
+		$after    = $wpdb->get_row( $wpdb->prepare( "SELECT status, winner_team_id, loser_team_id, result_method FROM {$p}matches WHERE id = %d", $match['id'] ), ARRAY_A );
+		$next     = $wpdb->get_row( $wpdb->prepare( "SELECT team_a_id, team_b_id, status FROM {$p}matches WHERE id = %d", $match['next_match_id'] ), ARRAY_A );
+		$out      = array(
+			'resolved' => is_wp_error( $resolved ) ? $resolved->get_error_code() : $resolved,
+			'before'   => array( 'team_a_id' => $match['team_a_id'], 'team_b_id' => $match['team_b_id'] ),
+			'after'    => $after,
+			'next'     => $next,
+			'audit'    => (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$p}audit_log WHERE action = 'draw.withdrawal' AND entity_type = 'team' AND entity_id = %d", $match['team_a_id'] ) ),
+		);
+	}
+	wp_send_json( $out );
+} );
 `;
 
 // The plugin folder the test site really loads (the site may link or copy it).

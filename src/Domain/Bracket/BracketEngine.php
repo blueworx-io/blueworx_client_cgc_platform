@@ -1,0 +1,415 @@
+<?php
+/**
+ * Bracket engine: seeding, byes and the pre-linked Main and 2nd Chance brackets.
+ *
+ * @package CGC\Championship
+ */
+
+declare(strict_types=1);
+
+namespace CGC\Championship\Domain\Bracket;
+
+/**
+ * Pure rules, no database (BUILD_BRIEF section 6). A group of n teams gets a Main Bracket of
+ * log2(P) rounds, where P is n rounded up to a power of two, and a 2nd Chance Bracket one round
+ * shorter. A full 64-team group has 63 Main and 31 2nd Chance fixtures: 94.
+ *
+ * A fixture is an array with: key ("M-1-5"), bracket (main or second_chance), round, slot, seed_a,
+ * seed_b (Main Round 1 only), team_a, team_b, home_team, status (bye or pending), next and
+ * loser_next (each null or bracket, round, slot, side). Sides are "a" and "b".
+ */
+final class BracketEngine {
+
+	public const MAIN          = 'main';
+	public const SECOND_CHANCE = 'second_chance';
+
+	public const MAX_SIZE = 64;
+
+	/**
+	 * The group sizes the default bye policy publishes (BUILD_BRIEF section 6).
+	 *
+	 * @var array<int, int>
+	 */
+	public const EXACT_SIZES = array( 64, 32, 16 );
+
+	public const POLICY_EXACT_SIZE = 'exact_size';
+	public const POLICY_LATE_ENTRY = 'late_entry';
+	public const POLICY_R1_ONLY    = 'r1_losers_only';
+
+	public const SEED_RANDOM         = 'random';
+	public const SEED_COMBINED_INDEX = 'combined_index';
+	public const SEED_MANUAL         = 'manual';
+
+	/**
+	 * Smallest power of two that is at least $n.
+	 *
+	 * @param int $n Number of teams.
+	 */
+	public static function next_pow2( int $n ): int {
+		$p = 1;
+		while ( $p < $n ) {
+			$p *= 2;
+		}
+		return $p;
+	}
+
+	/**
+	 * Whether a number is a power of two.
+	 *
+	 * @param int $n Number.
+	 */
+	public static function is_pow2( int $n ): bool {
+		return $n > 0 && 0 === ( $n & ( $n - 1 ) );
+	}
+
+	/**
+	 * Standard seed order: consecutive pairs are the Round 1 matches, and seeds 1 and 2 can only meet in the final.
+	 *
+	 * @param int $p Bracket size, a power of two.
+	 * @return list<int>
+	 */
+	public static function seed_order( int $p ): array {
+		$order = array( 1 );
+		$size  = 1;
+		while ( $size < $p ) {
+			$size *= 2;
+			$next  = array();
+			foreach ( $order as $seed ) {
+				$next[] = $seed;
+				$next[] = $size + 1 - $seed;
+			}
+			$order = $next;
+		}
+		return $order;
+	}
+
+	/**
+	 * Sizes for a group of n teams.
+	 *
+	 * @param int $n Number of teams.
+	 * @return array{bracket_size: int, byes: int, main_rounds: int, second_chance_rounds: int}
+	 */
+	public static function sizes( int $n ): array {
+		$p      = self::next_pow2( max( 2, $n ) );
+		$rounds = (int) round( log( $p, 2 ) );
+		return array(
+			'bracket_size'         => $p,
+			'byes'                 => $p - $n,
+			'main_rounds'          => $rounds,
+			'second_chance_rounds' => max( 0, $rounds - 1 ),
+		);
+	}
+
+	/**
+	 * The seeds that skip Round 1: seeds 1 to b.
+	 *
+	 * @param int $n Number of teams.
+	 * @return list<int>
+	 */
+	public static function bye_seeds( int $n ): array {
+		$byes = self::sizes( $n )['byes'];
+		return $byes > 0 ? range( 1, $byes ) : array();
+	}
+
+	/**
+	 * Every fixture of a group of n teams, pre-linked, with seeds in place of teams.
+	 *
+	 * @param int $n Number of teams, 2 to 64.
+	 * @return list<array<string, mixed>>
+	 */
+	public static function structure( int $n ): array {
+		$sizes       = self::sizes( $n );
+		$order       = self::seed_order( $sizes['bracket_size'] );
+		$main_rounds = $sizes['main_rounds'];
+		$sc_rounds   = $sizes['second_chance_rounds'];
+		$fixtures    = array();
+
+		for ( $round = 1; $round <= $main_rounds; $round++ ) {
+			$count = intdiv( $sizes['bracket_size'], 2 ** $round );
+			for ( $slot = 1; $slot <= $count; $slot++ ) {
+				$seed_a = null;
+				$seed_b = null;
+				if ( 1 === $round ) {
+					$seed_a = $order[ 2 * $slot - 2 ];
+					$seed_b = $order[ 2 * $slot - 1 ];
+					if ( $seed_b > $n ) {
+						$seed_b = null; // A bye: only seeds above n are missing, and they are always the second of a pair.
+					}
+				}
+				$fixtures[] = array(
+					'key'        => self::key( self::MAIN, $round, $slot ),
+					'bracket'    => self::MAIN,
+					'round'      => $round,
+					'slot'       => $slot,
+					'seed_a'     => $seed_a,
+					'seed_b'     => $seed_b,
+					'team_a'     => null,
+					'team_b'     => null,
+					'home_team'  => null,
+					'status'     => 1 === $round && null === $seed_b ? 'bye' : 'pending',
+					'next'       => $round < $main_rounds ? self::link( self::MAIN, $round + 1, $slot ) : null,
+					// Round 1 losers drop to 2nd Chance: match i goes to 2nd Chance Round 1 match ceil(i/2), side a for odd i.
+					'loser_next' => 1 === $round && $sc_rounds > 0 ? self::link( self::SECOND_CHANCE, 1, $slot ) : null,
+				);
+			}
+		}
+
+		for ( $round = 1; $round <= $sc_rounds; $round++ ) {
+			$count = intdiv( $sizes['bracket_size'], 2 ** ( $round + 1 ) );
+			for ( $slot = 1; $slot <= $count; $slot++ ) {
+				$fixtures[] = array(
+					'key'        => self::key( self::SECOND_CHANCE, $round, $slot ),
+					'bracket'    => self::SECOND_CHANCE,
+					'round'      => $round,
+					'slot'       => $slot,
+					'seed_a'     => null,
+					'seed_b'     => null,
+					'team_a'     => null,
+					'team_b'     => null,
+					'home_team'  => null,
+					'status'     => 'pending',
+					'next'       => $round < $sc_rounds ? self::link( self::SECOND_CHANCE, $round + 1, $slot ) : null,
+					'loser_next' => null,
+				);
+			}
+		}
+		return $fixtures;
+	}
+
+	/**
+	 * Fixtures with teams in place. A bye team is already in Round 2. Round 1 home teams are random
+	 * but come from the draw seed, so the same seed gives the same draw.
+	 *
+	 * @param array<int, int> $team_ids_by_seed Team ids: the first is seed 1.
+	 * @param string          $draw_seed        Seed text stored with the draw.
+	 * @return list<array<string, mixed>>
+	 */
+	public static function build( array $team_ids_by_seed, string $draw_seed ): array {
+		$team_ids_by_seed = array_values( $team_ids_by_seed );
+		$fixtures         = self::structure( count( $team_ids_by_seed ) );
+		$index            = array();
+		foreach ( $fixtures as $i => $fixture ) {
+			$index[ $fixture['key'] ] = $i;
+		}
+
+		foreach ( $fixtures as $i => $fixture ) {
+			if ( self::MAIN !== $fixture['bracket'] || 1 !== $fixture['round'] ) {
+				continue;
+			}
+			$fixture['team_a'] = $team_ids_by_seed[ (int) $fixture['seed_a'] - 1 ];
+			$fixture['team_b'] = null === $fixture['seed_b'] ? null : $team_ids_by_seed[ (int) $fixture['seed_b'] - 1 ];
+			if ( null !== $fixture['team_b'] ) {
+				$side                 = ( new SeededRandom( $draw_seed . ':home:' . $fixture['slot'] ) )->between( 0, 1 );
+				$fixture['home_team'] = 0 === $side ? $fixture['team_a'] : $fixture['team_b'];
+			}
+			$fixtures[ $i ] = $fixture;
+		}
+
+		// A bye team goes straight into its Round 2 slot.
+		foreach ( $fixtures as $fixture ) {
+			if ( 'bye' !== $fixture['status'] || null === $fixture['next'] ) {
+				continue;
+			}
+			$target = $index[ self::key( $fixture['next']['bracket'], $fixture['next']['round'], $fixture['next']['slot'] ) ];
+			$column = 'a' === $fixture['next']['side'] ? 'team_a' : 'team_b';
+
+			$fixtures[ $target ][ $column ] = $fixture['team_a'];
+		}
+
+		// Two bye teams meeting in Round 2 both finished at the same time (BUILD_BRIEF section 6): home is random.
+		foreach ( $fixtures as $i => $fixture ) {
+			if ( 1 !== $fixture['round'] && null !== $fixture['team_a'] && null !== $fixture['team_b'] ) {
+				$side                        = ( new SeededRandom( $draw_seed . ':home:' . $fixture['key'] ) )->between( 0, 1 );
+				$fixtures[ $i ]['home_team'] = 0 === $side ? $fixture['team_a'] : $fixture['team_b'];
+			}
+		}
+		return $fixtures;
+	}
+
+	/**
+	 * Puts teams in seed order. Returns team ids, the first being seed 1.
+	 *
+	 * @param list<array{id: int, combined_index: float|null}> $teams  Teams of the group.
+	 * @param string                                           $method random, combined_index or manual.
+	 * @param string                                           $seed   Seed text (random method).
+	 * @param array<int, int>                                  $manual Team ids in the organiser's order (manual method).
+	 * @return list<int>
+	 */
+	public static function order_teams( array $teams, string $method, string $seed, array $manual = array() ): array {
+		$by_id = array();
+		foreach ( $teams as $team ) {
+			$by_id[ $team['id'] ] = $team['combined_index'];
+		}
+		$ids = array_keys( $by_id );
+		sort( $ids );
+
+		if ( self::SEED_COMBINED_INDEX === $method ) {
+			// The lowest combined handicap index is the strongest. A team with no index goes last.
+			usort(
+				$ids,
+				static function ( int $a, int $b ) use ( $by_id ): int {
+					$index_a = $by_id[ $a ] ?? PHP_FLOAT_MAX;
+					$index_b = $by_id[ $b ] ?? PHP_FLOAT_MAX;
+					return array( $index_a, $a ) <=> array( $index_b, $b );
+				}
+			);
+			return $ids;
+		}
+		if ( self::SEED_MANUAL === $method ) {
+			$ordered = array();
+			foreach ( $manual as $id ) {
+				if ( array_key_exists( $id, $by_id ) && ! in_array( $id, $ordered, true ) ) {
+					$ordered[] = $id;
+				}
+			}
+			foreach ( $ids as $id ) {
+				if ( ! in_array( $id, $ordered, true ) ) {
+					$ordered[] = $id; // Anyone the organiser left out goes last.
+				}
+			}
+			return $ordered;
+		}
+		return ( new SeededRandom( $seed . ':shuffle' ) )->shuffle( $ids );
+	}
+
+	/**
+	 * Exchanges two teams' seeds.
+	 *
+	 * @param array<int, int> $order  Team ids by seed.
+	 * @param int             $team_a First team.
+	 * @param int             $team_b Second team.
+	 * @return list<int>|null The new order, or null when either team is not in the draw or they are the same team.
+	 */
+	public static function swap( array $order, int $team_a, int $team_b ): ?array {
+		$i = array_search( $team_a, $order, true );
+		$j = array_search( $team_b, $order, true );
+		if ( false === $i || false === $j || $i === $j ) {
+			return null;
+		}
+		$order[ $i ] = $team_b;
+		$order[ $j ] = $team_a;
+		return array_values( $order );
+	}
+
+	/**
+	 * Problems with a group's size, as codes with numbers. The screen turns them into sentences.
+	 *
+	 * @param int    $n      Number of teams.
+	 * @param string $policy exact_size, late_entry or r1_losers_only.
+	 * @return list<array{code: string, byes: int, reserved: int}>
+	 */
+	public static function warnings( int $n, string $policy ): array {
+		if ( $n < 2 ) {
+			return array(
+				array(
+					'code'     => 'too_small',
+					'byes'     => 0,
+					'reserved' => 0,
+				),
+			);
+		}
+		if ( $n > self::MAX_SIZE ) {
+			return array(
+				array(
+					'code'     => 'too_large',
+					'byes'     => 0,
+					'reserved' => 0,
+				),
+			);
+		}
+		$byes = self::sizes( $n )['byes'];
+		if ( 0 === $byes ) {
+			// A full bracket of 2, 4 or 8 is not one of the sizes the default policy publishes.
+			return self::POLICY_EXACT_SIZE === $policy && ! in_array( $n, self::EXACT_SIZES, true )
+				? array(
+					array(
+						'code'     => 'not_exact',
+						'byes'     => 0,
+						'reserved' => 0,
+					),
+				)
+				: array();
+		}
+		$reserved = intdiv( $byes, 2 );
+		$second   = match ( $policy ) {
+			self::POLICY_LATE_ENTRY => 'overflow',
+			self::POLICY_R1_ONLY => 'guarantee',
+			default => 'not_exact',
+		};
+		return array(
+			array(
+				'code'     => 'byes',
+				'byes'     => $byes,
+				'reserved' => $reserved,
+			),
+			array(
+				'code'     => $second,
+				'byes'     => $byes,
+				'reserved' => $reserved,
+			),
+		);
+	}
+
+	/**
+	 * Whether a group of this size can be published under a bye policy. The default policy
+	 * publishes only groups of 64, 32 or 16; the other two accept byes.
+	 *
+	 * @param int    $n      Number of teams.
+	 * @param string $policy Bye policy.
+	 */
+	public static function can_publish( int $n, string $policy ): bool {
+		if ( $n < 2 || $n > self::MAX_SIZE ) {
+			return false;
+		}
+		return in_array( $n, self::EXACT_SIZES, true ) || self::POLICY_EXACT_SIZE !== $policy;
+	}
+
+	/**
+	 * Cuts a pool of teams into groups the default bye policy can publish: 64s first, then 32 and 16. Fewer than 16 teams, or any other rest of two or more, is one group that needs a decision. A single team left over is never merged into a full group, as that would break a group of 64, 32 or 16: it stays unassigned until more teams arrive (see GroupService::build_unassigned()). A pool of one team makes no group.
+	 *
+	 * @param int $teams Teams in the pool.
+	 * @return array<int, int> Group sizes, largest first.
+	 */
+	public static function group_sizes( int $teams ): array {
+		$sizes = array();
+		foreach ( self::EXACT_SIZES as $size ) {
+			while ( $teams >= $size ) {
+				$sizes[] = $size;
+				$teams  -= $size;
+			}
+		}
+		if ( $teams > 1 ) {
+			$sizes[] = $teams;
+		}
+		return $sizes;
+	}
+
+	/**
+	 * Fixture key.
+	 *
+	 * @param string $bracket Bracket.
+	 * @param int    $round   Round.
+	 * @param int    $slot    Slot.
+	 */
+	public static function key( string $bracket, int $round, int $slot ): string {
+		return ( self::MAIN === $bracket ? 'M' : 'S' ) . '-' . $round . '-' . $slot;
+	}
+
+	/**
+	 * Where a winner or loser goes: the match in the next round that slot $from feeds, and the
+	 * side (odd slots fill side a, even slots side b).
+	 *
+	 * @param string $bracket Bracket.
+	 * @param int    $round   Round.
+	 * @param int    $from    Slot of the match that feeds it.
+	 * @return array{bracket: string, round: int, slot: int, side: string}
+	 */
+	private static function link( string $bracket, int $round, int $from ): array {
+		return array(
+			'bracket' => $bracket,
+			'round'   => $round,
+			'slot'    => intdiv( $from + 1, 2 ),
+			'side'    => 1 === $from % 2 ? 'a' : 'b',
+		);
+	}
+}

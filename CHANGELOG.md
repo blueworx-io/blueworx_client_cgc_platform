@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.4
+
+- Review round 3 fix. Publishing now reads the team ids with a locking read that has no subquery and locks the roster before the team list (whose combined-index subquery is a plain read), so the entry check cannot use a snapshot older than the lock. Plugin version 0.4.4.
+
+## 0.4.3
+
+- Review round 2 fixes. An empty place nobody can still reach (a bye or a played match whose winner left, or a 2nd Chance place whose Main loser never arrives) now counts as forfeited, so the opponent gets a walkover; publishing locks the roster before its first plain read; the earlier finisher is home after a walkover and only an exact tie is random; Update the draw reports a failed read and says when nothing needed changing. Plugin version 0.4.3.
+
+## 0.4.2
+
+- Review round 1 fixes. A swap is refused when the group no longer matches its draw; publishing locks the member and player rows the entry rules read; a failed read while settling a withdrawal is reported, a draft that never held the team is kept, two withdrawn opponents are a double forfeit, and the earlier finisher is home after a walkover; the Draw screen has an Update the draw button for teams that left but are still in unplayed fixtures, and shows who won a walkover; the template setup returns failure (so the upgrade is tried again) when a stage update or the location lookup fails, and reuses a course or venue saved by an earlier try. Plugin version 0.4.2.
+
+## 0.4.1
+
+- Review fixes for M3 (one last round): publishing checks that every team still meets the entry rules and names the teams that do not; the Draw screen sizes its bye warnings from the draw being published and flags a group that changed after the draw; a refund that withdraws a team now removes its draft draw, or gives its opponents walkovers in a published draw (audited); the group builder no longer merges one leftover team into a full group, so a full group stays 64, 32 or 16 (the leftover waits under "Not in a group"); a swap keeps the home sides of an older draw; the template setup renews its claim while it runs; and teams that are in no group can form a new group after a draw is published (CGC > Groups). Plugin version 0.4.1.
+
+## 0.4.0
+
+- M3 Regions, groups and draw engine. The default tournament now has the four stages (group knockout, Regional Final, Group Final, Grand Final), the regions (South West, North West, Midlands, South East with their Regional Final venues, Europe and Rest of World) and the 2026 round date grid moved on to 2027. New CGC > Groups screen builds groups of up to 64 by location and lets an organiser drag teams between groups (each move is audited, with a Move to drop-down as well). New CGC > Draw screen seeds a group (random with a stored seed, combined index or manual), gives byes to seeds 1 to b, previews 63 Main and 31 2nd Chance pre-linked fixtures for a 64-team group, swaps two teams (audited, reason needed), and publishes. A draft draw can be run again; a published one cannot. New code: Domain/Bracket (BracketEngine, SeededRandom), Domain/Championship (ChampionshipTemplate), Infrastructure ChampionshipSetup, GroupService, DrawService and StructureTransaction, Http/DrawAdmin. CGC_DB_VERSION is 8 so existing sites add the template once (no table changed). Review fixes (same version): groups are cut into 64, 32 and 16 first; Rest of World cities with enough teams get their own groups; publishing checks the drawn teams are still entered and that the draft is the one that was checked; the default bye policy publishes only 64, 32 or 16; each group card shows its Regional Final venue; the template is written under a lock; the drag styles now use the design system's own classes. Round 2: the teams are locked while a draw is published, the Publish button is tied to the fixtures on screen, one leftover team gets no group of one, the template lock also works on SQLite and on hosts without named locks, and the venue date shows as stored. Round 3: the Publish button is also tied to the draw seed and bye policy, a pool with exactly one team left over is shared out evenly instead, and the template lock is one claim row with an owner token on every database. Round 4: the Draw screen shows the policy, seed and status from the same read the Publish button checks, a leftover single team joins only the last full group (129 makes 64, 33 and 32), and a setup claim is only taken over after 15 minutes.
+
 ## 0.3.0
 
 - Review fixes, round 19 (same version): a stuck charge that is still pending now counts as paid on every screen: `PaymentService::holds_money_sql()` includes a pending payment with a `payment.charge_stuck` audit row, so the Registrations column, the funnel, the portal and the approval check agree with the Payments list. If the audit row cannot be written either, the reference is kept in an option (`cgc_stuck_charge_<payment id>`) so the captain still cannot pay a second time and the organiser can still refund it. Fixed a code-style alignment warning.
