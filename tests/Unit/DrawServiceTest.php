@@ -170,7 +170,12 @@ final class DrawServiceTest extends TestCase {
 		$this->assertSame( 'cgc_draw_changed', $stale->get_error_code() );
 		$this->assertSame( array(), $this->db->inserts );
 
-		$revision = DrawService::fixtures_revision( $this->fixture_rows );
+		// The same matchups under another bye policy are a different draft: the old button is refused.
+		$other = DrawService::publish( self::GROUP, DrawService::fixtures_revision( $this->fixture_rows, 'abc123', 'exact_size' ) );
+		$this->assertInstanceOf( \WP_Error::class, $other );
+		$this->assertSame( 'cgc_draw_changed', $other->get_error_code() );
+
+		$revision = DrawService::fixtures_revision( $this->fixture_rows, 'abc123', 'late_entry' );
 		$this->assertNotSame( '', $revision );
 		$done = DrawService::publish( self::GROUP, $revision );
 		$this->assertIsArray( $done );

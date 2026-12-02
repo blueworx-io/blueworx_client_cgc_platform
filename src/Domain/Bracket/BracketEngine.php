@@ -366,7 +366,7 @@ final class BracketEngine {
 
 	/**
 	 * Cuts a pool of teams into groups, preferring sizes the default policy can publish: 64s first,
-	 * then 32 and 16. Fewer than 16 teams, or what is left over, is one group that needs a decision. A single team left over gets no group.
+	 * then 32 and 16. Fewer than 16 teams, or what is left over, is one group that needs a decision. A single team left over would be alone, so then the pool is shared out evenly (65 becomes 33 and 32) and needs another bye policy.
 	 *
 	 * @param int $teams Teams in the pool.
 	 * @return array<int, int> Group sizes, largest first.
@@ -379,8 +379,18 @@ final class BracketEngine {
 				$teams  -= $size;
 			}
 		}
+		if ( 1 === $teams ) {
+			// One team left over cannot play alone, and adding it would overfill a full group: share the pool out evenly instead.
+			$all   = array_sum( $sizes ) + 1;
+			$count = (int) ceil( $all / self::MAX_SIZE );
+			$sizes = array();
+			for ( $g = 0; $g < $count; $g++ ) {
+				$sizes[] = intdiv( $all, $count ) + ( $g < $all % $count ? 1 : 0 );
+			}
+			return $sizes;
+		}
 		if ( $teams > 1 ) {
-			$sizes[] = $teams; // One team left over cannot play alone: it stays out of a group until an organiser places it.
+			$sizes[] = $teams;
 		}
 		return $sizes;
 	}

@@ -31,86 +31,86 @@ final class ChampionshipSetup {
 	 */
 	public static function ensure( int $tournament_id, int $tenant_id = 1 ): bool {
 		// Two requests upgrading at once must not both add the same stage or region: the tables have no unique key for them.
-		$lock = 'cgc_template_' . $tenant_id . '_' . $tournament_id;
-		$mode = self::acquire( $lock );
-		if ( '' === $mode ) {
+		$name  = 'cgc_lock_' . substr( md5( 'cgc_template_' . $tenant_id . '_' . $tournament_id ), 0, 20 );
+		$token = self::claim( $name );
+		if ( '' === $token ) {
 			return false; // Another request is writing it. The install tries again later.
 		}
 		try {
 			return self::write( $tournament_id, $tenant_id );
 		} finally {
-			self::release( $lock, $mode );
+			self::release( $name, $token );
 		}
 	}
 
 	/**
-	 * Takes the lock: a database lock where the server has them, otherwise a claim in the options table
-	 * (a plain INSERT on the unique option name, so only one request wins). SQLite has no named locks,
-	 * and some hosts refuse them, so both use the claim.
+	 * Claims the lock with a plain INSERT on the unique option name, so only one request wins, on
+	 * MySQL, on SQLite and on hosts that refuse named locks alike. The value is the time and a token
+	 * only this request knows.
 	 *
-	 * @param string $name Lock name.
-	 * @return string 'db', 'option', or '' when someone else holds it.
+	 * @param string $name Option name of the claim.
+	 * @return string The token, or '' when someone else holds the claim.
 	 */
-	private static function acquire( string $name ): string {
-		if ( ! Db::is_sqlite() ) {
-			if ( Db::lock( $name ) ) {
-				return 'db';
-			}
-			if ( '' === Db::lock_failure() ) {
-				return ''; // The server answered: another request holds it.
-			}
-		}
+	private static function claim( string $name ): string {
 		global $wpdb;
 
-		$key      = 'cgc_lock_' . substr( md5( $name ), 0, 20 );
+		$token    = time() . ':' . bin2hex( random_bytes( 8 ) );
 		$suppress = $wpdb->suppress_errors( true );
-		$got      = 1 === $wpdb->insert(
-			$wpdb->options,
-			array(
-				'option_name'  => $key,
-				'option_value' => (string) time(),
-				'autoload'     => 'no',
-			)
-		);
+		$got      = self::insert_claim( $name, $token );
 		if ( ! $got ) {
 			// A claim older than two minutes was left by a request that died: take it over.
-			$held = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $key ) );
+			$held = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $name ) );
 			if ( is_string( $held ) && time() - (int) $held > 120 ) {
 				$wpdb->delete(
 					$wpdb->options,
 					array(
-						'option_name'  => $key,
+						'option_name'  => $name,
 						'option_value' => $held,
 					)
 				);
-				$got = 1 === $wpdb->insert(
-					$wpdb->options,
-					array(
-						'option_name'  => $key,
-						'option_value' => (string) time(),
-						'autoload'     => 'no',
-					)
-				);
+				$got = self::insert_claim( $name, $token );
 			}
 		}
 		$wpdb->suppress_errors( $suppress );
-		return $got ? 'option' : '';
+		return $got ? $token : '';
 	}
 
 	/**
-	 * Lets go of the lock taken by acquire().
+	 * Inserts the claim row.
 	 *
-	 * @param string $name Lock name.
-	 * @param string $mode 'db' or 'option'.
+	 * @param string $name  Option name.
+	 * @param string $token Claim value.
 	 */
-	private static function release( string $name, string $mode ): void {
-		if ( 'db' === $mode ) {
-			Db::unlock( $name );
-			return;
-		}
+	private static function insert_claim( string $name, string $token ): bool {
 		global $wpdb;
 
-		$wpdb->delete( $wpdb->options, array( 'option_name' => 'cgc_lock_' . substr( md5( $name ), 0, 20 ) ) );
+		return 1 === $wpdb->insert(
+			$wpdb->options,
+			array(
+				'option_name'  => $name,
+				'option_value' => $token,
+				'autoload'     => 'no',
+			)
+		);
+	}
+
+	/**
+	 * Lets go of the claim, but only if it is still ours: a slow request whose claim was taken over
+	 * must not remove the new owner's claim.
+	 *
+	 * @param string $name  Option name of the claim.
+	 * @param string $token The token claim() gave.
+	 */
+	private static function release( string $name, string $token ): void {
+		global $wpdb;
+
+		$wpdb->delete(
+			$wpdb->options,
+			array(
+				'option_name'  => $name,
+				'option_value' => $token,
+			)
+		);
 	}
 
 	/**

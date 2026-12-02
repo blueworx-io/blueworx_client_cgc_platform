@@ -169,9 +169,12 @@ final class DrawAdmin {
 		}
 		echo '</select></span> <button type="submit" class="bw-btn bw-btn--secondary bw-btn--sm">' . esc_html__( 'Show', 'cgc' ) . '</button></form>';
 
-		$teams     = GroupService::teams( $group_id );
-		$count     = count( $teams );
+		$teams = GroupService::teams( $group_id );
+		$count = count( $teams );
+		// The group row is read straight before the fixtures, and the Publish button is tied to both.
+		$current   = GroupService::get( $group_id ) ?? $group;
 		$fixtures  = DrawService::fixtures( $group_id );
+		$revision  = DrawService::fixtures_revision( $fixtures, (string) $current['draw_seed'], (string) $current['bye_policy'] );
 		$published = (bool) $group['published'];
 		$drawn     = array() !== $fixtures;
 		$sizes     = BracketEngine::sizes( max( 2, $count ) );
@@ -200,7 +203,7 @@ final class DrawAdmin {
 			) . '</p>';
 		}
 
-		self::run_card( $group, $teams, $fixtures, $published, $tournament_id );
+		self::run_card( $group, $teams, $fixtures, $revision, $published, $tournament_id );
 		if ( $drawn ) {
 			self::swap_card( $group_id, $teams, $tournament_id );
 			self::fixture_tables( $fixtures );
@@ -387,11 +390,12 @@ final class DrawAdmin {
 	 *
 	 * @param array<string, mixed>       $group         Group row.
 	 * @param list<array<string, mixed>> $teams         Teams of the group.
-	 * @param list<array<string, mixed>> $fixtures      The fixtures shown on this screen. The publish button is tied to exactly these.
+	 * @param list<array<string, mixed>> $fixtures      The fixtures shown on this screen.
+	 * @param string                     $revision      Code of those fixtures and the policy, for the Publish button.
 	 * @param bool                       $published     Whether the draw is published.
 	 * @param int                        $tournament_id Tournament.
 	 */
-	private static function run_card( array $group, array $teams, array $fixtures, bool $published, int $tournament_id ): void {
+	private static function run_card( array $group, array $teams, array $fixtures, string $revision, bool $published, int $tournament_id ): void {
 		$group_id = (int) $group['id'];
 		$drawn    = array() !== $fixtures;
 		echo '<section class="bw-card"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Run the draw', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
@@ -421,7 +425,7 @@ final class DrawAdmin {
 
 		if ( $drawn && ! $published ) {
 			self::form_open( 'cgc_draw_publish', $tournament_id );
-			echo '<input type="hidden" name="group" value="' . esc_attr( (string) $group_id ) . '"><input type="hidden" name="revision" value="' . esc_attr( DrawService::fixtures_revision( $fixtures ) ) . '">';
+			echo '<input type="hidden" name="group" value="' . esc_attr( (string) $group_id ) . '"><input type="hidden" name="revision" value="' . esc_attr( $revision ) . '">';
 			echo '<button type="submit" class="bw-btn bw-btn--primary" data-cgc-publish>' . esc_html__( 'Publish draw', 'cgc' ) . '</button> <span class="bw-table__sub">' . esc_html__( 'Opens the first round. You cannot run the draw again afterwards.', 'cgc' ) . '</span></form>';
 		}
 		echo '</div></section>';
