@@ -668,6 +668,39 @@ final class DrawServiceTest extends TestCase {
 		$this->assertSame( 'walkover', $second[0][1]['result_method'] );
 	}
 
+	public function test_a_second_chance_place_whose_played_loser_has_left_is_forfeited(): void {
+		// Team 11 lost its Round 1 match (played) and then left, so nobody arrives in its 2nd Chance place. Team 13 waits there.
+		$this->group( '2027-04-01 10:00:00' );
+		$this->db->when(
+			'/SELECT \* FROM wp_cgc_teams WHERE id = 11 /',
+			array(
+				'id'       => '11',
+				'name'     => 'Team 11',
+				'status'   => 'withdrawn',
+				'group_id' => (string) self::GROUP,
+			)
+		);
+		$this->four_team_draw(
+			'open',
+			3,
+			false,
+			static function ( array $rows ): array {
+				$rows[0]['status']         = 'completed';
+				$rows[0]['winner_team_id'] = '14';
+				$rows[0]['loser_team_id']  = '11';
+				$rows[0]['result_method']  = 'regulation';
+				$rows[3]['team_b_id']      = '13';
+				return $rows;
+			}
+		);
+		$result = DrawService::resolve_withdrawal( 11 );
+
+		$this->assertIsArray( $result );
+		$second = array_values( array_filter( $this->db->updates, static fn( array $u ): bool => 'wp_cgc_matches' === $u[0] && 103 === $u[2]['id'] ) );
+		$this->assertSame( 13, $second[0][1]['winner_team_id'] );
+		$this->assertSame( 'walkover', $second[0][1]['result_method'] );
+	}
+
 	public function test_the_roster_is_locked_before_the_first_plain_read_of_a_publish(): void {
 		$row = array(
 			'id'                => self::GROUP,

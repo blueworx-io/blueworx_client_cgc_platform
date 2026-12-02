@@ -37,6 +37,13 @@ final class WedgeService {
 	public const CLAIM_SECONDS = 60;
 
 	/**
+	 * Error codes that mean "try again", not "this card is wrong".
+	 *
+	 * @var list<string>
+	 */
+	private const TRANSIENT = array( 'cgc_busy', 'cgc_lock_failed', 'cgc_db_error' );
+
+	/**
 	 * The shared secret. A constant in wp-config.php wins; otherwise one is made on first use and kept in an option.
 	 */
 	public static function secret(): string {
@@ -96,8 +103,9 @@ final class WedgeService {
 
 		$outcome = self::run_event( (int) $event['row']['id'], $payload, $tenant_id );
 		if ( is_wp_error( $outcome ) ) {
-			$data = $outcome->get_error_data();
-			return self::reply( is_array( $data ) && isset( $data['status'] ) ? (int) $data['status'] : 422, $outcome->get_error_code(), $outcome->get_error_message() );
+			$data   = $outcome->get_error_data();
+			$status = in_array( $outcome->get_error_code(), self::TRANSIENT, true ) ? 503 : ( is_array( $data ) && isset( $data['status'] ) ? (int) $data['status'] : 422 );
+			return self::reply( $status, $outcome->get_error_code(), $outcome->get_error_message() );
 		}
 		return array(
 			'status' => 200,
@@ -120,6 +128,10 @@ final class WedgeService {
 		$outcome = self::process( $payload, $tenant_id );
 		$table   = Schema::table( 'webhook_events' );
 		$now     = Clock::mysql();
+		if ( is_wp_error( $outcome ) && in_array( $outcome->get_error_code(), self::TRANSIENT, true ) ) {
+			// A lock that was busy or a database that did not answer is not a verdict on the card: no error is kept, so the next sweep tries again.
+			return $outcome;
+		}
 		if ( is_wp_error( $outcome ) ) {
 			$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET error = %s, updated_at = %s WHERE id = %d AND processed_at IS NULL", mb_substr( $outcome->get_error_message(), 0, 1000 ), $now, $row_id ) );
 		} else {
@@ -238,8 +250,20 @@ final class WedgeService {
 		if ( $teams !== $sent ) {
 			return new WP_Error( 'cgc_team_mismatch', __( 'The teams in the payload are not the teams of that match.', 'cgc' ), array( 'status' => 422 ) );
 		}
+		// A card of this very event that was saved before an interruption: nothing more to do.
+		foreach ( ResultService::for_match( (int) $fixture['id'], array(), $tenant_id ) as $existing ) {
+			if ( (string) ( $existing['computed']['wedge']['event_id'] ?? '' ) === (string) $payload['event_id'] ) {
+				return array(
+					'status'    => 'already_recorded',
+					'result_id' => (int) $existing['id'],
+				);
+			}
+		}
 		if ( ! in_array( (string) $fixture['status'], MatchRepository::ARRANGING, true ) ) {
 			return new WP_Error( 'cgc_match_not_open', __( 'That match already has a result or is not ready for one.', 'cgc' ), array( 'status' => 409 ) );
+		}
+		if ( ResultService::awaiting_replay( $fixture, $tenant_id ) ) {
+			return new WP_Error( 'cgc_replay_not_arranged', __( 'That match is to be replayed and has no new date yet, so this card cannot be its result.', 'cgc' ), array( 'status' => 409 ) );
 		}
 		// Strokes are only worked out here. They are stored once the card has been read and scored, just before the result is saved.
 		$sides = MatchHandicaps::for_match( $fixture, false, $tenant_id );
@@ -258,31 +282,27 @@ final class WedgeService {
 			}
 		}
 
-		$computed = ResultService::compute( $fixture, $sides, $payload['gross'], null );
-		if ( ! is_wp_error( $computed ) && ScorecardEngine::TIED === $computed['state'] && null !== $payload['result']['tiebreak'] ) {
-			$winner_side = null;
-			foreach ( array(
-				'a' => (int) $fixture['team_a_id'],
-				'b' => (int) $fixture['team_b_id'],
-			) as $key => $team ) {
-				$winner_side = $team === $payload['result']['winner_team_id'] ? $key : $winner_side;
-			}
-			if ( null !== $winner_side ) {
-				$computed = ResultService::compute(
-					$fixture,
-					$sides,
-					$payload['gross'],
-					array(
-						'winner' => $winner_side,
-						'detail' => (string) $payload['result']['tiebreak'],
-					)
-				);
-			}
-		}
+		$computed = self::score_card( $fixture, $sides, $payload );
 		if ( is_wp_error( $computed ) ) {
-			return new WP_Error( $computed->get_error_code(), $computed->get_error_message(), array( 'status' => 422 ) );
+			return $computed;
 		}
 		// A card that recomputes as level is not an answer: when Wedge still names a winner, the card and the claim go to an organiser.
+		$level   = ScorecardEngine::TIED === $computed['state'];
+		$problem = $level ? null : ResultService::unfinished( $computed );
+		if ( null !== $problem ) {
+			return new WP_Error( $problem->get_error_code(), $problem->get_error_message(), array( 'status' => 422 ) );
+		}
+
+		// The strokes are saved now, and the card is scored again with exactly what was saved, so the recorded winner always matches the saved handicaps.
+		$stored = MatchHandicaps::for_match( $fixture, true, $tenant_id );
+		if ( is_wp_error( $stored ) ) {
+			return new WP_Error( $stored->get_error_code(), $stored->get_error_message(), array( 'status' => 422 ) );
+		}
+		$sides    = $stored;
+		$computed = self::score_card( $fixture, $sides, $payload );
+		if ( is_wp_error( $computed ) ) {
+			return $computed;
+		}
 		$level   = ScorecardEngine::TIED === $computed['state'];
 		$problem = $level ? null : ResultService::unfinished( $computed );
 		if ( null !== $problem ) {
@@ -313,12 +333,6 @@ final class WedgeService {
 			'signed_off'   => $payload['signed_off'],
 			'mismatches'   => $mismatches,
 		);
-
-		// Snapshots use a transaction of their own, so they are stored before the result's transaction starts.
-		$stored = MatchHandicaps::for_match( $fixture, true, $tenant_id );
-		if ( is_wp_error( $stored ) ) {
-			return new WP_Error( $stored->get_error_code(), $stored->get_error_message(), array( 'status' => 422 ) );
-		}
 
 		return MatchTransaction::run(
 			$tenant_id,
@@ -429,6 +443,42 @@ final class WedgeService {
 				);
 			}
 		);
+	}
+
+	/**
+	 * Scores a Wedge card with the given strokes. A level card with a declared tiebreak is scored as a putt-off.
+	 *
+	 * @param array<string, mixed> $fixture Match row.
+	 * @param array<string, mixed> $sides   From MatchHandicaps::for_match().
+	 * @param array<string, mixed> $payload Parsed payload.
+	 * @return array<string, mixed>|WP_Error The result of ResultService::compute(), or an error with an HTTP status.
+	 */
+	private static function score_card( array $fixture, array $sides, array $payload ): array|WP_Error {
+		$computed = ResultService::compute( $fixture, $sides, $payload['gross'], null );
+		if ( ! is_wp_error( $computed ) && ScorecardEngine::TIED === $computed['state'] && null !== $payload['result']['tiebreak'] ) {
+			$winner_side = null;
+			foreach ( array(
+				'a' => (int) $fixture['team_a_id'],
+				'b' => (int) $fixture['team_b_id'],
+			) as $key => $team ) {
+				$winner_side = $team === $payload['result']['winner_team_id'] ? $key : $winner_side;
+			}
+			if ( null !== $winner_side ) {
+				$computed = ResultService::compute(
+					$fixture,
+					$sides,
+					$payload['gross'],
+					array(
+						'winner' => $winner_side,
+						'detail' => (string) $payload['result']['tiebreak'],
+					)
+				);
+			}
+		}
+		if ( is_wp_error( $computed ) ) {
+			return new WP_Error( $computed->get_error_code(), $computed->get_error_message(), array( 'status' => 422 ) );
+		}
+		return $computed;
 	}
 
 	/**

@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace CGC\Championship\Http;
 
+use CGC\Championship\Domain\Scheduling\ProposalRules;
 use CGC\Championship\Domain\Scoring\ScorecardEngine;
 use CGC\Championship\Infrastructure\MatchHandicaps;
 use CGC\Championship\Infrastructure\MatchRepository;
@@ -77,7 +78,16 @@ final class PortalResults {
 			}
 		}
 		if ( $submit ) {
-			$done = ResultService::submit( $match_id, $user_id, $gross, $putt_off );
+			$finished = null;
+			$typed    = isset( $_POST['finished_at'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['finished_at'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce checked in PortalMatches::dispatch().
+			if ( '' !== $typed ) {
+				$local = ProposalRules::parse( $typed, wp_timezone() );
+				if ( null === $local ) {
+					return new WP_Error( 'cgc_bad_finish', __( 'Enter the time you finished playing as a date and time.', 'cgc' ) );
+				}
+				$finished = $local->setTimezone( new \DateTimeZone( 'UTC' ) )->format( 'Y-m-d H:i:s' );
+			}
+			$done = ResultService::submit( $match_id, $user_id, $gross, $putt_off, 1, $finished );
 			return is_wp_error( $done ) ? $done : sprintf(
 				/* translators: 1: margin, 2: hours. */
 				__( 'Scorecard sent (%1$s). The other team has %2$d hours to confirm or dispute it. If they say nothing, it is confirmed.', 'cgc' ),
@@ -246,6 +256,9 @@ final class PortalResults {
 			echo '<fieldset class="cgc-portal__putt"><legend>' . esc_html__( 'Putt-off (only if the match is level and the course does not allow sudden death)', 'cgc' ) . '</legend><p class="cgc-portal__help">' . esc_html__( 'Every player holes one putt from 7 ft. The team that holes most wins. If still level, repeat from 8, 9 and 10 ft (Rule 5.11).', 'cgc' ) . '</p>';
 			echo '<label>' . esc_html__( 'Putt-off winner', 'cgc' ) . ' <select name="putt_off_winner"><option value="">' . esc_html__( 'No putt-off', 'cgc' ) . '</option><option value="a">' . esc_html( (string) $fixture['team_a_name'] ) . '</option><option value="b">' . esc_html( (string) $fixture['team_b_name'] ) . '</option></select></label> ';
 			echo '<label>' . esc_html__( 'What happened', 'cgc' ) . ' <input type="text" name="putt_off_detail" maxlength="500" placeholder="' . esc_attr__( '7 ft: 2 holed against 1', 'cgc' ) . '"></label></fieldset>';
+		}
+		if ( ! $dispute ) {
+			echo '<p><label>' . esc_html__( 'When did you finish playing? (leave blank if you finished just now)', 'cgc' ) . ' <input type="datetime-local" name="finished_at"></label></p>';
 		}
 		echo '<button type="submit" class="cgc-portal__button">' . esc_html( $button ) . '</button></form>';
 	}

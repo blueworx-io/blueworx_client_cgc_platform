@@ -38,6 +38,12 @@ final class ResultService {
 	public const SUBMISSION_HOURS = 48;
 
 	/**
+	 * Hours added to the start of play (the tee time, or the resume of a suspended match) for the round itself, because the
+	 * finish is not known: a scorecard has 48 hours after play ends, and a round of golf takes up to this long.
+	 */
+	public const PLAY_ALLOWANCE_HOURS = 6;
+
+	/**
 	 * The highest hole number a scorecard may carry (18 holes and a long sudden death).
 	 */
 	public const MAX_HOLE = 100;
@@ -158,9 +164,10 @@ final class ResultService {
 	 * @param array<int, array<int, int|null>>           $gross     Gross by player and hole.
 	 * @param array{winner: string, detail: string}|null $putt_off  Putt-off when the match is level.
 	 * @param int                                        $tenant_id Tenant.
+	 * @param string|null                                $finished_at When play finished (UTC database time), or null for the moment of submission.
 	 * @return array{result_id: int, computed: array<string, mixed>}|WP_Error
 	 */
-	public static function submit( int $match_id, int $user_id, array $gross, ?array $putt_off = null, int $tenant_id = 1 ): array|WP_Error {
+	public static function submit( int $match_id, int $user_id, array $gross, ?array $putt_off = null, int $tenant_id = 1, ?string $finished_at = null ): array|WP_Error {
 		$fixture = MatchRepository::get( $match_id, $tenant_id );
 		if ( null === $fixture || empty( $fixture['team_a_id'] ) || empty( $fixture['team_b_id'] ) ) {
 			return new WP_Error( 'cgc_no_match', __( 'That match does not exist yet.', 'cgc' ) );
@@ -172,9 +179,14 @@ final class ResultService {
 		if ( ! in_array( (string) $fixture['status'], MatchRepository::ARRANGING, true ) ) {
 			return new WP_Error( 'cgc_wrong_status', __( 'A result cannot be submitted at this stage of the match.', 'cgc' ) );
 		}
-		$early = self::not_started( $fixture );
+		$early = self::not_started( $fixture, $tenant_id );
 		if ( null !== $early ) {
 			return $early;
+		}
+		// When play finished: given by the team (it decides who finished first, so who is home next), else the moment of submission.
+		$finished = self::finish_time( $fixture, $finished_at, $tenant_id );
+		if ( is_wp_error( $finished ) ) {
+			return $finished;
 		}
 		// A card that does not score is refused before anything is stored, so a rejected try never freezes a lineup or course.
 		$preview = MatchHandicaps::for_match( $fixture, false, $tenant_id );
@@ -196,7 +208,7 @@ final class ResultService {
 		}
 		return MatchTransaction::run(
 			$tenant_id,
-			static function () use ( $match_id, $user_id, $gross, $putt_off, $tenant_id, $sides ): array|WP_Error {
+			static function () use ( $match_id, $user_id, $gross, $putt_off, $tenant_id, $sides, $finished ): array|WP_Error {
 				$fixture = MatchRepository::get( $match_id, $tenant_id );
 				if ( null === $fixture ) {
 					return new WP_Error( 'cgc_no_match', __( 'That match does not exist yet.', 'cgc' ) );
@@ -208,7 +220,7 @@ final class ResultService {
 				if ( ! in_array( (string) $fixture['status'], MatchRepository::ARRANGING, true ) ) {
 					return new WP_Error( 'cgc_wrong_status', __( 'A result cannot be submitted at this stage of the match.', 'cgc' ) );
 				}
-				$early = self::not_started( $fixture );
+				$early = self::not_started( $fixture, $tenant_id );
 				if ( null !== $early ) {
 					return $early;
 				}
@@ -220,7 +232,7 @@ final class ResultService {
 				if ( null !== $problem ) {
 					return $problem;
 				}
-				$result_id = self::insert( $fixture, $user_id, $team, $gross, $computed, $sides, self::SUBMITTED, 'manual', Clock::mysql(), $tenant_id );
+				$result_id = self::insert( $fixture, $user_id, $team, $gross, $computed, $sides, self::SUBMITTED, 'manual', Clock::mysql(), $tenant_id, array( 'played_at' => $finished ) );
 				if ( is_wp_error( $result_id ) ) {
 					return $result_id;
 				}
@@ -229,7 +241,7 @@ final class ResultService {
 					$match_id,
 					MatchRepository::SUBMITTED,
 					array(
-						'played_at'    => self::played_at( $fixture ),
+						'played_at'    => $finished,
 						'holes_played' => $computed['holes_played'],
 						'source'       => 'manual',
 					),
@@ -436,11 +448,11 @@ final class ResultService {
 		}
 		$matches = Schema::table( 'matches' );
 		$events  = Schema::table( 'match_events' );
-		$late    = Clock::now()->modify( '-' . self::SUBMISSION_HOURS . ' hours' )->format( 'Y-m-d H:i:s' );
+		$late    = Clock::now()->modify( '-' . ( self::SUBMISSION_HOURS + self::PLAY_ALLOWANCE_HOURS ) . ' hours' )->format( 'Y-m-d H:i:s' );
 		$ids     = $wpdb->get_col(
 			$wpdb->prepare(
 				"SELECT m.id FROM {$matches} m WHERE m.tenant_id = %d AND m.status IN ( 'agreed' ) AND m.scheduled_at IS NOT NULL AND m.scheduled_at <= %s
-				AND NOT EXISTS ( SELECT 1 FROM {$events} e WHERE e.match_id = m.id AND e.kind = 'result_overdue' ) ORDER BY m.id ASC LIMIT 200",
+				AND NOT EXISTS ( SELECT 1 FROM {$events} e WHERE e.match_id = m.id AND e.kind = 'result_overdue' AND NOT EXISTS ( SELECT 1 FROM {$events} r WHERE r.match_id = m.id AND r.kind = 'resumed' AND r.id > e.id ) ) ORDER BY m.id ASC LIMIT 200",
 				$tenant_id,
 				$late
 			)
@@ -465,16 +477,16 @@ final class ResultService {
 	 */
 	public static function submission_check( int $match_id, int $tenant_id = 1 ): bool {
 		$fixture = MatchRepository::get( $match_id, $tenant_id );
-		$due     = null === $fixture ? null : self::play_anchor( $fixture, $tenant_id );
-		if ( null === $fixture || null === $due || ! in_array( (string) $fixture['status'], array( MatchRepository::AGREED ), true ) || Clock::now() < $due->modify( '+' . self::SUBMISSION_HOURS . ' hours' ) ) {
+		$due     = null === $fixture ? null : self::submission_due( $fixture, $tenant_id );
+		if ( null === $fixture || null === $due || ! in_array( (string) $fixture['status'], array( MatchRepository::AGREED ), true ) || Clock::now() < $due ) {
 			return false;
 		}
 		$done = MatchTransaction::run(
 			$tenant_id,
 			static function () use ( $match_id, $tenant_id ): bool|WP_Error {
 				$fixture = MatchRepository::get( $match_id, $tenant_id );
-				$anchor  = null === $fixture ? null : self::play_anchor( $fixture, $tenant_id );
-				if ( null === $fixture || null === $anchor || Clock::now() < $anchor->modify( '+' . self::SUBMISSION_HOURS . ' hours' ) || array() !== MatchRepository::events( $match_id, 'result_overdue', $tenant_id ) || ! in_array( (string) $fixture['status'], array( MatchRepository::AGREED ), true ) ) {
+				$due_at  = null === $fixture ? null : self::submission_due( $fixture, $tenant_id );
+				if ( null === $fixture || null === $due_at || Clock::now() < $due_at || self::flag_active( $match_id, $tenant_id ) || ! in_array( (string) $fixture['status'], array( MatchRepository::AGREED ), true ) ) {
 					return false;
 				}
 				if ( false === MatchRepository::add_event( $match_id, 'result_overdue', 0, 0, array( 'scheduled_at' => (string) $fixture['scheduled_at'] ), $tenant_id ) ) {
@@ -515,7 +527,7 @@ final class ResultService {
 		$rows    = $wpdb->get_results(
 			$wpdb->prepare(
 				"SELECT m.* FROM {$matches} m WHERE m.tenant_id = %d AND m.status IN ( 'agreed' )
-				AND EXISTS ( SELECT 1 FROM {$events} e WHERE e.match_id = m.id AND e.kind = 'result_overdue' ) ORDER BY m.scheduled_at ASC LIMIT 200",
+				AND EXISTS ( SELECT 1 FROM {$events} e WHERE e.match_id = m.id AND e.kind = 'result_overdue' AND NOT EXISTS ( SELECT 1 FROM {$events} r WHERE r.match_id = m.id AND r.kind = 'resumed' AND r.id > e.id ) ) ORDER BY m.scheduled_at ASC LIMIT 200",
 				$tenant_id
 			),
 			ARRAY_A
@@ -763,15 +775,77 @@ final class ResultService {
 	}
 
 	/**
+	 * When a scorecard may be flagged as missing: the start of play plus the round and the 48 hours.
+	 *
+	 * @param array<string, mixed> $fixture   Match row.
+	 * @param int                  $tenant_id Tenant.
+	 */
+	public static function submission_due( array $fixture, int $tenant_id = 1 ): ?\DateTimeImmutable {
+		$anchor = self::play_anchor( $fixture, $tenant_id );
+		return null === $anchor ? null : $anchor->modify( '+' . ( self::SUBMISSION_HOURS + self::PLAY_ALLOWANCE_HOURS ) . ' hours' );
+	}
+
+	/**
+	 * Whether the match has a missing-scorecard flag that still stands. A flag raised before a suspended match resumed is stale:
+	 * play is on again.
+	 *
+	 * @param int $match_id  Match.
+	 * @param int $tenant_id Tenant.
+	 */
+	private static function flag_active( int $match_id, int $tenant_id ): bool {
+		$active = false;
+		foreach ( MatchRepository::events( $match_id, '', $tenant_id ) as $event ) {
+			if ( 'result_overdue' === $event['kind'] ) {
+				$active = true;
+			} elseif ( 'resumed' === $event['kind'] ) {
+				$active = false;
+			}
+		}
+		return $active;
+	}
+
+	/**
+	 * Whether a replay was ordered and no new date has been agreed yet (an ordered replay clears the tee time).
+	 *
+	 * @param array<string, mixed> $fixture   Match row.
+	 * @param int                  $tenant_id Tenant.
+	 */
+	public static function awaiting_replay( array $fixture, int $tenant_id = 1 ): bool {
+		return null === MatchRepository::time( (string) ( $fixture['scheduled_at'] ?? '' ) ) && array() !== MatchRepository::events( (int) $fixture['id'], 'replay', $tenant_id );
+	}
+
+	/**
+	 * When play finished, as a UTC database time: what the team said, or the moment of submission. It cannot be in the future or
+	 * before play started.
+	 *
+	 * @param array<string, mixed> $fixture     Match row.
+	 * @param string|null          $finished_at UTC database time given by the team.
+	 * @param int                  $tenant_id   Tenant.
+	 * @return string|WP_Error
+	 */
+	private static function finish_time( array $fixture, ?string $finished_at, int $tenant_id ): string|WP_Error {
+		if ( null === $finished_at || '' === $finished_at ) {
+			return Clock::mysql();
+		}
+		$at     = MatchRepository::time( $finished_at );
+		$anchor = self::play_anchor( $fixture, $tenant_id );
+		if ( null === $at || $at > Clock::now() || ( null !== $anchor && $at < $anchor ) ) {
+			return new WP_Error( 'cgc_bad_finish', __( 'The time you finished playing must be after the match started and not in the future.', 'cgc' ) );
+		}
+		return $at->format( 'Y-m-d H:i:s' );
+	}
+
+	/**
 	 * The error for a match that has not started yet (its agreed tee time is still ahead), or null.
 	 *
-	 * @param array<string, mixed> $fixture Match row.
+	 * @param array<string, mixed> $fixture   Match row.
+	 * @param int                  $tenant_id Tenant.
 	 */
-	private static function not_started( array $fixture ): ?WP_Error {
+	private static function not_started( array $fixture, int $tenant_id = 1 ): ?WP_Error {
 		$start = MatchRepository::time( (string) ( $fixture['scheduled_at'] ?? '' ) );
 		if ( null === $start ) {
 			// An ordered replay clears the tee time: the teams must agree a new date before there is anything to score.
-			return array() === MatchRepository::events( (int) $fixture['id'], 'replay' )
+			return ! self::awaiting_replay( $fixture, $tenant_id )
 				? null
 				: new WP_Error( 'cgc_replay_not_arranged', __( 'This match is to be replayed. Agree a new date first, then submit the scorecard after it has been played.', 'cgc' ) );
 		}

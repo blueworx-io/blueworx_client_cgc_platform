@@ -222,7 +222,7 @@ add_action(
 			foreach ( array( 'UI A', 'UI B', 'UI C', 'UI D' ) as $i => $name ) {
 				$t[ 'ui' . ( $i + 1 ) ] = $make_team( 'M5 ' . $name, true );
 			}
-			for ( $i = 1; $i <= 35; $i++ ) {
+			for ( $i = 1; $i <= 37; $i++ ) {
 				$t[ $i ] = $make_team( 'M5 t' . $i, false );
 			}
 			$day = '2027-05-10 10:00:00';
@@ -251,6 +251,7 @@ add_action(
 				'stuck'   => $add( 'M5-STUCK', 33, $t[31]['team'], $t[32]['team'], 'agreed', $day, null, null, '2027-06-30 23:59:00' ),
 				'sct'     => $add( 'M5-SCT', 34, null, $t[35]['team'], 'pending_opponent', null, null, null, '2027-06-30 23:59:00' ),
 				'sc'      => $add( 'M5-SC', 35, $t[33]['team'], $t[34]['team'], 'agreed', $day, null, null, '2027-06-30 23:59:00' ),
+				'fin'     => $add( 'M5-FIN', 36, $t[36]['team'], $t[37]['team'], 'agreed', $day, null, null, '2027-06-30 23:59:00' ),
 			);
 			$wpdb->update( $p . 'matches', array( 'loser_next_match_id' => $m['sct'], 'loser_next_slot' => 1 ), array( 'id' => $m['sc'] ) );
 			$wpdb->insert( $p . 'match_events', $base + array( 'match_id' => $m['replay'], 'kind' => 'replay', 'payload_json' => '{}' ) );
@@ -315,7 +316,7 @@ add_action(
 						'winner' => sanitize_key( wp_unslash( $_GET['putt_winner'] ) ),
 						'detail' => sanitize_text_field( wp_unslash( $_GET['putt_detail'] ?? '' ) ),
 					) : null;
-					$res   = ResultService::submit( $id, $user, is_array( $gross ) ? $gross : array(), $putt );
+					$res   = ResultService::submit( $id, $user, is_array( $gross ) ? $gross : array(), $putt, 1, ! empty( $_GET['finished'] ) ? sanitize_text_field( wp_unslash( $_GET['finished'] ) ) : null );
 					break;
 				case 'confirm':
 					$res = ResultService::confirm( $id, $user );
@@ -340,6 +341,10 @@ add_action(
 					'result' => $res,
 				);
 			}
+		} elseif ( 'resumed' === $mode ) {
+			// The teams resume play: records a resumed event now.
+			\CGC\Championship\Infrastructure\MatchRepository::add_event( absint( $_GET['id'] ?? 0 ), 'resumed', 0, 0 );
+			$out = array( 'ok' => true );
 		} elseif ( 'stuck' === $mode ) {
 			// Saves a Wedge event the way the webhook does, but never processes it (the request stopped part way).
 			$wpdb->insert( $p . 'webhook_events', array( 'tenant_id' => 1, 'created_at' => Clock::mysql(), 'updated_at' => Clock::mysql(), 'is_demo' => 1, 'source' => 'wedge', 'event_id' => sanitize_text_field( wp_unslash( $_GET['event_id'] ?? '' ) ), 'signature_valid' => 1, 'payload_json' => (string) wp_unslash( $_POST['body'] ?? '' ), 'received_at' => Clock::mysql() ) );

@@ -172,10 +172,10 @@ async function sidesOf( id ) {
 
 test( 'a match with no scorecard 48 hours after its date is flagged once as one that may be forfeited', async () => {
 	// The match was played on 8 May 10:00; the check is due on 10 May 10:00.
-	await clock( '2027-05-10 09:59:00' );
+	await clock( '2027-05-10 15:59:00' );
 	await sweep();
 	expect( ( await state( S.m.late ) ).events ).not.toContain( 'result_overdue' );
-	await clock( '2027-05-10 10:01:00' );
+	await clock( '2027-05-10 16:01:00' );
 	await sweep();
 	await sweep();
 	const late = await state( S.m.late );
@@ -561,9 +561,13 @@ test( 'a resumed match gets its 48 hours from the resume, not from the first tee
 	await clock( '2027-05-25 08:00:00' );
 	await sweep();
 	expect( ( await state( S.m.resume ) ).events ).not.toContain( 'result_overdue' );
-	await clock( '2027-05-26 12:01:00' );
+	await clock( '2027-05-26 18:01:00' );
 	await sweep();
 	expect( ( await state( S.m.resume ) ).events ).toContain( 'result_overdue' );
+	// Play resumes again: the old flag no longer stands.
+	await probe( 'resumed', { id: String( S.m.resume ) } );
+	await S.admin.goto( '/wp-admin/admin.php?page=cgc-results' );
+	await expect( S.admin.locator( '[data-cgc-overdue] tr[data-match="' + S.m.resume + '"]' ) ).toHaveCount( 0 );
 	await clock( '2027-05-10 18:00:00' );
 } );
 
@@ -610,4 +614,33 @@ test( 'a loser that withdrew while its result waited does not take a place in th
 	expect( Number( target.match.winner_team_id ) ).toBe( S.t[ 35 ].team );
 	expect( target.match.result_method ).toBe( 'walkover' );
 	await clock( '2027-05-10 18:00:00' );
+} );
+
+test( 'the team says when it finished, and that time (not the tee time or the upload) is kept as the finish', async () => {
+	await clock( '2027-05-12 18:00:00' );
+	const id = S.m.fin;
+	const sides = await sidesOf( id );
+	const user = String( S.t[ 36 ].users.captain );
+	const gross = JSON.stringify( a3and2( sides ) );
+	const future = await probe( 'svc', { call: 'submit', id: String( id ), user, gross, finished: '2027-05-13 10:00:00' } );
+	expect( future.code ).toBe( 'cgc_bad_finish' );
+	const before = await probe( 'svc', { call: 'submit', id: String( id ), user, gross, finished: '2027-05-09 10:00:00' } );
+	expect( before.code ).toBe( 'cgc_bad_finish' );
+	const sent = await probe( 'svc', { call: 'submit', id: String( id ), user, gross, finished: '2027-05-11 15:00:00' } );
+	expect( sent.code ).toBe( 'ok' );
+	const made = await state( id );
+	expect( made.match.played_at ).toBe( '2027-05-11 15:00:00' );
+	expect( made.results[ 0 ].computed.played_at ).toBe( '2027-05-11 15:00:00' );
+	await clock( '2027-05-10 18:00:00' );
+} );
+
+test( 'a Wedge card for a match that is to be replayed is refused until a new date is agreed', async () => {
+	const id = S.m.replay;
+	const sides = await sidesOf( id );
+	const teams = { a: S.t[ 27 ].team, b: S.t[ 28 ].team };
+	const body = JSON.stringify( payload( null, sides, teams, a3and2( sides ), { event_id: 'evt_m5_replay', code: 'M5-REPLAY' } ) );
+	const response = await postWedge( body );
+	expect( response.status() ).toBe( 409 );
+	expect( ( await response.json() ).code ).toBe( 'cgc_replay_not_arranged' );
+	expect( ( await state( id ) ).results ).toHaveLength( 0 );
 } );

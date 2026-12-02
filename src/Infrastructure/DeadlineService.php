@@ -49,7 +49,8 @@ final class DeadlineService {
 				}
 				// A match played on or before the last day has 48 hours after its tee time to get its scorecard in (Rule 5.10) before the forfeit policy decides.
 				$played = ResultService::play_anchor( $fixture, $tenant_id );
-				if ( MatchRepository::AGREED === (string) $fixture['status'] && null !== $played && $played <= $deadline && Clock::now() < $played->modify( '+' . ResultService::SUBMISSION_HOURS . ' hours' ) ) {
+				$due    = ResultService::submission_due( $fixture, $tenant_id );
+				if ( MatchRepository::AGREED === (string) $fixture['status'] && null !== $played && null !== $due && $played <= $deadline && Clock::now() < $due ) {
 					return '';
 				}
 				// A team that left (a refund, a disqualification) cannot be given a walkover for old proposals: the other team moves on.

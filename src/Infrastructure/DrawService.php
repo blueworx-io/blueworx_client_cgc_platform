@@ -579,7 +579,9 @@ final class DrawService {
 				return in_array( (string) $row['status'], array( 'completed', self::BYE ), true ) && ( 0 === $winner || isset( $gone[ $winner ] ) );
 			}
 			if ( (int) ( $row['loser_next_match_id'] ?? 0 ) === $match_id && (int) ( $row['loser_next_slot'] ?? 0 ) === $slot ) {
-				return 'completed' === (string) $row['status'] && in_array( (string) ( $row['result_method'] ?? '' ), array( 'walkover', 'double_forfeit' ), true );
+				// Dead when the loser feeder ended without a loser coming, or its loser has since left (a played match whose loser withdrew).
+				$loser = (int) ( $row['loser_team_id'] ?? 0 );
+				return 'completed' === (string) $row['status'] && ( in_array( (string) ( $row['result_method'] ?? '' ), array( 'walkover', 'double_forfeit', 'coin_toss' ), true ) || ( $loser > 0 && isset( $gone[ $loser ] ) ) );
 			}
 		}
 		return false;

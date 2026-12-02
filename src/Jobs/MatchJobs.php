@@ -154,6 +154,9 @@ final class MatchJobs {
 			'wedge'     => 0,
 		);
 
+		// Saved Wedge cards are finished first, so a deadline below never closes a match that already has a card waiting.
+		$out['wedge'] = WedgeService::recover_stuck( $tenant_id );
+
 		foreach ( MatchQueries::rounds_to_open( $now, $tenant_id ) as $id ) {
 			$out['rounds'] += EscalationService::open_round( $id, $tenant_id );
 		}
@@ -182,7 +185,7 @@ final class MatchJobs {
 		$results          = ResultService::sweep( $now, $tenant_id );
 		$out['confirmed'] = $results['confirmed'];
 		$out['overdue']   = $results['overdue'];
-		$out['wedge']     = WedgeService::recover_stuck( $tenant_id );
+
 		return $out;
 	}
 
