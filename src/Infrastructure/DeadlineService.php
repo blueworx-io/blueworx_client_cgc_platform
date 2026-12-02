@@ -506,6 +506,13 @@ final class DeadlineService {
 	private static function finish_if_left( array $fixture, string $why, int $tenant_id ): ?array {
 		$a_gone = self::team_gone( (int) $fixture['team_a_id'], $tenant_id );
 		$b_gone = self::team_gone( (int) $fixture['team_b_id'], $tenant_id );
+		if ( null === $a_gone || null === $b_gone ) {
+			return array(
+				'done'    => MatchTransaction::db_error(),
+				'outcome' => '',
+				'winner'  => 0,
+			);
+		}
 		if ( ! $a_gone && ! $b_gone ) {
 			return null;
 		}
@@ -529,14 +536,19 @@ final class DeadlineService {
 	 *
 	 * @param int $team_id   Team.
 	 * @param int $tenant_id Tenant.
+	 * @return bool|null Null when the status could not be read.
 	 */
-	private static function team_gone( int $team_id, int $tenant_id ): bool {
+	private static function team_gone( int $team_id, int $tenant_id ): ?bool {
 		global $wpdb;
 
 		// A locking read (where the database has one): a refund that withdraws the team waits until this result is saved,
 		// so a team cannot be given a win after it has left.
 		$teams  = Schema::table( 'teams' );
 		$status = $wpdb->get_var( $wpdb->prepare( "SELECT status FROM {$teams} WHERE id = %d AND tenant_id = %d" . ( Db::is_sqlite() ? '' : ' FOR UPDATE' ), $team_id, $tenant_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name from Schema.
+		if ( null === $status && Db::last_query_failed() ) {
+			// Not knowing is not the same as the team being in: nothing is decided on a status that could not be read.
+			return null;
+		}
 		return null !== $status && in_array( (string) $status, array( 'withdrawn', 'dq' ), true );
 	}
 }

@@ -52,6 +52,25 @@ final class ChatService {
 	 * @return int|WP_Error Message id.
 	 */
 	public static function post( int $match_id, int $user_id, string $body, int $tenant_id = 1 ): int|WP_Error {
+		// Under the lock the draw uses: a swap either finishes first (and the old teams are refused) or sees this message and closes its thread.
+		return MatchTransaction::run(
+			$tenant_id,
+			function () use ( $match_id, $user_id, $body, $tenant_id ): int|WP_Error {
+				return self::post_locked( $match_id, $user_id, $body, $tenant_id );
+			}
+		);
+	}
+
+	/**
+	 * Saves a message. Runs inside a MatchTransaction.
+	 *
+	 * @param int    $match_id  Match.
+	 * @param int    $user_id   Author.
+	 * @param string $body      Text.
+	 * @param int    $tenant_id Tenant.
+	 * @return int|WP_Error Message id.
+	 */
+	private static function post_locked( int $match_id, int $user_id, string $body, int $tenant_id ): int|WP_Error {
 		global $wpdb;
 
 		$fixture = MatchRepository::get( $match_id, $tenant_id );
@@ -63,7 +82,7 @@ final class ChatService {
 			return new WP_Error( 'cgc_chat_empty', __( 'Write a message first.', 'cgc' ) );
 		}
 		$body   = mb_substr( $body, 0, self::MAX_LENGTH );
-		$thread = self::thread( $match_id, $tenant_id );
+		$thread = self::thread( $match_id, $tenant_id, true, true );
 		if ( $thread <= 0 ) {
 			return MatchTransaction::db_error();
 		}
@@ -267,9 +286,10 @@ final class ChatService {
 	 * @param int  $match_id  Match.
 	 * @param int  $tenant_id Tenant.
 	 * @param bool $create    Make it when missing.
+	 * @param bool $held      The caller already holds the lock the draw uses (so no second lock is taken).
 	 * @return int Thread id, 0 when there is none.
 	 */
-	public static function thread( int $match_id, int $tenant_id = 1, bool $create = true ): int {
+	public static function thread( int $match_id, int $tenant_id = 1, bool $create = true, bool $held = false ): int {
 		global $wpdb;
 
 		$table = Schema::table( 'threads' );
@@ -279,7 +299,7 @@ final class ChatService {
 			return $id;
 		}
 		$lock = 'cgc_thread_' . $tenant_id . '_' . $match_id;
-		if ( ! Db::lock( $lock ) ) {
+		if ( ! $held && ! Db::lock( $lock ) ) {
 			return 0;
 		}
 		try {
@@ -294,7 +314,9 @@ final class ChatService {
 				$id = (int) $wpdb->insert_id;
 			}
 		} finally {
-			Db::unlock( $lock );
+			if ( ! $held ) {
+				Db::unlock( $lock );
+			}
 		}
 		return $id;
 	}

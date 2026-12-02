@@ -245,8 +245,8 @@ final class MatchAdmin {
 			echo '<label class="screen-reader-text" for="cgc-play-on-' . esc_attr( (string) $match_id ) . '">' . esc_html__( 'Play on (only if no proposed date is still ahead)', 'cgc' ) . '</label><input type="datetime-local" class="bw-input bw-input--sm" id="cgc-play-on-' . esc_attr( (string) $match_id ) . '" name="play_on" title="' . esc_attr__( 'Play on (only used when the toss decides the date and no proposed date is still ahead)', 'cgc' ) . '"> ';
 		}
 		if ( 'coin_toss' === $code ) {
-			// Only used when the toss decides the date and the teams never chose a course.
-			echo '<span class="bw-select"><select class="bw-select__el" name="course_id" aria-label="' . esc_attr__( 'Course (only if the teams have not chosen one)', 'cgc' ) . '"><option value="">' . esc_html__( 'Course, if none chosen', 'cgc' ) . '</option>';
+			// Only used when the toss decides the date. A course chosen here replaces the one the teams proposed.
+			echo '<span class="bw-select"><select class="bw-select__el" name="course_id" aria-label="' . esc_attr__( 'Course (replaces the teams\' choice, date toss only)', 'cgc' ) . '"><option value="">' . esc_html__( 'Course (optional, replaces the teams\' choice)', 'cgc' ) . '</option>';
 			foreach ( CourseRepository::list_courses( 1, 1, 200 ) as $course ) {
 				echo '<option value="' . esc_attr( (string) $course['id'] ) . '">' . esc_html( (string) $course['name'] ) . '</option>';
 			}
