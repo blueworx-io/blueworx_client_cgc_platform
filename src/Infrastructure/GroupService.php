@@ -29,6 +29,12 @@ final class GroupService {
 	public const TARGET_SIZE = 64;
 
 	/**
+	 * A Rest of World city with at least this many teams (the smallest group that can be published)
+	 * gets groups of its own. Smaller cities share their country's groups.
+	 */
+	public const MIN_LOCAL_POOL = 16;
+
+	/**
 	 * Team statuses that are in the championship and so go into a group.
 	 *
 	 * @var list<string>
@@ -81,12 +87,15 @@ final class GroupService {
 		$groups   = Schema::table( 'groups' );
 		$regions  = Schema::table( 'regions' );
 		$teams    = Schema::table( 'teams' );
+		$venues   = Schema::table( 'venues' );
+		$courses  = Schema::table( 'courses' );
 		$statuses = "'" . implode( "','", self::ENTERED ) . "'";
 		$rows     = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT g.*, r.name AS region_name, r.kind AS region_kind,
+				"SELECT g.*, r.name AS region_name, r.kind AS region_kind, c.name AS venue_name, v.event_date AS venue_date,
 					( SELECT COUNT(*) FROM {$teams} t WHERE t.group_id = g.id AND t.tenant_id = g.tenant_id AND t.status IN ({$statuses}) ) AS team_count
 				FROM {$groups} g LEFT JOIN {$regions} r ON r.id = g.region_id
+					LEFT JOIN {$venues} v ON v.id = r.regional_final_venue_id LEFT JOIN {$courses} c ON c.id = v.course_id
 				WHERE g.stage_id = %d AND g.tenant_id = %d ORDER BY g.id ASC",
 				$stage_id,
 				$tenant_id
@@ -241,7 +250,7 @@ final class GroupService {
 				global $wpdb;
 
 				$teams = Schema::table( 'teams' );
-				$team  = $wpdb->get_row( $wpdb->prepare( "SELECT id, name, group_id, status FROM {$teams} WHERE id = %d AND tenant_id = %d FOR UPDATE", $team_id, $tenant_id ), ARRAY_A );
+				$team  = $wpdb->get_row( $wpdb->prepare( "SELECT id, name, group_id, status, tournament_id FROM {$teams} WHERE id = %d AND tenant_id = %d FOR UPDATE", $team_id, $tenant_id ), ARRAY_A );
 				if ( ! is_array( $team ) || ! in_array( (string) $team['status'], self::ENTERED, true ) ) {
 					return new WP_Error( 'cgc_team_not_found', __( 'That team is not entered in the championship, so it cannot be moved.', 'cgc' ) );
 				}
@@ -258,6 +267,9 @@ final class GroupService {
 					if ( ! empty( $group['draw_published_at'] ) ) {
 						return new WP_Error( 'cgc_draw_published', __( 'A published draw cannot take or lose teams. Swap two teams in the draw instead.', 'cgc' ) );
 					}
+				}
+				if ( self::tournament_of_stage( (int) $target['stage_id'], $tenant_id ) !== (int) $team['tournament_id'] ) {
+					return new WP_Error( 'cgc_group_not_found', __( 'That group belongs to another tournament.', 'cgc' ) );
 				}
 				if ( null !== $source && (int) $source['stage_id'] !== (int) $target['stage_id'] ) {
 					return new WP_Error( 'cgc_group_not_found', __( 'Both groups must be in the same stage.', 'cgc' ) );
@@ -374,7 +386,7 @@ final class GroupService {
 	}
 
 	/**
-	 * Works out the groups: pools by location, cut into groups of at most 64, sizes kept even.
+	 * Works out the groups: pools by location, cut into groups of 64, then 32 and 16, with any rest in a group of its own.
 	 *
 	 * @param int $tournament_id Tournament id.
 	 * @param int $tenant_id     Tenant.
@@ -383,30 +395,42 @@ final class GroupService {
 	private static function plan( int $tournament_id, int $tenant_id ): array|WP_Error {
 		global $wpdb;
 
-		$teams   = Schema::table( 'teams' );
-		$loc     = Schema::table( 'locations' );
-		$rows    = $wpdb->get_results(
+		$teams = Schema::table( 'teams' );
+		$loc   = Schema::table( 'locations' );
+		$rows  = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT t.id, l.country FROM {$teams} t LEFT JOIN {$loc} l ON l.id = t.location_id
+				"SELECT t.id, l.country, l.city FROM {$teams} t LEFT JOIN {$loc} l ON l.id = t.location_id
 				WHERE t.tournament_id = %d AND t.tenant_id = %d AND t.status IN ('approved','active') ORDER BY t.id ASC",
 				$tournament_id,
 				$tenant_id
 			),
 			ARRAY_A
 		);
-		$regions = self::region_ids( $tournament_id, $tenant_id );
 		if ( ! is_array( $rows ) || Db::last_query_failed() ) {
+			return StructureTransaction::db_error(); // Checked before any other query clears the error.
+		}
+		$regions = self::region_ids( $tournament_id, $tenant_id );
+		if ( Db::last_query_failed() ) {
 			return StructureTransaction::db_error();
 		}
 		if ( ! isset( $regions['Rest of World'], $regions['Europe'] ) ) {
 			return new WP_Error( 'cgc_no_regions', __( 'This tournament has no regions yet.', 'cgc' ) );
 		}
 
+		$cities = array();
+		foreach ( $rows as $row ) {
+			$key            = (string) $row['country'] . '|' . (string) $row['city'];
+			$cities[ $key ] = ( $cities[ $key ] ?? 0 ) + 1;
+		}
 		$pools = array();
 		foreach ( $rows as $row ) {
-			$country         = (string) $row['country'];
-			$kind            = ChampionshipTemplate::kind_for_country( $country );
-			$key             = ChampionshipTemplate::KIND_ROW === $kind ? 'row:' . $country : $kind;
+			$country = (string) $row['country'];
+			$kind    = ChampionshipTemplate::kind_for_country( $country );
+			$key     = $kind;
+			if ( ChampionshipTemplate::KIND_ROW === $kind ) {
+				$local = '' !== (string) $row['city'] && $cities[ $country . '|' . $row['city'] ] >= self::MIN_LOCAL_POOL;
+				$key   = 'row:' . $country . ( $local ? ' - ' . $row['city'] : '' );
+			}
 			$pools[ $key ][] = (int) $row['id'];
 		}
 		ksort( $pools );
@@ -420,12 +444,8 @@ final class GroupService {
 		$counter = array();
 		$plan    = array();
 		foreach ( $pools as $key => $ids ) {
-			$count = (int) ceil( count( $ids ) / self::TARGET_SIZE );
-			$base  = intdiv( count( $ids ), $count );
-			$extra = count( $ids ) % $count;
-			$next  = 0;
-			for ( $g = 0; $g < $count; $g++ ) {
-				$size = $base + ( $g < $extra ? 1 : 0 );
+			$next = 0;
+			foreach ( BracketEngine::group_sizes( count( $ids ) ) as $g => $size ) {
 				if ( ChampionshipTemplate::KIND_UK === $key ) {
 					$region_name = $uk_regions[ $g % count( $uk_regions ) ]; // Until CGC gives a postcode map, UK groups take the regions in turn.
 					$label       = $region_name;
@@ -527,6 +547,19 @@ final class GroupService {
 			}
 		}
 		return true;
+	}
+
+	/**
+	 * Tournament a stage belongs to, or 0.
+	 *
+	 * @param int $stage_id  Stage id.
+	 * @param int $tenant_id Tenant.
+	 */
+	public static function tournament_of_stage( int $stage_id, int $tenant_id = 1 ): int {
+		global $wpdb;
+
+		$table = Schema::table( 'stages' );
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT tournament_id FROM {$table} WHERE id = %d AND tenant_id = %d", $stage_id, $tenant_id ) );
 	}
 
 	/**

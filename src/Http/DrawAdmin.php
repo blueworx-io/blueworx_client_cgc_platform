@@ -274,7 +274,10 @@ final class DrawAdmin {
 	 */
 	public static function handle_publish(): void {
 		self::guard_post( 'cgc_draw_publish' );
-		$result = DrawService::publish( self::post_int( 'group' ) );
+		$result = DrawService::publish(
+			self::post_int( 'group' ),
+			isset( $_POST['revision'] ) ? sanitize_key( wp_unslash( (string) $_POST['revision'] ) ) : '' // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Checked in guard_post().
+		);
 		Admin::back( self::DRAW, is_wp_error( $result ) ? $result : true, __( 'Draw published. The first round is open.', 'cgc' ) );
 	}
 
@@ -304,13 +307,34 @@ final class DrawAdmin {
 				admin_url( 'admin.php' )
 			)
 		) . '">' . esc_html__( 'Open draw', 'cgc' ) . '</a></div></div><div class="bw-card__body">';
+		echo '<p class="bw-table__sub" data-cgc-venue>' . esc_html( self::venue_text( $group ) ) . '</p>';
 		foreach ( BracketEngine::warnings( count( $teams ), (string) $group['bye_policy'] ) as $warning ) {
-			if ( 'byes' === $warning['code'] || 'too_large' === $warning['code'] || 'too_small' === $warning['code'] ) {
+			if ( 'byes' === $warning['code'] || 'not_exact' === $warning['code'] || 'too_large' === $warning['code'] || 'too_small' === $warning['code'] ) {
 				echo '<div class="bw-notice bw-notice--warning" role="status" data-cgc-warning="' . esc_attr( $warning['code'] ) . '"><i class="bw-icon bw-notice__icon" data-lucide="triangle-alert"></i><div class="bw-notice__body"><p class="bw-notice__text">' . esc_html( self::warning_text( $warning ) ) . '</p></div></div>';
 			}
 		}
 		self::team_table( $teams, (int) $group['id'], ! $published, $choices, $tournament_id );
 		echo '</div></section>';
+	}
+
+	/**
+	 * Where this group's winners go next.
+	 *
+	 * @param array<string, mixed> $group Group row from GroupService::all().
+	 */
+	private static function venue_text( array $group ): string {
+		if ( 'row' === (string) $group['region_kind'] ) {
+			return __( 'No Regional Final: the Main and 2nd Chance winners play the Group Final.', 'cgc' );
+		}
+		if ( empty( $group['venue_name'] ) ) {
+			return __( 'Regional Final venue: not assigned yet.', 'cgc' );
+		}
+		return sprintf(
+			/* translators: 1: venue name, 2: date. */
+			__( 'Regional Final: %1$s, %2$s', 'cgc' ),
+			(string) $group['venue_name'],
+			empty( $group['venue_date'] ) ? __( 'date not set', 'cgc' ) : wp_date( 'j M Y', (int) strtotime( (string) $group['venue_date'] . ' 12:00:00 UTC' ) )
+		);
 	}
 
 	/**
@@ -324,7 +348,7 @@ final class DrawAdmin {
 	 */
 	private static function team_table( array $teams, int $group_id, bool $droppable, array $choices, int $tournament_id ): void {
 		$movable = 0 === $group_id || $droppable;
-		echo '<div class="bw-tablescroll cgc-dropzone"' . ( $droppable ? ' data-cgc-group="' . esc_attr( (string) $group_id ) . '"' : '' ) . '><table class="bw-table"><thead><tr><th></th><th>' . esc_html__( 'Team', 'cgc' ) . '</th><th>' . esc_html__( 'Location', 'cgc' ) . '</th><th>' . esc_html__( 'Combined index', 'cgc' ) . '</th><th>' . esc_html__( 'Move to', 'cgc' ) . '</th></tr></thead><tbody>';
+		echo '<div class="bw-tablescroll bw-repeater"' . ( $droppable ? ' data-cgc-group="' . esc_attr( (string) $group_id ) . '"' : '' ) . '><table class="bw-table"><thead><tr><th></th><th>' . esc_html__( 'Team', 'cgc' ) . '</th><th>' . esc_html__( 'Location', 'cgc' ) . '</th><th>' . esc_html__( 'Combined index', 'cgc' ) . '</th><th>' . esc_html__( 'Move to', 'cgc' ) . '</th></tr></thead><tbody>';
 		if ( array() === $teams ) {
 			echo '<tr><td colspan="5"><span class="bw-table__sub">' . esc_html__( 'No teams', 'cgc' ) . '</span></td></tr>';
 		}
@@ -386,7 +410,7 @@ final class DrawAdmin {
 
 		if ( $drawn && ! $published ) {
 			self::form_open( 'cgc_draw_publish', $tournament_id );
-			echo '<input type="hidden" name="group" value="' . esc_attr( (string) $group_id ) . '">';
+			echo '<input type="hidden" name="group" value="' . esc_attr( (string) $group_id ) . '"><input type="hidden" name="revision" value="' . esc_attr( DrawService::revision( $group_id ) ) . '">';
 			echo '<button type="submit" class="bw-btn bw-btn--primary" data-cgc-publish>' . esc_html__( 'Publish draw', 'cgc' ) . '</button> <span class="bw-table__sub">' . esc_html__( 'Opens the first round. You cannot run the draw again afterwards.', 'cgc' ) . '</span></form>';
 		}
 		echo '</div></section>';
@@ -501,8 +525,8 @@ final class DrawAdmin {
 				),
 			'not_exact' => __( 'This group is not 64, 32 or 16 teams. The default bye policy will not publish it: move teams between groups, or choose another bye policy.', 'cgc' ),
 			'overflow' => sprintf(
-				/* translators: 1: number of bye teams, 2: places reserved. */
-				__( 'Up to %1$d bye teams could lose in Round 2 and need a 2nd Chance place, but only %2$d are reserved. If that happens you will be asked to add a play-in or a guarantee match.', 'cgc' ),
+				/* translators: 1: number of bye teams, 2: places the brief says to hold back. */
+				__( 'Up to %1$d bye teams could lose in Round 2 and need a 2nd Chance place (the brief holds back %2$d). No places are reserved or linked yet: this policy is a warning only until the match lifecycle is built, and an organiser will then choose a play-in or a guarantee match.', 'cgc' ),
 				$warning['byes'],
 				$warning['reserved']
 			),
@@ -544,7 +568,7 @@ final class DrawAdmin {
 	private static function policies(): array {
 		return array(
 			BracketEngine::POLICY_EXACT_SIZE => __( 'Exact size: publish groups of 64, 32 or 16 only', 'cgc' ),
-			BracketEngine::POLICY_LATE_ENTRY => __( 'Late entry: bye teams that lose in Round 2 join 2nd Chance', 'cgc' ),
+			BracketEngine::POLICY_LATE_ENTRY => __( 'Late entry: warning only, 2nd Chance places are not reserved yet', 'cgc' ),
 			BracketEngine::POLICY_R1_ONLY    => __( 'Round 1 losers only: warn about the two-match guarantee', 'cgc' ),
 		);
 	}

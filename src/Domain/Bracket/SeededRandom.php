@@ -41,9 +41,10 @@ final class SeededRandom {
 			return $min;
 		}
 		$range = $max - $min + 1;
-		$limit = intdiv( 4294967296, $range ) * $range;
+		// 24 bits, so every number fits a PHP integer on 32-bit servers too.
+		$limit = intdiv( 16777216, $range ) * $range;
 		do {
-			$value = (int) hexdec( substr( hash( 'sha256', $this->seed . ':' . $this->counter ), 0, 8 ) );
+			$value = (int) hexdec( substr( hash( 'sha256', $this->seed . ':' . $this->counter ), 0, 6 ) );
 			++$this->counter;
 		} while ( $value >= $limit );
 		return $min + $value % $range;

@@ -219,14 +219,15 @@ final class DrawService {
 	/**
 	 * Publishes a draft draw: fixtures open, and the draw can no longer be re-run.
 	 *
-	 * @param int $group_id  Group id.
-	 * @param int $tenant_id Tenant.
+	 * @param int    $group_id  Group id.
+	 * @param string $revision  The draft the organiser checked, from revision(). A draft changed since then is refused.
+	 * @param int    $tenant_id Tenant.
 	 * @return array{matches: int}|WP_Error
 	 */
-	public static function publish( int $group_id, int $tenant_id = 1 ): array|WP_Error {
+	public static function publish( int $group_id, string $revision, int $tenant_id = 1 ): array|WP_Error {
 		return StructureTransaction::run(
 			$tenant_id,
-			static function () use ( $group_id, $tenant_id ): array|WP_Error {
+			static function () use ( $group_id, $revision, $tenant_id ): array|WP_Error {
 				global $wpdb;
 
 				$group = GroupService::get_locked( $group_id, $tenant_id );
@@ -241,8 +242,11 @@ final class DrawService {
 				if ( array() === $rows || count( $teams ) < 2 ) {
 					return new WP_Error( 'cgc_no_draw', __( 'Draw the group and check the preview before publishing.', 'cgc' ) );
 				}
-				if ( count( BracketEngine::structure( count( $teams ) ) ) !== count( $rows ) ) {
-					return new WP_Error( 'cgc_draw_stale', __( 'The teams in this group changed after the draw. Draw it again before publishing.', 'cgc' ) );
+				if ( count( BracketEngine::structure( count( $teams ) ) ) !== count( $rows ) || self::drawn_team_ids( $rows ) !== self::team_ids( $teams ) ) {
+					return new WP_Error( 'cgc_draw_stale', __( 'The teams in this group changed after the draw (a team left or was moved). Draw it again before publishing.', 'cgc' ) );
+				}
+				if ( '' === $revision || ! hash_equals( self::revision_of( $group, $teams ), $revision ) ) {
+					return new WP_Error( 'cgc_draw_changed', __( 'This draw was changed after you opened it, perhaps in another window. Check the draw as it is now, then publish it.', 'cgc' ) );
 				}
 				if ( ! BracketEngine::can_publish( count( $teams ), (string) $group['bye_policy'] ) ) {
 					return new WP_Error( 'cgc_cannot_publish', __( 'This group cannot be published as it is: the default bye policy needs a group of 64, 32 or 16 teams. Move teams between groups, or choose another bye policy and draw again.', 'cgc' ) );
@@ -297,6 +301,63 @@ final class DrawService {
 				return array( 'matches' => count( $rows ) );
 			}
 		);
+	}
+
+	/**
+	 * A short code for the draft as it stands: it changes when the draw is run again or two teams are
+	 * swapped. The publish form carries it, so only the draft the organiser looked at is published.
+	 *
+	 * @param int $group_id  Group id.
+	 * @param int $tenant_id Tenant.
+	 */
+	public static function revision( int $group_id, int $tenant_id = 1 ): string {
+		$group = GroupService::get( $group_id, $tenant_id );
+		return null === $group ? '' : self::revision_of( $group, GroupService::teams( $group_id, $tenant_id ) );
+	}
+
+	/**
+	 * Revision of a group and its teams.
+	 *
+	 * @param array<string, mixed>       $group Group row.
+	 * @param list<array<string, mixed>> $teams Teams in seed order.
+	 */
+	private static function revision_of( array $group, array $teams ): string {
+		$seeds = array();
+		foreach ( $teams as $team ) {
+			$seeds[] = $team['id'] . ':' . ( null === $team['seed'] ? '' : $team['seed'] );
+		}
+		return substr( hash( 'sha256', $group['id'] . '|' . $group['draw_seed'] . '|' . $group['seeding_method'] . '|' . $group['bye_policy'] . '|' . implode( ',', $seeds ) ), 0, 20 );
+	}
+
+	/**
+	 * Sorted ids of every team placed in the fixtures.
+	 *
+	 * @param list<array<string, mixed>> $rows Match rows.
+	 * @return array<int, int>
+	 */
+	private static function drawn_team_ids( array $rows ): array {
+		$ids = array();
+		foreach ( $rows as $row ) {
+			foreach ( array( 'team_a_id', 'team_b_id' ) as $column ) {
+				if ( ! empty( $row[ $column ] ) ) {
+					$ids[ (int) $row[ $column ] ] = (int) $row[ $column ];
+				}
+			}
+		}
+		sort( $ids );
+		return $ids;
+	}
+
+	/**
+	 * Sorted ids of some teams.
+	 *
+	 * @param list<array<string, mixed>> $teams Teams.
+	 * @return array<int, int>
+	 */
+	private static function team_ids( array $teams ): array {
+		$ids = array_map( static fn( array $team ): int => (int) $team['id'], $teams );
+		sort( $ids );
+		return $ids;
 	}
 
 	/**
@@ -535,7 +596,7 @@ final class DrawService {
 	 * @return array<string, array<int, array{0: string, 1: string}>>
 	 */
 	private static function windows( array $group, array $sizes, int $tenant_id ): array {
-		$tournament = self::tournament_of_stage( (int) $group['stage_id'], $tenant_id );
+		$tournament = GroupService::tournament_of_stage( (int) $group['stage_id'], $tenant_id );
 		$start      = TournamentRepository::start_date( $tournament, $tenant_id )->format( 'Y-m-d' );
 		$shift      = ChampionshipTemplate::shift_days( $start );
 		$out        = array();
@@ -562,7 +623,7 @@ final class DrawService {
 	private static function code_prefix( array $group, int $tenant_id ): string {
 		global $wpdb;
 
-		$tournament = self::tournament_of_stage( (int) $group['stage_id'], $tenant_id );
+		$tournament = GroupService::tournament_of_stage( (int) $group['stage_id'], $tenant_id );
 		$row        = TournamentRepository::get( $tournament, $tenant_id );
 		$year       = null === $row ? 0 : (int) $row['season_year'];
 		$region     = GroupService::get( (int) $group['id'], $tenant_id );
@@ -577,19 +638,6 @@ final class DrawService {
 			$wpdb->prepare( "SELECT COUNT(*) FROM {$groups} WHERE stage_id = %d AND tenant_id = %d AND region_id = %d AND id <= %d", (int) $group['stage_id'], $tenant_id, (int) $group['region_id'], (int) $group['id'] )
 		);
 		return 'CGC' . sprintf( '%02d', $year % 100 ) . '-' . $code . '-G' . max( 1, $ordinal );
-	}
-
-	/**
-	 * Tournament a stage belongs to.
-	 *
-	 * @param int $stage_id  Stage id.
-	 * @param int $tenant_id Tenant.
-	 */
-	private static function tournament_of_stage( int $stage_id, int $tenant_id ): int {
-		global $wpdb;
-
-		$table = Schema::table( 'stages' );
-		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT tournament_id FROM {$table} WHERE id = %d AND tenant_id = %d", $stage_id, $tenant_id ) );
 	}
 
 	/**

@@ -321,6 +321,9 @@ final class BracketEngineTest extends TestCase {
 		$this->assertSame( array( 'byes', 'guarantee' ), $codes( 50, 'r1_losers_only' ) );
 		$this->assertSame( 14, BracketEngine::warnings( 50, 'late_entry' )[0]['byes'] );
 		$this->assertSame( 7, BracketEngine::warnings( 50, 'late_entry' )[0]['reserved'] );
+		$this->assertSame( array( 'not_exact' ), $codes( 8, 'exact_size' ) );
+		$this->assertSame( array(), $codes( 8, 'late_entry' ) );
+		$this->assertSame( array(), $codes( 16, 'exact_size' ) );
 		$this->assertSame( array( 'too_small' ), $codes( 1, 'exact_size' ) );
 		$this->assertSame( array( 'too_large' ), $codes( 65, 'exact_size' ) );
 	}
@@ -329,10 +332,27 @@ final class BracketEngineTest extends TestCase {
 		$this->assertTrue( BracketEngine::can_publish( 64, 'exact_size' ) );
 		$this->assertTrue( BracketEngine::can_publish( 32, 'exact_size' ) );
 		$this->assertFalse( BracketEngine::can_publish( 50, 'exact_size' ) );
+		$this->assertFalse( BracketEngine::can_publish( 8, 'exact_size' ), 'A full bracket of 8 is not one of the listed sizes.' );
+		$this->assertFalse( BracketEngine::can_publish( 2, 'exact_size' ) );
+		$this->assertTrue( BracketEngine::can_publish( 16, 'exact_size' ) );
+		$this->assertTrue( BracketEngine::can_publish( 8, 'late_entry' ) );
 		$this->assertTrue( BracketEngine::can_publish( 50, 'late_entry' ) );
 		$this->assertTrue( BracketEngine::can_publish( 50, 'r1_losers_only' ) );
 		$this->assertFalse( BracketEngine::can_publish( 65, 'late_entry' ) );
 		$this->assertFalse( BracketEngine::can_publish( 1, 'late_entry' ) );
+	}
+
+	public function test_groups_are_cut_into_sizes_the_default_policy_can_publish(): void {
+		$this->assertSame( array( 64, 32, 16 ), BracketEngine::group_sizes( 112 ) );
+		$this->assertSame( array( 64, 64 ), BracketEngine::group_sizes( 128 ) );
+		$this->assertSame( array( 64, 6 ), BracketEngine::group_sizes( 70 ) );
+		$this->assertSame( array( 64, 32, 4 ), BracketEngine::group_sizes( 100 ) );
+		$this->assertSame( array( 10 ), BracketEngine::group_sizes( 10 ) );
+		$this->assertSame( array( 16 ), BracketEngine::group_sizes( 16 ) );
+		$this->assertSame( array(), BracketEngine::group_sizes( 0 ) );
+		foreach ( array( 17, 31, 47, 63, 95, 130 ) as $n ) {
+			$this->assertSame( $n, array_sum( BracketEngine::group_sizes( $n ) ), "n=$n: every team is placed" );
+		}
 	}
 
 	public function test_seeded_random_is_repeatable_and_in_range(): void {

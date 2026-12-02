@@ -25,6 +25,13 @@ final class BracketEngine {
 
 	public const MAX_SIZE = 64;
 
+	/**
+	 * The group sizes the default bye policy publishes (BUILD_BRIEF section 6).
+	 *
+	 * @var array<int, int>
+	 */
+	public const EXACT_SIZES = array( 64, 32, 16 );
+
 	public const POLICY_EXACT_SIZE = 'exact_size';
 	public const POLICY_LATE_ENTRY = 'late_entry';
 	public const POLICY_R1_ONLY    = 'r1_losers_only';
@@ -312,7 +319,16 @@ final class BracketEngine {
 		}
 		$byes = self::sizes( $n )['byes'];
 		if ( 0 === $byes ) {
-			return array();
+			// A full bracket of 2, 4 or 8 is not one of the sizes the default policy publishes.
+			return self::POLICY_EXACT_SIZE === $policy && ! in_array( $n, self::EXACT_SIZES, true )
+				? array(
+					array(
+						'code'     => 'not_exact',
+						'byes'     => 0,
+						'reserved' => 0,
+					),
+				)
+				: array();
 		}
 		$reserved = intdiv( $byes, 2 );
 		$second   = match ( $policy ) {
@@ -336,7 +352,7 @@ final class BracketEngine {
 
 	/**
 	 * Whether a group of this size can be published under a bye policy. The default policy
-	 * publishes only power-of-two groups; the other two accept byes.
+	 * publishes only groups of 64, 32 or 16; the other two accept byes.
 	 *
 	 * @param int    $n      Number of teams.
 	 * @param string $policy Bye policy.
@@ -345,7 +361,28 @@ final class BracketEngine {
 		if ( $n < 2 || $n > self::MAX_SIZE ) {
 			return false;
 		}
-		return self::is_pow2( $n ) || self::POLICY_EXACT_SIZE !== $policy;
+		return in_array( $n, self::EXACT_SIZES, true ) || self::POLICY_EXACT_SIZE !== $policy;
+	}
+
+	/**
+	 * Cuts a pool of teams into groups, preferring sizes the default policy can publish: 64s first,
+	 * then 32 and 16. Fewer than 16 teams, or what is left over, is one group that needs a decision.
+	 *
+	 * @param int $teams Teams in the pool.
+	 * @return array<int, int> Group sizes, largest first.
+	 */
+	public static function group_sizes( int $teams ): array {
+		$sizes = array();
+		foreach ( self::EXACT_SIZES as $size ) {
+			while ( $teams >= $size ) {
+				$sizes[] = $size;
+				$teams  -= $size;
+			}
+		}
+		if ( $teams > 0 ) {
+			$sizes[] = $teams;
+		}
+		return $sizes;
 	}
 
 	/**

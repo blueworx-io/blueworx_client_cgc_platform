@@ -79,6 +79,10 @@ test( 'build groups: 64 UK teams make one South West group, and the others go to
 	await expect( S.page.locator( `[data-group-card="${ S.groups[ 'Europe 1' ] }"] [data-cgc-warning=byes]` ) ).toContainText( '1 bye' );
 	await expect( S.page.locator( `[data-group-card="${ S.groups[ 'Australia 1' ] }"] [data-cgc-warning=byes]` ) ).toContainText( '3 byes' );
 	await expect( S.page.locator( `[data-group-card="${ S.groups[ 'South West 1' ] }"] [data-cgc-warning]` ) ).toHaveCount( 0 );
+	// Each card says where its winners go next.
+	await expect( S.page.locator( `[data-group-card="${ S.groups[ 'South West 1' ] }"] [data-cgc-venue]` ) ).toContainText( 'Celtic Manor, 30 Sep 2027' );
+	await expect( S.page.locator( `[data-group-card="${ S.groups[ 'Europe 1' ] }"] [data-cgc-venue]` ) ).toContainText( 'not assigned yet' );
+	await expect( S.page.locator( `[data-group-card="${ S.groups[ 'Australia 1' ] }"] [data-cgc-venue]` ) ).toContainText( 'No Regional Final' );
 } );
 
 test( 'drag a team to another group: the move is saved and audited', async () => {
@@ -172,6 +176,22 @@ test( 'a swap needs a reason, and writes an audit entry', async () => {
 	// Seeds 1 and 2 are still in opposite halves.
 	expect( after.seed1_slot ).toBeLessThanOrEqual( 16 );
 	expect( after.seed2_slot ).toBeGreaterThan( 16 );
+} );
+
+test( 'a draw changed after it was opened is not published by the old button', async () => {
+	const form = S.page.locator( 'form:has([data-cgc-publish])' );
+	const revision = await form.locator( 'input[name=revision]' ).getAttribute( 'value' );
+	expect( revision ).toMatch( /^[0-9a-f]{20}$/ );
+	const nonce = await form.locator( 'input[name=_cgc_nonce]' ).getAttribute( 'value' );
+
+	// Another window runs the draw again.
+	await S.page.click( '[data-cgc-preview]' );
+	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Draft draw made' );
+	const response = await S.page.request.post( '/wp-admin/admin-post.php', {
+		form: { action: 'cgc_draw_publish', _cgc_nonce: nonce, group: S.groups[ 'South West 1' ], tournament: '', revision },
+	} );
+	expect( await response.text() ).toContain( 'changed after you opened it' );
+	expect( ( await probe( S.page, 'group', { id: S.groups[ 'South West 1' ] } ) ).group.draw_published_at ).toBeNull();
 } );
 
 test( 'publishing opens round 1, and re-running the draw is then disabled and refused', async () => {

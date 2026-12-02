@@ -30,6 +30,25 @@ final class ChampionshipSetup {
 	 * @return bool Whether everything exists afterwards.
 	 */
 	public static function ensure( int $tournament_id, int $tenant_id = 1 ): bool {
+		// Two requests upgrading at once must not both add the same stage or region: the tables have no unique key for them.
+		$lock = 'cgc_template_' . $tenant_id . '_' . $tournament_id;
+		if ( ! Db::lock( $lock ) ) {
+			return false;
+		}
+		try {
+			return self::write( $tournament_id, $tenant_id );
+		} finally {
+			Db::unlock( $lock );
+		}
+	}
+
+	/**
+	 * Writes whatever of the template is missing. The caller holds the lock.
+	 *
+	 * @param int $tournament_id Tournament id.
+	 * @param int $tenant_id     Tenant.
+	 */
+	private static function write( int $tournament_id, int $tenant_id ): bool {
 		$start = substr( (string) self::first_stage_start( $tournament_id, $tenant_id ), 0, 10 );
 		$shift = ChampionshipTemplate::shift_days( '' === $start ? TournamentRepository::DEFAULT_START : $start );
 

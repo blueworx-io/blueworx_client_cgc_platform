@@ -58,9 +58,10 @@ final class DrawServiceTest extends TestCase {
 	/**
 	 * Scripts four seeded teams (ids 11 to 14, seeds 1 to 4) and their fixtures with the given status.
 	 *
-	 * @param string $status Status of every fixture except byes.
+	 * @param string $status        Status of every fixture except byes.
+	 * @param int    $still_entered How many of the four teams are still entered (the rest were refunded since the draw).
 	 */
-	private function four_team_draw( string $status ): void {
+	private function four_team_draw( string $status, int $still_entered = 4 ): void {
 		$teams = array();
 		foreach ( array( 11, 12, 13, 14 ) as $i => $id ) {
 			$teams[] = array(
@@ -88,7 +89,7 @@ final class DrawServiceTest extends TestCase {
 				'winner_team_id' => null,
 			);
 		}
-		$this->db->when( '/FROM wp_cgc_teams t/', $teams )->when( '/FROM wp_cgc_matches WHERE group_id/', $rows );
+		$this->db->when( '/FROM wp_cgc_teams t/', array_slice( $teams, 0, $still_entered ) )->when( '/FROM wp_cgc_matches WHERE group_id/', $rows );
 	}
 
 	/**
@@ -113,11 +114,59 @@ final class DrawServiceTest extends TestCase {
 
 	public function test_a_published_draw_cannot_be_published_twice(): void {
 		$this->group( '2027-04-01 10:00:00' );
-		$result = DrawService::publish( self::GROUP );
+		$result = DrawService::publish( self::GROUP, 'anything' );
 
 		$this->assertInstanceOf( \WP_Error::class, $result );
 		$this->assertSame( 'cgc_already_published', $result->get_error_code() );
 		$this->assertSame( array(), $this->writes() );
+	}
+
+	/**
+	 * Scripts the group row for the read that has no lock.
+	 *
+	 * @param array<string, mixed> $row Group row.
+	 */
+	private function plain_group( array $row ): void {
+		$this->db->when( '/FROM wp_cgc_groups g LEFT JOIN/', $row );
+	}
+
+	public function test_a_draw_cannot_be_published_after_a_drawn_team_left(): void {
+		// Four teams were drawn. One was refunded since, so three remain: the fixture count (4) is the same.
+		$this->group( null );
+		$this->four_team_draw( 'draft', 3 );
+		$result = DrawService::publish( self::GROUP, 'whatever' );
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'cgc_draw_stale', $result->get_error_code() );
+		$this->assertSame( array(), $this->writes() );
+	}
+
+	public function test_only_the_draft_the_organiser_checked_is_published(): void {
+		$row = array(
+			'id'                => self::GROUP,
+			'stage_id'          => 2,
+			'region_id'         => 3,
+			'name'              => 'South West 1',
+			'seeding_method'    => 'random',
+			'bye_policy'        => 'late_entry',
+			'draw_seed'         => 'abc123',
+			'draw_published_at' => null,
+		);
+		$this->db->when( '/FROM wp_cgc_groups WHERE id = ' . self::GROUP . ' /', $row );
+		$this->plain_group( $row );
+		$this->four_team_draw( 'draft' );
+
+		$stale = DrawService::publish( self::GROUP, 'not-the-revision-i-saw' );
+		$this->assertInstanceOf( \WP_Error::class, $stale );
+		$this->assertSame( 'cgc_draw_changed', $stale->get_error_code() );
+		$this->assertSame( array(), $this->db->inserts );
+
+		$revision = DrawService::revision( self::GROUP );
+		$this->assertNotSame( '', $revision );
+		$done = DrawService::publish( self::GROUP, $revision );
+		$this->assertIsArray( $done );
+		$this->assertNotEmpty( $this->db->matching( '/^UPDATE wp_cgc_groups SET draw_published_at/' ) );
+		$this->assertSame( 'draw.publish', $this->db->inserts[0][1]['action'] );
 	}
 
 	public function test_an_unknown_seeding_method_is_refused_before_the_database_is_touched(): void {
