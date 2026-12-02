@@ -15,6 +15,7 @@ use CGC\Championship\Infrastructure\DeadlineService;
 use CGC\Championship\Infrastructure\EscalationService;
 use CGC\Championship\Infrastructure\MatchQueries;
 use CGC\Championship\Infrastructure\MatchRepository;
+use CGC\Championship\Infrastructure\ResultService;
 
 /**
  * BUILD_BRIEF section 5, background jobs. Every hook is idempotent. The 15-minute sweeper catches anything a
@@ -33,6 +34,9 @@ final class MatchJobs {
 		add_action( 'cgc_proposal_escalate', array( self::class, 'proposal_escalate' ) );
 		add_action( 'cgc_round_reminder', array( self::class, 'round_reminder' ), 10, 2 );
 		add_action( 'cgc_match_deadline', array( self::class, 'match_deadline' ) );
+		add_action( 'cgc_result_autoconfirm', array( self::class, 'result_autoconfirm' ) );
+		add_action( 'cgc_result_submission_due', array( self::class, 'result_submission_due' ) );
+		add_action( 'cgc_result_submitted', array( self::class, 'schedule_result' ), 10, 3 );
 		add_action( 'cgc_sweeper', array( self::class, 'run_sweeper' ) );
 		add_action( 'cgc_match_changed', array( self::class, 'schedule_match' ), 10, 2 );
 		add_action( 'cgc_draw_published', array( self::class, 'schedule_group' ), 10, 2 );
@@ -87,6 +91,43 @@ final class MatchJobs {
 	}
 
 	/**
+	 * Hook cgc_result_autoconfirm: confirms a result the other team did not answer.
+	 *
+	 * @param int $result_id Result.
+	 */
+	public static function result_autoconfirm( $result_id ): void {
+		ResultService::auto_confirm( (int) $result_id );
+	}
+
+	/**
+	 * Hook cgc_result_submission_due: flags a match with no scorecard 48 hours after its date.
+	 *
+	 * @param int $match_id Match.
+	 */
+	public static function result_submission_due( $match_id ): void {
+		ResultService::submission_check( (int) $match_id );
+	}
+
+	/**
+	 * Schedules the auto-confirmation of a submitted result.
+	 *
+	 * @param int $result_id Result.
+	 * @param int $match_id  Match.
+	 * @param int $tenant_id Tenant.
+	 */
+	public static function schedule_result( $result_id, $match_id = 0, $tenant_id = 1 ): void {
+		unset( $match_id );
+		if ( ! function_exists( 'as_schedule_single_action' ) ) {
+			return;
+		}
+		$result = ResultService::get( (int) $result_id, (int) $tenant_id );
+		$at     = null === $result ? null : MatchRepository::time( (string) $result['submitted_at'] );
+		if ( null !== $at ) {
+			as_schedule_single_action( $at->modify( '+' . ResultService::confirm_hours() . ' hours' )->getTimestamp(), 'cgc_result_autoconfirm', array( (int) $result_id ), self::GROUP, true );
+		}
+	}
+
+	/**
 	 * Hook cgc_sweeper: runs one sweep.
 	 */
 	public static function run_sweeper(): void {
@@ -97,7 +138,7 @@ final class MatchJobs {
 	 * Finds everything that is due and runs it. Also callable directly (the demo console and tests).
 	 *
 	 * @param int $tenant_id Tenant.
-	 * @return array{rounds: int, escalated: int, reminded: int, deadlines: int}
+	 * @return array{rounds: int, escalated: int, reminded: int, deadlines: int, confirmed: int, overdue: int}
 	 */
 	public static function sweep( $tenant_id = 1 ): array {
 		$tenant_id = (int) $tenant_id > 0 ? (int) $tenant_id : 1;
@@ -107,6 +148,8 @@ final class MatchJobs {
 			'escalated' => 0,
 			'reminded'  => 0,
 			'deadlines' => 0,
+			'confirmed' => 0,
+			'overdue'   => 0,
 		);
 
 		foreach ( MatchQueries::rounds_to_open( $now, $tenant_id ) as $id ) {
@@ -134,6 +177,9 @@ final class MatchJobs {
 				}
 			}
 		);
+		$results          = ResultService::sweep( $now, $tenant_id );
+		$out['confirmed'] = $results['confirmed'];
+		$out['overdue']   = $results['overdue'];
 		return $out;
 	}
 
@@ -179,6 +225,13 @@ final class MatchJobs {
 			if ( $when > Clock::now() ) {
 				// The offset is part of the arguments, so the three reminders are three different jobs.
 				as_schedule_single_action( $when->getTimestamp(), 'cgc_round_reminder', array( (int) $match_id, $offset ), self::GROUP, true );
+			}
+		}
+		$played = MatchRepository::time( (string) ( $fixture['scheduled_at'] ?? '' ) );
+		if ( null !== $played && MatchRepository::AGREED === (string) $fixture['status'] ) {
+			$due = $played->modify( '+' . ResultService::SUBMISSION_HOURS . ' hours' );
+			if ( $due > Clock::now() ) {
+				as_schedule_single_action( $due->getTimestamp(), 'cgc_result_submission_due', $args, self::GROUP, true );
 			}
 		}
 		$next = EscalationService::next_step_due( (int) $match_id, (int) $tenant_id );

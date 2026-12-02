@@ -31,6 +31,13 @@ final class MatchAdvancer {
 	private const NOT_PLAYED = array( 'walkover', 'double_forfeit', 'coin_toss', 'bye' );
 
 	/**
+	 * Result methods of a match that was played (the result milestone).
+	 *
+	 * @var list<string>
+	 */
+	private const PLAYED = array( 'regulation', 'sudden_death', 'putt_off', 'admin_override' );
+
+	/**
 	 * Ends a match.
 	 *
 	 * @param array<string, mixed> $fixture     Match row.
@@ -38,9 +45,10 @@ final class MatchAdvancer {
 	 * @param string               $method    walkover, double_forfeit or coin_toss.
 	 * @param string               $reason    Why, for the audit log.
 	 * @param int                  $tenant_id Tenant.
+	 * @param array<string, mixed> $extra     More match columns to set at the same time (margin_text, holes_played, played_at, source).
 	 * @return bool|WP_Error
 	 */
-	public static function finish( array $fixture, ?int $winner, string $method, string $reason, int $tenant_id = 1 ): bool|WP_Error {
+	public static function finish( array $fixture, ?int $winner, string $method, string $reason, int $tenant_id = 1, array $extra = array() ): bool|WP_Error {
 		global $wpdb;
 
 		$match_id = (int) $fixture['id'];
@@ -48,13 +56,16 @@ final class MatchAdvancer {
 		$b        = (int) $fixture['team_b_id'];
 		$loser    = null === $winner ? null : ( $winner === $a ? $b : $a );
 		$now      = Clock::mysql();
-		$set      = array(
-			'status'         => MatchRepository::COMPLETED,
-			'winner_team_id' => $winner,
-			'loser_team_id'  => $loser > 0 ? $loser : null,
-			'result_method'  => $method,
-			'completed_at'   => $now,
-			'updated_at'     => $now,
+		$set      = array_merge(
+			array(
+				'status'         => MatchRepository::COMPLETED,
+				'winner_team_id' => $winner,
+				'loser_team_id'  => $loser > 0 ? $loser : null,
+				'result_method'  => $method,
+				'completed_at'   => $now,
+				'updated_at'     => $now,
+			),
+			$extra
 		);
 		if ( false === $wpdb->update(
 			Schema::table( 'matches' ),
@@ -89,7 +100,7 @@ final class MatchAdvancer {
 		if ( false === $logged ) {
 			return MatchTransaction::db_error();
 		}
-		self::notify( $fixture, $winner, $method, $tenant_id );
+		self::notify( $fixture, $winner, $method, $tenant_id, (string) ( $extra['margin_text'] ?? '' ) );
 
 		$fixture = array_merge( $fixture, $set );
 		$moves   = array(
@@ -309,10 +320,18 @@ final class MatchAdvancer {
 	 * @param int|null             $winner    Winner.
 	 * @param string               $method    Method.
 	 * @param int                  $tenant_id Tenant.
+	 * @param string               $margin    Margin of a played match, such as 3&2.
 	 */
-	private static function notify( array $fixture, ?int $winner, string $method, int $tenant_id ): void {
+	private static function notify( array $fixture, ?int $winner, string $method, int $tenant_id, string $margin = '' ): void {
 		foreach ( array( (int) $fixture['team_a_id'], (int) $fixture['team_b_id'] ) as $team ) {
-			if ( null === $winner ) {
+			if ( in_array( $method, self::PLAYED, true ) ) {
+				$message = sprintf(
+					/* translators: 1: winning team, 2: margin. */
+					__( '%1$s won the match (%2$s).', 'cgc' ),
+					MatchRepository::team_name( (int) $winner ),
+					'' === $margin ? __( 'result confirmed', 'cgc' ) : $margin
+				);
+			} elseif ( null === $winner ) {
 				$message = __( 'Neither team arranged the match before the deadline, so it ends as a double forfeit.', 'cgc' );
 			} elseif ( 'coin_toss' === $method ) {
 				$message = $team === $winner

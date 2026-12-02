@@ -1,0 +1,332 @@
+<?php
+/**
+ * Plugin Name: CGC test harness M5
+ * Description: Copied by tests/e2e/global-setup.js into the disposable test site only (never shipped). Seeds
+ *              matches for the M5 result tests and reads back what the result services did.
+ */
+
+use CGC\Championship\Clock;
+use CGC\Championship\Domain\Wedge\WedgeSignature;
+use CGC\Championship\Infrastructure\MatchHandicaps;
+use CGC\Championship\Infrastructure\MatchRepository;
+use CGC\Championship\Infrastructure\ResultService;
+use CGC\Championship\Infrastructure\WedgeService;
+
+add_action(
+	'init',
+	function () {
+		if ( ! isset( $_GET['cgc_test_m5'] ) || ! current_user_can( 'manage_options' ) || ! class_exists( ResultService::class ) ) {
+			return;
+		}
+		global $wpdb;
+		$p    = $wpdb->prefix . 'cgc_';
+		$mode = sanitize_key( wp_unslash( $_GET['cgc_test_m5'] ) );
+		$out  = array();
+		$now  = '2027-05-01 09:00:00';
+		$ids  = static function ( $sql ) use ( $wpdb ) {
+			return array_map( 'intval', (array) $wpdb->get_col( $sql ) );
+		};
+		$in   = static function ( $list ) {
+			return $list ? implode( ',', $list ) : '0';
+		};
+
+		$clean = static function () use ( $wpdb, $p, $ids, $in ) {
+			$groups  = $ids( "SELECT id FROM {$p}groups WHERE name = 'M5 group'" );
+			$teams   = $ids( "SELECT id FROM {$p}teams WHERE name LIKE 'M5 %'" );
+			$matches = $ids( "SELECT id FROM {$p}matches WHERE code LIKE 'M5-%'" );
+			foreach ( array( 'match_events', 'match_results', 'disputes', 'match_lineups', 'match_proposals' ) as $table ) {
+				$wpdb->query( "DELETE FROM {$p}{$table} WHERE match_id IN (" . $in( $matches ) . ')' );
+			}
+			$wpdb->query( "DELETE FROM {$p}webhook_events WHERE event_id LIKE 'evt_m5_%' OR event_id LIKE 'evt_sim_%'" );
+			$wpdb->query( "DELETE FROM {$p}matches WHERE id IN (" . $in( $matches ) . ')' );
+			$wpdb->query( "DELETE FROM {$p}groups WHERE id IN (" . $in( $groups ) . ')' );
+			$players = $ids( "SELECT player_id FROM {$p}team_members WHERE team_id IN (" . $in( $teams ) . ')' );
+			$users   = $players ? $ids( "SELECT user_id FROM {$p}players WHERE id IN (" . $in( $players ) . ') AND user_id < 9000000' ) : array();
+			$wpdb->query( "DELETE FROM {$p}team_members WHERE team_id IN (" . $in( $teams ) . ')' );
+			$wpdb->query( "DELETE FROM {$p}players WHERE id IN (" . $in( $players ) . ')' );
+			$wpdb->query( "DELETE FROM {$p}teams WHERE id IN (" . $in( $teams ) . ')' );
+			$courses = $ids( "SELECT id FROM {$p}courses WHERE name = 'M5 Test Course'" );
+			$tees    = $courses ? $ids( "SELECT id FROM {$p}tees WHERE course_id IN (" . $in( $courses ) . ')' ) : array();
+			$wpdb->query( "DELETE FROM {$p}tee_holes WHERE tee_id IN (" . $in( $tees ) . ')' );
+			$wpdb->query( "DELETE FROM {$p}tees WHERE id IN (" . $in( $tees ) . ')' );
+			$wpdb->query( "DELETE FROM {$p}courses WHERE id IN (" . $in( $courses ) . ')' );
+			$wpdb->query( "DELETE FROM {$p}notifications WHERE payload_json LIKE '%M5-%'" );
+			require_once ABSPATH . 'wp-admin/includes/user.php';
+			foreach ( $users as $user_id ) {
+				wp_delete_user( $user_id );
+			}
+		};
+
+		if ( 'clean' === $mode ) {
+			$clean();
+			delete_option( 'cgc_demo_now' );
+			$out = array( 'cleaned' => true );
+		} elseif ( 'clock' === $mode ) {
+			update_option( 'cgc_demo_now', sanitize_text_field( wp_unslash( $_GET['now'] ?? '' ) ) );
+			$out = array( 'now' => Clock::mysql() );
+		} elseif ( 'seed' === $mode ) {
+			$clean();
+			$tid      = \CGC\Championship\Infrastructure\TournamentRepository::default_id();
+			$stage    = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}stages WHERE tournament_id = %d AND type = 'group_ko' ORDER BY seq ASC LIMIT 1", $tid ) );
+			$region   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}regions WHERE tournament_id = %d ORDER BY id ASC LIMIT 1", $tid ) );
+			$location = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}locations WHERE tournament_id = %d AND country = 'United Kingdom' ORDER BY id ASC LIMIT 1", $tid ) );
+			$base     = array(
+				'tenant_id'  => 1,
+				'created_at' => $now,
+				'updated_at' => $now,
+			);
+			$wpdb->insert(
+				$p . 'groups',
+				$base + array(
+					'stage_id'          => $stage,
+					'region_id'         => $region,
+					'name'              => 'M5 group',
+					'target_size'       => 16,
+					'bracket_size'      => 16,
+					'seeding_method'    => 'random',
+					'bye_policy'        => 'exact_size',
+					'draw_seed'         => 'm5',
+					'draw_published_at' => $now,
+				)
+			);
+			$gid = (int) $wpdb->insert_id;
+
+			// An 18 hole course with one men's tee: the same pars and stroke indexes the unit tests use.
+			$pars = array( 4, 4, 3, 5, 4, 4, 3, 4, 5, 4, 4, 3, 5, 4, 4, 3, 4, 5 );
+			$sis  = array( 7, 1, 15, 11, 3, 13, 17, 5, 9, 8, 2, 16, 12, 4, 14, 18, 6, 10 );
+			$wpdb->insert(
+				$p . 'courses',
+				$base + array(
+					'name' => 'M5 Test Course',
+					'club' => 'M5 Club',
+				)
+			);
+			$course = (int) $wpdb->insert_id;
+			$wpdb->insert(
+				$p . 'tees',
+				$base + array(
+					'course_id'     => $course,
+					'name'          => 'Yellow',
+					'gender'        => 'male',
+					'par'           => 72,
+					'course_rating' => 71.2,
+					'slope'         => 125,
+				)
+			);
+			$tee = (int) $wpdb->insert_id;
+			foreach ( $pars as $i => $par ) {
+				$wpdb->insert(
+					$p . 'tee_holes',
+					$base + array(
+						'tee_id' => $tee,
+						'hole'   => $i + 1,
+						'par'    => $par,
+						'si'     => $sis[ $i ],
+						'yards'  => 300 + $i,
+					)
+				);
+			}
+
+			$make_team = static function ( $name, $real ) use ( $wpdb, $p, $base, $tid, $gid, $location, $now ) {
+				$wpdb->insert(
+					$p . 'teams',
+					$base + array(
+						'tournament_id'     => $tid,
+						'name'              => $name,
+						'captain_player_id' => 0,
+						'location_id'       => $location,
+						'group_id'          => $gid,
+						'status'            => 'approved',
+						'route'             => 'main',
+					)
+				);
+				$team_id = (int) $wpdb->insert_id;
+				$team    = array(
+					'team'    => $team_id,
+					'users'   => array(),
+					'players' => array(),
+					'logins'  => array(),
+				);
+				foreach ( array( 'captain', 'player2' ) as $i => $role ) {
+					$user_id = 9100000 + $team_id * 4 + $i;
+					if ( $real ) {
+						$login                   = 'm5_' . $team_id . '_' . $role;
+						$user_id                 = wp_insert_user(
+							array(
+								'user_login' => $login,
+								'user_pass'  => 'M5pass!12345',
+								'user_email' => $login . '@example.test',
+								'role'       => 'cgc_player',
+							)
+						);
+						$team['logins'][ $role ] = $login;
+					}
+					$wpdb->insert(
+						$p . 'players',
+						$base + array(
+							'user_id'             => $user_id,
+							'display_name'        => 'M5 ' . $name . ' ' . $role,
+							'gender'              => 'male',
+							'phone'               => '07700900' . str_pad( (string) $team_id, 3, '0', STR_PAD_LEFT ),
+							'dob'                 => '1990-01-01',
+							'governing_body'      => 'WHS',
+							'handicap_index'      => 0 === $i ? 10 : 18,
+							'rounds_12m'          => 20,
+							'verification_status' => 'verified',
+						)
+					);
+					$player_id = (int) $wpdb->insert_id;
+					$wpdb->insert(
+						$p . 'team_members',
+						$base + array(
+							'tournament_id'    => $tid,
+							'team_id'          => $team_id,
+							'player_id'        => $player_id,
+							'active_player_id' => $player_id,
+							'role'             => $role,
+							'invite_status'    => 'accepted',
+							'joined_at'        => $now,
+						)
+					);
+					$team['users'][ $role ]   = $user_id;
+					$team['players'][ $role ] = $player_id;
+				}
+				return $team;
+			};
+			$add       = static function ( $code, $slot, $a, $b, $status, $scheduled, $next = null, $next_slot = null ) use ( $wpdb, $p, $base, $gid, $stage, $course ) {
+				$wpdb->insert(
+					$p . 'matches',
+					$base + array(
+						'stage_id'      => $stage,
+						'group_id'      => $gid,
+						'bracket'       => 'main',
+						'round_no'      => 1,
+						'slot'          => $slot,
+						'code'          => $code,
+						'team_a_id'     => $a,
+						'team_b_id'     => $b,
+						'home_team_id'  => $a,
+						'status'        => $status,
+						'deadline_at'   => '2027-05-23 23:59:00',
+						'scheduled_at'  => $scheduled,
+						'course_id'     => $a ? $course : null,
+						'next_match_id' => $next,
+						'next_slot'     => $next_slot,
+						'source'        => 'admin',
+					)
+				);
+				return (int) $wpdb->insert_id;
+			};
+
+			$t = array();
+			foreach ( array( 'UI A', 'UI B', 'UI C', 'UI D' ) as $i => $name ) {
+				$t[ 'ui' . ( $i + 1 ) ] = $make_team( 'M5 ' . $name, true );
+			}
+			for ( $i = 1; $i <= 16; $i++ ) {
+				$t[ $i ] = $make_team( 'M5 t' . $i, false );
+			}
+			$day = '2027-05-10 10:00:00';
+			$n1  = $add( 'M5-NEXT1', 20, null, null, 'pending_opponent', null );
+			$n2  = $add( 'M5-NEXT2', 21, null, null, 'pending_opponent', null );
+			$m   = array(
+				'next1'   => $n1,
+				'next2'   => $n2,
+				'ui1'     => $add( 'M5-UI1', 1, $t['ui1']['team'], $t['ui2']['team'], 'agreed', $day, $n1, 1 ),
+				'ui2'     => $add( 'M5-UI2', 2, $t['ui3']['team'], $t['ui4']['team'], 'agreed', $day ),
+				'auto'    => $add( 'M5-AUTO', 3, $t[1]['team'], $t[2]['team'], 'agreed', $day ),
+				'putt'    => $add( 'M5-PUTT', 4, $t[3]['team'], $t[4]['team'], 'agreed', $day ),
+				'wok'     => $add( 'M5-WOK', 5, $t[5]['team'], $t[6]['team'], 'agreed', $day, $n2, 1 ),
+				'wbad'    => $add( 'M5-WBAD', 6, $t[7]['team'], $t[8]['team'], 'agreed', $day ),
+				'wunsign' => $add( 'M5-WUNSIGN', 7, $t[9]['team'], $t[10]['team'], 'agreed', $day ),
+				'late'    => $add( 'M5-LATE', 8, $t[11]['team'], $t[12]['team'], 'agreed', '2027-05-08 10:00:00' ),
+				'sim'     => $add( 'M5-SIM', 9, $t[13]['team'], $t[14]['team'], 'agreed', $day ),
+				'sim2'    => $add( 'M5-SIM2', 10, $t[15]['team'], $t[16]['team'], 'agreed', $day ),
+			);
+			$out = array(
+				'group'   => $gid,
+				'matches' => $m,
+				'teams'   => $t,
+				'course'  => $course,
+			);
+		} elseif ( 'sides' === $mode ) {
+			$fixture = MatchRepository::get( absint( $_GET['id'] ?? 0 ) );
+			$sides   = MatchHandicaps::for_match( $fixture, true );
+			$out     = is_wp_error( $sides ) ? array(
+				'code'    => $sides->get_error_code(),
+				'message' => $sides->get_error_message(),
+			) : array(
+				'a' => $sides['a'],
+				'b' => $sides['b'],
+			);
+		} elseif ( 'sign' === $mode ) {
+			// Signs the posted body with the real secret. "offset" moves the timestamp (seconds) and "bad" breaks the signature.
+			$body = (string) wp_unslash( $_POST['body'] ?? '' );
+			$ts   = Clock::now()->getTimestamp() + (int) ( $_GET['offset'] ?? 0 );
+			$sig  = WedgeSignature::sign( WedgeService::secret(), $ts, $body );
+			$out  = array(
+				'timestamp' => (string) $ts,
+				'signature' => ! empty( $_GET['bad'] ) ? 'sha256=' . str_repeat( 'a', 64 ) : $sig,
+			);
+		} elseif ( 'state' === $mode ) {
+			$id      = absint( $_GET['id'] ?? 0 );
+			$match   = $wpdb->get_row( $wpdb->prepare( "SELECT id, status, team_a_id, team_b_id, winner_team_id, loser_team_id, result_method, margin_text, holes_played, source, played_at FROM {$p}matches WHERE id = %d", $id ), ARRAY_A );
+			$results = (array) $wpdb->get_results( $wpdb->prepare( "SELECT id, status, winner_team_id, margin_text, submitted_by, computed_json FROM {$p}match_results WHERE match_id = %d ORDER BY id ASC", $id ), ARRAY_A );
+			foreach ( $results as $i => $row ) {
+				$results[ $i ]['computed'] = json_decode( $row['computed_json'], true );
+				unset( $results[ $i ]['computed_json'] );
+			}
+			$out = array(
+				'match'    => $match,
+				'results'  => $results,
+				'disputes' => (array) $wpdb->get_results( $wpdb->prepare( "SELECT id, status, reason, sla_due_at, resolution, raised_by FROM {$p}disputes WHERE match_id = %d ORDER BY id ASC", $id ), ARRAY_A ),
+				'events'   => array_column( (array) $wpdb->get_results( $wpdb->prepare( "SELECT kind FROM {$p}match_events WHERE match_id = %d ORDER BY id ASC", $id ), ARRAY_A ), 'kind' ),
+				'audit'    => array_column( (array) $wpdb->get_results( $wpdb->prepare( "SELECT action FROM {$p}audit_log WHERE entity_type = 'match' AND entity_id = %d ORDER BY id ASC", $id ), ARRAY_A ), 'action' ),
+				'messages' => array_map(
+					static function ( $json ) {
+						$data = json_decode( $json, true );
+						return (string) ( $data['message'] ?? '' );
+					},
+					(array) $wpdb->get_col( "SELECT payload_json FROM {$p}notifications WHERE payload_json LIKE '%\"match_id\":{$id},%' ORDER BY id ASC" )
+				),
+			);
+		} elseif ( 'events' === $mode ) {
+			$like = $wpdb->esc_like( sanitize_text_field( wp_unslash( $_GET['prefix'] ?? 'evt_m5_' ) ) ) . '%';
+			$out  = array( 'rows' => (array) $wpdb->get_results( $wpdb->prepare( "SELECT event_id, signature_valid, processed_at, error FROM {$p}webhook_events WHERE event_id LIKE %s ORDER BY id ASC", $like ), ARRAY_A ) );
+		} elseif ( 'svc' === $mode ) {
+			$id   = absint( $_GET['id'] ?? 0 );
+			$user = absint( $_GET['user'] ?? 0 );
+			switch ( sanitize_key( wp_unslash( $_GET['call'] ?? '' ) ) ) {
+				case 'submit':
+					$gross = json_decode( (string) wp_unslash( $_GET['gross'] ?? '{}' ), true );
+					$putt  = ! empty( $_GET['putt_winner'] ) ? array(
+						'winner' => sanitize_key( wp_unslash( $_GET['putt_winner'] ) ),
+						'detail' => sanitize_text_field( wp_unslash( $_GET['putt_detail'] ?? '' ) ),
+					) : null;
+					$res   = ResultService::submit( $id, $user, is_array( $gross ) ? $gross : array(), $putt );
+					break;
+				case 'confirm':
+					$res = ResultService::confirm( $id, $user );
+					break;
+				case 'dispute':
+					$res = ResultService::dispute( $id, $user, sanitize_text_field( wp_unslash( $_GET['reason'] ?? '' ) ) );
+					break;
+				default:
+					$res = null;
+			}
+			if ( is_wp_error( $res ) ) {
+				$out = array(
+					'code'    => $res->get_error_code(),
+					'message' => $res->get_error_message(),
+				);
+			} else {
+				$out = array(
+					'code'   => 'ok',
+					'result' => $res,
+				);
+			}
+		} elseif ( 'sweep' === $mode ) {
+			$out = \CGC\Championship\Jobs\MatchJobs::sweep();
+		}
+		wp_send_json( $out );
+	}
+);
