@@ -39,6 +39,7 @@ final class DrawAdmin {
 		add_action( 'admin_enqueue_scripts', array( self::class, 'enqueue' ) );
 		add_action( 'admin_post_cgc_groups_build', array( self::class, 'handle_build' ) );
 		add_action( 'admin_post_cgc_groups_move', array( self::class, 'handle_move' ) );
+		add_action( 'admin_post_cgc_groups_unassigned', array( self::class, 'handle_unassigned' ) );
 		add_action( 'admin_post_cgc_draw_preview', array( self::class, 'handle_preview' ) );
 		add_action( 'admin_post_cgc_draw_swap', array( self::class, 'handle_swap' ) );
 		add_action( 'admin_post_cgc_draw_publish', array( self::class, 'handle_publish' ) );
@@ -96,7 +97,7 @@ final class DrawAdmin {
 			echo '<div class="bw-notice bw-notice--warning" role="status" data-cgc-unassigned-notice><i class="bw-icon bw-notice__icon" data-lucide="triangle-alert"></i><div class="bw-notice__body"><p class="bw-notice__text">' . esc_html(
 				sprintf(
 					/* translators: %d: number of teams without a group. */
-					_n( '%d team is not in a group. Drag it into a group that is not yet published.', '%d teams are not in a group. Drag them into groups that are not yet published.', count( $unassigned ), 'cgc' ),
+					_n( '%d team is not in a group. Drag it into a group that is not yet published, or wait for another team to join it.', '%d teams are not in a group. Drag them into groups that are not yet published, or let them form a new group.', count( $unassigned ), 'cgc' ),
 					count( $unassigned )
 				)
 			) . '</p></div></div>';
@@ -110,7 +111,13 @@ final class DrawAdmin {
 		if ( $published > 0 ) {
 			echo ' <span class="bw-table__sub">' . esc_html__( 'A draw is published, so the groups are locked.', 'cgc' ) . '</span>';
 		}
-		echo '</form></div></section>';
+		echo '</form>';
+		if ( count( $unassigned ) >= 2 ) {
+			echo '<p>' . esc_html__( 'Teams that are not in a group (late entries, or a team left over) can form a new group. Existing groups and published draws are not touched.', 'cgc' ) . '</p>';
+			self::form_open( 'cgc_groups_unassigned', $tournament_id );
+			echo '<button type="submit" class="bw-btn bw-btn--secondary" data-cgc-group-unassigned>' . esc_html__( 'Group the teams that are not in a group', 'cgc' ) . '</button></form>';
+		}
+		echo '</div></section>';
 
 		if ( array() === $groups && array() === $unassigned ) {
 			Admin::empty_state( __( 'No groups yet', 'cgc' ), __( 'Approve some teams, then build the groups.', 'cgc' ) );
@@ -179,7 +186,11 @@ final class DrawAdmin {
 		$group     = array_merge( $group, array_intersect_key( $current, array_flip( array( 'draw_seed', 'seeding_method', 'bye_policy', 'draw_published_at' ) ) ) );
 		$published = ! empty( $current['draw_published_at'] );
 		$drawn     = array() !== $fixtures;
-		$sizes     = BracketEngine::sizes( max( 2, $count ) );
+		// Bracket size, byes and the bye warnings describe the draw that will be published (the teams placed in its fixtures),
+		// not the group as it is now: after a team leaves, the two differ and the draw must be run again.
+		$draw_size = $drawn ? DrawService::drawn_team_count( $fixtures ) : $count;
+		$stale     = $drawn && ! $published && ! DrawService::draw_matches_teams( $fixtures, $teams );
+		$sizes     = BracketEngine::sizes( max( 2, $draw_size ) );
 		$policy    = (string) $group['bye_policy'];
 		$status    = $published ? __( 'Published', 'cgc' ) : ( $drawn ? __( 'Draft', 'cgc' ) : __( 'Not drawn', 'cgc' ) );
 
@@ -195,8 +206,30 @@ final class DrawAdmin {
 		}
 		echo '</div>';
 
-		foreach ( BracketEngine::warnings( $count, $policy ) as $warning ) {
+		foreach ( BracketEngine::warnings( $draw_size, $policy ) as $warning ) {
 			echo '<div class="bw-notice bw-notice--warning" role="status" data-cgc-warning="' . esc_attr( $warning['code'] ) . '"><i class="bw-icon bw-notice__icon" data-lucide="triangle-alert"></i><div class="bw-notice__body"><p class="bw-notice__text">' . esc_html( self::warning_text( $warning ) ) . '</p></div></div>';
+		}
+		if ( $stale ) {
+			echo '<div class="bw-notice bw-notice--warning" role="status" data-cgc-stale><i class="bw-icon bw-notice__icon" data-lucide="triangle-alert"></i><div class="bw-notice__body"><p class="bw-notice__text">' . esc_html(
+				sprintf(
+					/* translators: 1: teams in the draw, 2: teams in the group now. */
+					__( 'The teams in this group changed after the draw: it was made for %1$d teams and the group has %2$d now. Run the draw again before publishing.', 'cgc' ),
+					$draw_size,
+					$count
+				)
+			) . '</p></div></div>';
+		}
+		if ( $drawn && ! $published ) {
+			$ineligible = DrawService::ineligible_teams( $teams );
+			if ( array() !== $ineligible ) {
+				echo '<div class="bw-notice bw-notice--warning" role="status" data-cgc-ineligible><i class="bw-icon bw-notice__icon" data-lucide="triangle-alert"></i><div class="bw-notice__body"><p class="bw-notice__text">' . esc_html(
+					sprintf(
+						/* translators: %s: team names. */
+						__( 'These teams no longer meet the entry rules, so the draw cannot be published: %s.', 'cgc' ),
+						implode( ', ', $ineligible )
+					)
+				) . '</p></div></div>';
+			}
 		}
 		if ( '' !== (string) $group['draw_seed'] && null !== $group['draw_seed'] ) {
 			echo '<p class="bw-table__sub" data-cgc-draw-seed>' . esc_html(
@@ -222,6 +255,21 @@ final class DrawAdmin {
 		$text   = is_wp_error( $result ) ? '' : sprintf(
 			/* translators: 1: number of groups, 2: number of teams. */
 			__( 'Built %1$d groups from %2$d teams.', 'cgc' ),
+			$result['groups'],
+			$result['teams']
+		);
+		Admin::back( self::GROUPS, is_wp_error( $result ) ? $result : true, $text );
+	}
+
+	/**
+	 * Forms new groups from the teams that are in no group. Works after a draw is published.
+	 */
+	public static function handle_unassigned(): void {
+		self::guard_post( 'cgc_groups_unassigned' );
+		$result = GroupService::build_unassigned( self::post_int( 'tournament' ) );
+		$text   = is_wp_error( $result ) ? '' : sprintf(
+			/* translators: 1: number of new groups, 2: number of teams. */
+			__( 'Formed %1$d new groups from %2$d teams. Their draws are not run yet.', 'cgc' ),
 			$result['groups'],
 			$result['teams']
 		);

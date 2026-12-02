@@ -237,6 +237,41 @@ test( 'a swap still works after publishing, and is audited', async () => {
 	expect( state.statuses ).toEqual( { open: '32', pending_opponent: '62' } );
 } );
 
+test( 'teams that are in no group can form a new group after a draw is published', async () => {
+	await probe( S.page, 'add_teams', { count: '2' } );
+	await S.page.goto( '/wp-admin/admin.php?page=cgc-groups' );
+	await expect( S.page.locator( '[data-summary=unassigned]' ) ).toHaveText( '2' );
+	await expect( S.page.locator( '[data-cgc-build]' ) ).toBeDisabled(); // The whole build stays closed.
+	await S.page.click( '[data-cgc-group-unassigned]' );
+	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Formed 1 new groups from 2 teams' );
+	await noPhpProblems( S.page );
+
+	await expect( S.page.locator( '[data-summary=unassigned]' ) ).toHaveText( '0' );
+	const groups = await groupIds( S.page );
+	expect( Object.keys( groups ) ).toContain( 'South West 2' );
+	await expect( S.page.locator( `[data-group-card="${ groups[ 'South West 2' ] }"] [data-cgc-team]` ) ).toHaveCount( 2 );
+	// The published group is untouched.
+	const state = await probe( S.page, 'group', { id: S.groups[ 'South West 1' ] } );
+	expect( state.group.draw_published_at ).not.toBeNull();
+	expect( state.counts ).toEqual( { main: '63', second_chance: '31' } );
+} );
+
+test( 'when a team withdraws from a published draw, its opponent wins by walkover and moves on', async () => {
+	const done = await probe( S.page, 'withdraw_first', { id: S.groups[ 'South West 1' ] } );
+	expect( done.resolved ).toEqual( { walkovers: 1, reset: false } );
+	expect( done.after.status ).toBe( 'completed' );
+	expect( done.after.result_method ).toBe( 'walkover' );
+	expect( done.after.winner_team_id ).toBe( done.before.team_b_id );
+	expect( done.after.loser_team_id ).toBe( done.before.team_a_id );
+	expect( [ done.next.team_a_id, done.next.team_b_id ] ).toContain( done.before.team_b_id );
+	expect( done.audit ).toBe( 1 );
+
+	await S.page.goto( `/wp-admin/admin.php?page=cgc-draw&group=${ S.groups[ 'South West 1' ] }` );
+	await noPhpProblems( S.page );
+	await expect( S.page.locator( '[data-summary=teams]' ) ).toHaveText( '63' );
+	await expect( S.page.locator( '[data-cgc-published]' ) ).toBeVisible();
+} );
+
 test( 'byes go to seeds 1 to b, and the default bye policy will not publish an uneven group', async () => {
 	// Europe 1 has 3 teams: one bye, to seed 1.
 	await S.page.goto( `/wp-admin/admin.php?page=cgc-draw&group=${ S.groups[ 'Europe 1' ] }` );
@@ -279,6 +314,22 @@ test( 'manual seeding keeps the organiser order', async () => {
 	expect( state.bye_seeds ).toEqual( [ 1, 2, 3 ] );
 	await expect( S.page.locator( '[data-cgc-warning=overflow]' ) ).toBeVisible();
 	await noPhpProblems( S.page );
+} );
+
+test( 'the bye warnings describe the draw that will be published, and a changed group is flagged', async () => {
+	// Australia 1 was drawn for 5 teams (3 byes). A team leaves without anyone running the draw again.
+	await probe( S.page, 'withdraw_first', { id: S.groups[ 'Australia 1' ], status: 'draft', raw: '1' } );
+	await S.page.goto( `/wp-admin/admin.php?page=cgc-draw&group=${ S.groups[ 'Australia 1' ] }` );
+	await noPhpProblems( S.page );
+	await expect( S.page.locator( '[data-summary=teams]' ) ).toHaveText( '4' );
+	await expect( S.page.locator( '[data-summary=byes]' ) ).toHaveText( '3' );
+	await expect( S.page.locator( '[data-cgc-warning=overflow]' ) ).toContainText( '3 bye teams' );
+	await expect( S.page.locator( '[data-cgc-stale]' ) ).toContainText( 'made for 5 teams' );
+
+	// Publishing it is refused until the draw is run again.
+	await S.page.click( '[data-cgc-publish]' );
+	await expect( S.page.locator( '.bw-notice--danger' ) ).toContainText( 'Draw it again before publishing' );
+	expect( ( await probe( S.page, 'group', { id: S.groups[ 'Australia 1' ] } ) ).group.draw_published_at ).toBeNull();
 } );
 
 test( 'a signed-out visitor is sent to sign in and cannot build groups', async ( { browser, baseURL } ) => {

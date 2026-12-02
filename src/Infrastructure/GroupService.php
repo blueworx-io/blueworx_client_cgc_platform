@@ -153,13 +153,13 @@ final class GroupService {
 				global $wpdb;
 
 				$groups = Schema::table( 'groups' );
-				$locked = $wpdb->get_results( $wpdb->prepare( "SELECT id, draw_published_at FROM {$groups} WHERE stage_id = %d AND tenant_id = %d FOR UPDATE", $stage_id, $tenant_id ), ARRAY_A );
+				$locked = $wpdb->get_results( $wpdb->prepare( "SELECT id, name, draw_published_at FROM {$groups} WHERE stage_id = %d AND tenant_id = %d FOR UPDATE", $stage_id, $tenant_id ), ARRAY_A );
 				if ( ! is_array( $locked ) || Db::last_query_failed() ) {
 					return StructureTransaction::db_error();
 				}
 				foreach ( $locked as $row ) {
 					if ( ! empty( $row['draw_published_at'] ) ) {
-						return new WP_Error( 'cgc_groups_locked', __( 'A draw is already published, so the groups can no longer be built again. Move teams between groups instead.', 'cgc' ) );
+						return new WP_Error( 'cgc_groups_locked', __( 'A draw is already published, so the groups can no longer be built again. Move teams between groups, or let the teams that are not in a group form a new group.', 'cgc' ) );
 					}
 				}
 
@@ -172,44 +172,12 @@ final class GroupService {
 				if ( is_wp_error( $plan ) ) {
 					return $plan;
 				}
-				$teams_placed = 0;
-				$group_count  = 0;
-				foreach ( $plan as $group ) {
-					$ok = $wpdb->insert(
-						$groups,
-						self::base_row( $tenant_id ) + array(
-							'stage_id'       => $stage_id,
-							'region_id'      => $group['region_id'],
-							'name'           => $group['name'],
-							'target_size'    => self::TARGET_SIZE,
-							'bracket_size'   => BracketEngine::next_pow2( max( 2, count( $group['team_ids'] ) ) ),
-							'seeding_method' => BracketEngine::SEED_RANDOM,
-							'bye_policy'     => BracketEngine::POLICY_EXACT_SIZE,
-						)
-					);
-					if ( false === $ok ) {
-						return StructureTransaction::db_error();
-					}
-					$group_id = (int) $wpdb->insert_id;
-					foreach ( $group['team_ids'] as $team_id ) {
-						$done = $wpdb->update(
-							Schema::table( 'teams' ),
-							array(
-								'group_id'   => $group_id,
-								'updated_at' => Clock::mysql(),
-							),
-							array(
-								'id'        => $team_id,
-								'tenant_id' => $tenant_id,
-							)
-						);
-						if ( false === $done ) {
-							return StructureTransaction::db_error();
-						}
-						++$teams_placed;
-					}
-					++$group_count;
+				$made = self::create_groups( $plan, $stage_id, array(), $tenant_id );
+				if ( null === $made ) {
+					return StructureTransaction::db_error();
 				}
+				$teams_placed = $made['teams'];
+				$group_count  = $made['groups'];
 
 				$logged = AuditLogger::log(
 					'groups.build',
@@ -230,6 +198,56 @@ final class GroupService {
 					'groups' => $group_count,
 					'teams'  => $teams_placed,
 				);
+			}
+		);
+	}
+
+	/**
+	 * Forms new groups from the teams that are in no group, and leaves every existing group, published or
+	 * not, exactly as it is. This is how late entries and a single team left over get a group once a draw is
+	 * published (the whole build is closed then). Needs at least two such teams.
+	 *
+	 * @param int $tournament_id Tournament id.
+	 * @param int $tenant_id     Tenant.
+	 * @return array{groups: int, teams: int}|WP_Error
+	 */
+	public static function build_unassigned( int $tournament_id, int $tenant_id = 1 ): array|WP_Error {
+		$stage_id = self::stage_id( $tournament_id, $tenant_id );
+		if ( 0 === $stage_id ) {
+			return new WP_Error( 'cgc_no_stage', __( 'This tournament has no group stage yet.', 'cgc' ) );
+		}
+
+		return StructureTransaction::run(
+			$tenant_id,
+			static function () use ( $tournament_id, $stage_id, $tenant_id ): array|WP_Error {
+				global $wpdb;
+
+				$groups = Schema::table( 'groups' );
+				$locked = $wpdb->get_results( $wpdb->prepare( "SELECT id, name, draw_published_at FROM {$groups} WHERE stage_id = %d AND tenant_id = %d FOR UPDATE", $stage_id, $tenant_id ), ARRAY_A );
+				if ( ! is_array( $locked ) || Db::last_query_failed() ) {
+					return StructureTransaction::db_error();
+				}
+				$plan = self::plan( $tournament_id, $tenant_id, true );
+				if ( is_wp_error( $plan ) ) {
+					return $plan;
+				}
+				if ( array() === $plan ) {
+					return new WP_Error( 'cgc_nothing_to_group', __( 'At least two teams that are not in a group are needed to form a new group.', 'cgc' ) );
+				}
+				$made = self::create_groups( $plan, $stage_id, array_map( static fn( array $row ): string => (string) $row['name'], $locked ), $tenant_id );
+				if ( null === $made ) {
+					return StructureTransaction::db_error();
+				}
+				$logged = AuditLogger::log(
+					'groups.build_unassigned',
+					'tournament',
+					$tournament_id,
+					sprintf( 'Formed %d new groups from %d teams that were not in a group.', $made['groups'], $made['teams'] ),
+					array( 'groups' => count( $locked ) ),
+					$made,
+					$tenant_id
+				);
+				return false === $logged ? StructureTransaction::db_error() : $made;
 			}
 		);
 	}
@@ -389,19 +407,22 @@ final class GroupService {
 	/**
 	 * Works out the groups: pools by location, cut into groups of 64, then 32 and 16, with any rest in a group of its own.
 	 *
-	 * @param int $tournament_id Tournament id.
-	 * @param int $tenant_id     Tenant.
+	 * @param int  $tournament_id   Tournament id.
+	 * @param int  $tenant_id       Tenant.
+	 * @param bool $only_unassigned Plan only for the teams that are in no group.
 	 * @return list<array{name: string, region_id: int, team_ids: list<int>}>|WP_Error
 	 */
-	private static function plan( int $tournament_id, int $tenant_id ): array|WP_Error {
+	private static function plan( int $tournament_id, int $tenant_id, bool $only_unassigned = false ): array|WP_Error {
 		global $wpdb;
+
+		$free = $only_unassigned ? ' AND ( t.group_id IS NULL OR t.group_id = 0 )' : '';
 
 		$teams = Schema::table( 'teams' );
 		$loc   = Schema::table( 'locations' );
 		$rows  = $wpdb->get_results(
 			$wpdb->prepare(
 				"SELECT t.id, l.country, l.city FROM {$teams} t LEFT JOIN {$loc} l ON l.id = t.location_id
-				WHERE t.tournament_id = %d AND t.tenant_id = %d AND t.status IN ('approved','active') ORDER BY t.id ASC",
+				WHERE t.tournament_id = %d AND t.tenant_id = %d AND t.status IN ('approved','active'){$free} ORDER BY t.id ASC",
 				$tournament_id,
 				$tenant_id
 			),
@@ -467,6 +488,71 @@ final class GroupService {
 			}
 		}
 		return $plan;
+	}
+
+	/**
+	 * Saves planned groups and puts their teams in them.
+	 *
+	 * @param list<array{name: string, region_id: int, team_ids: list<int>}> $plan           From plan().
+	 * @param int                                                            $stage_id       Group knockout stage.
+	 * @param array<int, string>                                             $existing_names Names of the groups that already exist, so the numbering carries on.
+	 * @param int                                                            $tenant_id      Tenant.
+	 * @return array{groups: int, teams: int}|null Null when the database failed.
+	 */
+	private static function create_groups( array $plan, int $stage_id, array $existing_names, int $tenant_id ): ?array {
+		global $wpdb;
+
+		$groups = Schema::table( 'groups' );
+		$taken  = array();
+		foreach ( $existing_names as $existing ) {
+			if ( 1 === preg_match( '/^(.*) (\d+)$/', $existing, $found ) ) {
+				$taken[ $found[1] ] = max( $taken[ $found[1] ] ?? 0, (int) $found[2] );
+			}
+		}
+		$teams_placed = 0;
+		$group_count  = 0;
+		foreach ( $plan as $group ) {
+			$label           = (string) preg_replace( '/ \d+$/', '', $group['name'] );
+			$taken[ $label ] = ( $taken[ $label ] ?? 0 ) + 1;
+			$ok              = $wpdb->insert(
+				$groups,
+				self::base_row( $tenant_id ) + array(
+					'stage_id'       => $stage_id,
+					'region_id'      => $group['region_id'],
+					'name'           => $label . ' ' . $taken[ $label ],
+					'target_size'    => self::TARGET_SIZE,
+					'bracket_size'   => BracketEngine::next_pow2( max( 2, count( $group['team_ids'] ) ) ),
+					'seeding_method' => BracketEngine::SEED_RANDOM,
+					'bye_policy'     => BracketEngine::POLICY_EXACT_SIZE,
+				)
+			);
+			if ( false === $ok ) {
+				return null;
+			}
+			$group_id = (int) $wpdb->insert_id;
+			foreach ( $group['team_ids'] as $team_id ) {
+				$done = $wpdb->update(
+					Schema::table( 'teams' ),
+					array(
+						'group_id'   => $group_id,
+						'updated_at' => Clock::mysql(),
+					),
+					array(
+						'id'        => $team_id,
+						'tenant_id' => $tenant_id,
+					)
+				);
+				if ( false === $done ) {
+					return null;
+				}
+				++$teams_placed;
+			}
+			++$group_count;
+		}
+		return array(
+			'groups' => $group_count,
+			'teams'  => $teams_placed,
+		);
 	}
 
 	/**

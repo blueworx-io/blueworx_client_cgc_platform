@@ -353,16 +353,18 @@ final class BracketEngineTest extends TestCase {
 		foreach ( array( 18, 31, 47, 63, 95, 130 ) as $n ) {
 			$this->assertSame( $n, array_sum( BracketEngine::group_sizes( $n ) ), "n=$n: every team is placed" );
 		}
-		// A lone team left over would be alone in a group of one: the pool is shared out evenly, so every team can play.
-		$this->assertSame( array( 33, 32 ), BracketEngine::group_sizes( 65 ) );
-		$this->assertSame( array( 17 ), BracketEngine::group_sizes( 17 ) );
-		$this->assertSame( array( 64, 33, 32 ), BracketEngine::group_sizes( 129 ), 'The full groups before the last one stay publishable.' );
-		$this->assertSame( array( 64, 17 ), BracketEngine::group_sizes( 81 ) );
-		$this->assertSame( array( 64, 64, 33, 32 ), BracketEngine::group_sizes( 193 ) );
+		// A lone team left over is never merged into a full group: full groups stay 64, 32 or 16 so the default policy can publish them.
+		$this->assertSame( array( 64 ), BracketEngine::group_sizes( 65 ), 'One team over 64 does not break the full group.' );
+		$this->assertSame( array( 16 ), BracketEngine::group_sizes( 17 ) );
+		$this->assertSame( array( 64, 64 ), BracketEngine::group_sizes( 129 ) );
+		$this->assertSame( array( 64, 16 ), BracketEngine::group_sizes( 81 ) );
+		$this->assertSame( array( 64, 64, 64 ), BracketEngine::group_sizes( 193 ) );
 		$this->assertSame( array(), BracketEngine::group_sizes( 1 ), 'A pool of one team makes no group: the team stays unassigned.' );
 		foreach ( array( 17, 33, 65, 81, 129, 193 ) as $n ) {
-			$this->assertSame( $n, array_sum( BracketEngine::group_sizes( $n ) ), "n=$n: every team is placed" );
-			$this->assertNotContains( 1, BracketEngine::group_sizes( $n ), "n=$n: nobody is alone" );
+			$this->assertSame( $n - 1, array_sum( BracketEngine::group_sizes( $n ) ), "n=$n: only the one lone team waits unassigned" );
+			foreach ( BracketEngine::group_sizes( $n ) as $size ) {
+				$this->assertContains( $size, BracketEngine::EXACT_SIZES, "n=$n: every group is one the default policy publishes" );
+			}
 		}
 	}
 

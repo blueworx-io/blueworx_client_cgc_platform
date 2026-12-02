@@ -43,10 +43,47 @@ final class ChampionshipSetup {
 			return false; // Another request is writing it. The install tries again later.
 		}
 		try {
-			return self::write( $tournament_id, $tenant_id );
+			// The claim is renewed before every step, so a setup that is still running never loses it to a takeover.
+			return self::write(
+				$tournament_id,
+				$tenant_id,
+				static function () use ( $name, &$token ): bool {
+					return self::renew( $name, $token );
+				}
+			);
 		} finally {
 			self::release( $name, $token );
 		}
+	}
+
+	/**
+	 * Renews the claim: the time in its value moves on, and the token stays this request's. It fails when
+	 * the claim is no longer ours (it was taken over, or the row is gone), and then the setup must stop.
+	 *
+	 * @param string $name  Option name of the claim.
+	 * @param string $token The token claim() gave, replaced here by the renewed one.
+	 */
+	private static function renew( string $name, string &$token ): bool {
+		global $wpdb;
+
+		// Time, owner part, and a count that makes every renewal a different value, even within one second.
+		$parts    = explode( ':', $token );
+		$fresh    = time() . ':' . ( $parts[1] ?? '' ) . ':' . ( (int) ( $parts[2] ?? 0 ) + 1 );
+		$suppress = $wpdb->suppress_errors( true );
+		$done     = $wpdb->update(
+			$wpdb->options,
+			array( 'option_value' => $fresh ),
+			array(
+				'option_name'  => $name,
+				'option_value' => $token,
+			)
+		);
+		$wpdb->suppress_errors( $suppress );
+		if ( 1 !== $done ) {
+			return false;
+		}
+		$token = $fresh;
+		return true;
 	}
 
 	/**
@@ -60,7 +97,7 @@ final class ChampionshipSetup {
 	private static function claim( string $name ): string {
 		global $wpdb;
 
-		$token    = time() . ':' . bin2hex( random_bytes( 8 ) );
+		$token    = time() . ':' . bin2hex( random_bytes( 8 ) ) . ':0';
 		$suppress = $wpdb->suppress_errors( true );
 		$got      = self::insert_claim( $name, $token );
 		if ( ! $got ) {
@@ -122,15 +159,19 @@ final class ChampionshipSetup {
 	/**
 	 * Writes whatever of the template is missing. The caller holds the lock.
 	 *
-	 * @param int $tournament_id Tournament id.
-	 * @param int $tenant_id     Tenant.
+	 * @param int      $tournament_id Tournament id.
+	 * @param int      $tenant_id     Tenant.
+	 * @param callable $renew         Renews the claim. Returns false when it is lost, and then nothing more is written.
 	 */
-	private static function write( int $tournament_id, int $tenant_id ): bool {
+	private static function write( int $tournament_id, int $tenant_id, callable $renew ): bool {
 		$start = substr( (string) self::first_stage_start( $tournament_id, $tenant_id ), 0, 10 );
 		$shift = ChampionshipTemplate::shift_days( '' === $start ? TournamentRepository::DEFAULT_START : $start );
 
 		$stage_ids = array();
 		foreach ( ChampionshipTemplate::stages() as $stage ) {
+			if ( ! $renew() ) {
+				return false;
+			}
 			$id = self::ensure_stage( $tournament_id, $stage, $shift, $tenant_id );
 			if ( 0 === $id ) {
 				return false;
@@ -140,6 +181,9 @@ final class ChampionshipSetup {
 
 		$region_ids = array();
 		foreach ( ChampionshipTemplate::regions() as $region ) {
+			if ( ! $renew() ) {
+				return false;
+			}
 			$id = self::ensure_region( $tournament_id, $region, $stage_ids['regional_final'], $shift, $tenant_id );
 			if ( 0 === $id ) {
 				return false;
@@ -147,7 +191,7 @@ final class ChampionshipSetup {
 			$region_ids[ $region['kind'] . ':' . $region['code'] ] = $id;
 		}
 
-		return self::map_locations( $tournament_id, $region_ids, $tenant_id );
+		return $renew() && self::map_locations( $tournament_id, $region_ids, $tenant_id );
 	}
 
 	/**

@@ -588,6 +588,13 @@ add_action( 'init', function () {
 			$location = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}locations WHERE tournament_id = %d AND country = %s ORDER BY id ASC LIMIT 1", $tid, $country ) );
 			for ( $i = 1; $i <= $count; $i++ ) {
 				$wpdb->insert( $p . 'teams', array( 'tenant_id' => 1, 'created_at' => $now, 'updated_at' => $now, 'tournament_id' => $tid, 'name' => sprintf( 'E2E %s %02d', $country, $i ), 'captain_player_id' => 0, 'location_id' => $location, 'status' => 'approved', 'route' => 'main' ) );
+				// Publishing checks the entry rules: each team has a verified captain and second player.
+				$team_id = (int) $wpdb->insert_id;
+				foreach ( array( 'captain', 'player2' ) as $role ) {
+					$wpdb->insert( $p . 'players', array( 'tenant_id' => 1, 'created_at' => $now, 'updated_at' => $now, 'user_id' => 9000000 + $team_id * 2 + ( 'captain' === $role ? 0 : 1 ), 'display_name' => 'E2E player ' . $team_id . ' ' . $role, 'dob' => '1990-01-01', 'governing_body' => 'WHS', 'handicap_index' => 10, 'verification_status' => 'verified' ) );
+					$player_id = (int) $wpdb->insert_id;
+					$wpdb->insert( $p . 'team_members', array( 'tenant_id' => 1, 'created_at' => $now, 'updated_at' => $now, 'tournament_id' => $tid, 'team_id' => $team_id, 'player_id' => $player_id, 'active_player_id' => $player_id, 'role' => $role, 'invite_status' => 'accepted', 'joined_at' => $now ) );
+				}
 			}
 		}
 		$out = array( 'tournament_id' => $tid );
@@ -641,6 +648,38 @@ add_action( 'init', function () {
 	} elseif ( 'team_group' === $mode ) {
 		$out = $wpdb->get_row( $wpdb->prepare( "SELECT id, group_id FROM {$p}teams WHERE name = %s ORDER BY id DESC LIMIT 1", sanitize_text_field( wp_unslash( $_GET['name'] ?? '' ) ) ), ARRAY_A );
 		$out['moves'] = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$p}audit_log WHERE action = 'group.move_team' AND entity_type = 'team' AND entity_id = %d", $out['id'] ?? 0 ) );
+	} elseif ( 'add_teams' === $mode ) {
+		// Late entries: entered UK teams that are in no group, each with a verified captain and second player.
+		$tid      = \CGC\Championship\Infrastructure\TournamentRepository::default_id();
+		$now      = gmdate( 'Y-m-d H:i:s' );
+		$location = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}locations WHERE tournament_id = %d AND country = 'United Kingdom' ORDER BY id ASC LIMIT 1", $tid ) );
+		$added    = 0;
+		for ( $i = 1; $i <= absint( $_GET['count'] ?? 2 ); $i++ ) {
+			$wpdb->insert( $p . 'teams', array( 'tenant_id' => 1, 'created_at' => $now, 'updated_at' => $now, 'tournament_id' => $tid, 'name' => sprintf( 'E2E Late %02d', $i ), 'captain_player_id' => 0, 'location_id' => $location, 'status' => 'approved', 'route' => 'main' ) );
+			$team_id = (int) $wpdb->insert_id;
+			foreach ( array( 'captain', 'player2' ) as $role ) {
+				$wpdb->insert( $p . 'players', array( 'tenant_id' => 1, 'created_at' => $now, 'updated_at' => $now, 'user_id' => 9500000 + $team_id * 2 + ( 'captain' === $role ? 0 : 1 ), 'display_name' => 'E2E late ' . $team_id . ' ' . $role, 'dob' => '1990-01-01', 'governing_body' => 'WHS', 'handicap_index' => 10, 'verification_status' => 'verified' ) );
+				$player_id = (int) $wpdb->insert_id;
+				$wpdb->insert( $p . 'team_members', array( 'tenant_id' => 1, 'created_at' => $now, 'updated_at' => $now, 'tournament_id' => $tid, 'team_id' => $team_id, 'player_id' => $player_id, 'active_player_id' => $player_id, 'role' => $role, 'invite_status' => 'accepted', 'joined_at' => $now ) );
+			}
+			++$added;
+		}
+		$out = array( 'added' => $added );
+	} elseif ( 'withdraw_first' === $mode ) {
+		// Withdraws team A of the first open Round 1 match of a group, the way a refund does, and reads back what became of the fixtures.
+		$gid   = absint( $_GET['id'] ?? 0 );
+		$match = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$p}matches WHERE group_id = %d AND bracket = 'main' AND round_no = 1 AND status = %s ORDER BY slot ASC LIMIT 1", $gid, sanitize_key( wp_unslash( $_GET['status'] ?? 'open' ) ) ), ARRAY_A );
+		\CGC\Championship\Infrastructure\TeamRepository::withdraw( (int) $match['team_a_id'] );
+		$resolved = empty( $_GET['raw'] ) ? \CGC\Championship\Infrastructure\DrawService::resolve_withdrawal( (int) $match['team_a_id'] ) : array();
+		$after    = $wpdb->get_row( $wpdb->prepare( "SELECT status, winner_team_id, loser_team_id, result_method FROM {$p}matches WHERE id = %d", $match['id'] ), ARRAY_A );
+		$next     = $wpdb->get_row( $wpdb->prepare( "SELECT team_a_id, team_b_id, status FROM {$p}matches WHERE id = %d", $match['next_match_id'] ), ARRAY_A );
+		$out      = array(
+			'resolved' => is_wp_error( $resolved ) ? $resolved->get_error_code() : $resolved,
+			'before'   => array( 'team_a_id' => $match['team_a_id'], 'team_b_id' => $match['team_b_id'] ),
+			'after'    => $after,
+			'next'     => $next,
+			'audit'    => (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$p}audit_log WHERE action = 'draw.withdrawal' AND entity_type = 'team' AND entity_id = %d", $match['team_a_id'] ) ),
+		);
 	}
 	wp_send_json( $out );
 } );

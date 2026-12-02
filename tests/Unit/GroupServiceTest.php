@@ -82,4 +82,88 @@ final class GroupServiceTest extends TestCase {
 		$this->assertSame( array(), $this->db->matching( '/^UPDATE/' ) );
 		$this->assertSame( array(), $this->db->inserts );
 	}
+
+	/**
+	 * Scripts a tournament whose South West 1 group is published, plus the lookups the group builder makes.
+	 *
+	 * @param list<array<string, mixed>> $teams Unassigned teams the builder finds.
+	 */
+	private function published_tournament( array $teams ): void {
+		$regions = array();
+		foreach ( array( 'South West', 'North West', 'Midlands', 'South East', 'Europe', 'Rest of World' ) as $i => $name ) {
+			$regions[] = array(
+				'id'   => (string) ( 40 + $i ),
+				'name' => $name,
+			);
+		}
+		$this->db
+			->when( '/SELECT id FROM wp_cgc_stages/', '2' )
+			->when(
+				'/FROM wp_cgc_groups WHERE stage_id/',
+				array(
+					array(
+						'id'                => '9',
+						'name'              => 'South West 1',
+						'draw_published_at' => '2027-04-01 10:00:00',
+					),
+				)
+			)
+			->when( '/SELECT id, name FROM wp_cgc_regions/', $regions )
+			->when( '/SELECT t\.id, l\.country, l\.city/', $teams );
+	}
+
+	public function test_teams_not_in_a_group_can_form_a_new_group_after_a_draw_is_published(): void {
+		$this->published_tournament(
+			array(
+				array(
+					'id'      => '21',
+					'country' => 'United Kingdom',
+					'city'    => '',
+				),
+				array(
+					'id'      => '22',
+					'country' => 'United Kingdom',
+					'city'    => '',
+				),
+			)
+		);
+		$result = GroupService::build_unassigned( 1 );
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 1, $result['groups'] );
+		$this->assertSame( 2, $result['teams'] );
+		$this->assertSame( array(), $this->db->matching( '/^DELETE/' ), 'The published group and its fixtures are not touched.' );
+		$groups = array_values( array_filter( $this->db->inserts, static fn( array $i ): bool => str_ends_with( $i[0], 'cgc_groups' ) ) );
+		$this->assertCount( 1, $groups );
+		$this->assertSame( 'South West 2', $groups[0][1]['name'], 'The name carries on after the existing South West 1.' );
+		$moved = array_values( array_filter( $this->db->updates, static fn( array $u ): bool => 'wp_cgc_teams' === $u[0] ) );
+		$this->assertSame( array( 21, 22 ), array_map( static fn( array $u ): int => $u[2]['id'], $moved ) );
+		$audit = array_values( array_filter( $this->db->inserts, static fn( array $i ): bool => str_ends_with( $i[0], 'cgc_audit_log' ) ) );
+		$this->assertSame( 'groups.build_unassigned', $audit[0][1]['action'] );
+	}
+
+	public function test_a_single_team_not_in_a_group_cannot_form_one(): void {
+		$this->published_tournament(
+			array(
+				array(
+					'id'      => '21',
+					'country' => 'United Kingdom',
+					'city'    => '',
+				),
+			)
+		);
+		$result = GroupService::build_unassigned( 1 );
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'cgc_nothing_to_group', $result->get_error_code() );
+		$this->assertSame( array(), $this->db->inserts );
+	}
+
+	public function test_the_whole_build_is_still_refused_once_a_draw_is_published(): void {
+		$this->published_tournament( array() );
+		$result = GroupService::build( 1 );
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'cgc_groups_locked', $result->get_error_code() );
+	}
 }

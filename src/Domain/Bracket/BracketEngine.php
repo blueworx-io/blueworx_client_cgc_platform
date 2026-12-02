@@ -365,8 +365,7 @@ final class BracketEngine {
 	}
 
 	/**
-	 * Cuts a pool of teams into groups, preferring sizes the default policy can publish: 64s first,
-	 * then 32 and 16. Fewer than 16 teams, or what is left over, is one group that needs a decision. A single team left over would be alone, so it joins the last full group and the two are shared out evenly (65 becomes 33 and 32, 129 becomes 64, 33 and 32), which needs another bye policy. A pool of one team makes no group: the team stays unassigned.
+	 * Cuts a pool of teams into groups the default bye policy can publish: 64s first, then 32 and 16. Fewer than 16 teams, or any other rest of two or more, is one group that needs a decision. A single team left over is never merged into a full group, as that would break a group of 64, 32 or 16: it stays unassigned until more teams arrive (see GroupService::build_unassigned()). A pool of one team makes no group.
 	 *
 	 * @param int $teams Teams in the pool.
 	 * @return array<int, int> Group sizes, largest first.
@@ -378,16 +377,6 @@ final class BracketEngine {
 				$sizes[] = $size;
 				$teams  -= $size;
 			}
-		}
-		if ( 1 === $teams && array() !== $sizes ) {
-			// One team left over cannot play alone, and adding it would overfill a full group: share the last full group and the
-			// leftover evenly (a last group of 64 and one more become 33 and 32), and keep the earlier groups as they are.
-			$all   = array_pop( $sizes ) + 1;
-			$count = (int) ceil( $all / self::MAX_SIZE );
-			for ( $g = 0; $g < $count; $g++ ) {
-				$sizes[] = intdiv( $all, $count ) + ( $g < $all % $count ? 1 : 0 );
-			}
-			return $sizes;
 		}
 		if ( $teams > 1 ) {
 			$sizes[] = $teams;

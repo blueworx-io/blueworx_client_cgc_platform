@@ -510,6 +510,24 @@ final class TeamRepository {
 	}
 
 	/**
+	 * Whether a team still qualifies to play: a verified captain and second player, and a roster that
+	 * follows the entry rules. Approval, the approval recheck and publishing a draw all ask this.
+	 *
+	 * @param int $team_id   Team.
+	 * @param int $tenant_id Tenant.
+	 */
+	public static function meets_entry_rules( int $team_id, int $tenant_id = 1 ): bool {
+		$members  = self::members( $team_id, true, $tenant_id );
+		$verified = 0;
+		foreach ( $members as $member ) {
+			if ( Eligibility::ROLE_RESERVE !== $member['role'] && PlayerRepository::VERIFIED === $member['verification_status'] ) {
+				++$verified;
+			}
+		}
+		return $verified >= 2 && array() === self::roster_issues( $team_id, $tenant_id, $members );
+	}
+
+	/**
 	 * Puts an approved team back to paid when it no longer qualifies: it needs a verified captain and
 	 * second player and a roster that follows the entry rules. The change is audited. Call it after
 	 * anything that changes the roster or a member's verification or details.
@@ -525,14 +543,7 @@ final class TeamRepository {
 		if ( null === $team || self::APPROVED !== $team['status'] ) {
 			return false;
 		}
-		$members  = self::members( $team_id, true, $tenant_id );
-		$verified = 0;
-		foreach ( $members as $member ) {
-			if ( Eligibility::ROLE_RESERVE !== $member['role'] && PlayerRepository::VERIFIED === $member['verification_status'] ) {
-				++$verified;
-			}
-		}
-		if ( $verified >= 2 && array() === self::roster_issues( $team_id, $tenant_id, $members ) ) {
+		if ( self::meets_entry_rules( $team_id, $tenant_id ) ) {
 			return false;
 		}
 		$changed = $wpdb->update(
