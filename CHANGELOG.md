@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2
+
+- Review round 1 fixes. A swap is refused when the group no longer matches its draw; publishing locks the member and player rows the entry rules read; a failed read while settling a withdrawal is reported, a draft that never held the team is kept, two withdrawn opponents are a double forfeit, and the earlier finisher is home after a walkover; the Draw screen has an Update the draw button for teams that left but are still in unplayed fixtures, and shows who won a walkover; the template setup returns failure (so the upgrade is tried again) when a stage update or the location lookup fails, and reuses a course or venue saved by an earlier try. Plugin version 0.4.2.
+
 ## 0.4.1
 
 - Review fixes for M3 (one last round): publishing checks that every team still meets the entry rules and names the teams that do not; the Draw screen sizes its bye warnings from the draw being published and flags a group that changed after the draw; a refund that withdraws a team now removes its draft draw, or gives its opponents walkovers in a published draw (audited); the group builder no longer merges one leftover team into a full group, so a full group stays 64, 32 or 16 (the leftover waits under "Not in a group"); a swap keeps the home sides of an older draw; the template setup renews its claim while it runs; and teams that are in no group can form a new group after a draw is published (CGC > Groups). Plugin version 0.4.1.

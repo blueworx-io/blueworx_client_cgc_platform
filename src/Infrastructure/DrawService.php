@@ -174,6 +174,9 @@ final class DrawService {
 					return new WP_Error( 'cgc_no_draw', __( 'This group has no draw to change yet. Draw it first.', 'cgc' ) );
 				}
 				$rows = self::match_rows( $group_id, $tenant_id );
+				if ( ! self::draw_matches_teams( $rows, $teams ) ) {
+					return new WP_Error( 'cgc_draw_stale', __( 'The teams in this group changed after the draw (a team left or was moved), so two teams cannot be swapped now. Run the draw again if it is not published; for a published draw, use the Update the draw button.', 'cgc' ) );
+				}
 				foreach ( $rows as $row ) {
 					if ( ! in_array( (string) $row['status'], self::SWAPPABLE, true ) ) {
 						return new WP_Error( 'cgc_draw_played', __( 'A match in this group has been played, so its draw can no longer be changed.', 'cgc' ) );
@@ -246,6 +249,10 @@ final class DrawService {
 				}
 				if ( ! self::draw_matches_teams( $rows, $teams ) ) {
 					return new WP_Error( 'cgc_draw_stale', __( 'The teams in this group changed after the draw (a team left or was moved). Draw it again before publishing.', 'cgc' ) );
+				}
+				// The members and players the entry rules read are locked until the draw is saved.
+				if ( ! TeamRepository::lock_roster( array_map( 'intval', array_column( $teams, 'id' ) ), $tenant_id ) ) {
+					return StructureTransaction::db_error();
 				}
 				$ineligible = self::ineligible_teams( $teams, $tenant_id );
 				if ( array() !== $ineligible ) {
@@ -354,12 +361,13 @@ final class DrawService {
 	}
 
 	/**
-	 * Handles a team that has left the championship (a refund withdrew it). A draft draw it was in is
-	 * removed, because its teams changed: it must be drawn again. In a published draw the opponent of the
-	 * team in each unplayed fixture wins by walkover and moves on to the next round. A team that waits alone
-	 * in a later fixture is taken out of it, so that fixture waits for its opponent. A team that would have
-	 * dropped into 2nd Chance never gets there: its loser slot stays empty. Everything is audited. Safe to
-	 * run again.
+	 * Handles a team that has left the championship (a refund withdrew it). A draft draw that holds it is
+	 * removed, because its teams changed: it must be drawn again. A draw that never held it is kept. In a
+	 * published draw each unplayed fixture of the team ends as a walkover for its opponent, who moves on to
+	 * the next round. Two opponents that both left are a double forfeit: nobody wins, and the next-round
+	 * opponent gets a walkover in turn. A team waiting alone in a later fixture is taken out of it, so that
+	 * fixture waits for its opponent. A team that would have dropped into 2nd Chance never gets there: its
+	 * loser slot stays empty. Everything is audited. Safe to run again, and nothing is done for a failed read.
 	 *
 	 * @param int $team_id   Team that left.
 	 * @param int $tenant_id Tenant.
@@ -374,17 +382,23 @@ final class DrawService {
 					'reset'     => false,
 				);
 				$team = TeamRepository::get( $team_id, $tenant_id );
-				if ( null === $team || empty( $team['group_id'] ) || ! in_array( (string) $team['status'], array( TeamRepository::WITHDRAWN, 'dq' ), true ) ) {
+				if ( null === $team ) {
+					return Db::last_query_failed() ? StructureTransaction::db_error() : $none;
+				}
+				if ( empty( $team['group_id'] ) || ! in_array( (string) $team['status'], array( TeamRepository::WITHDRAWN, 'dq' ), true ) ) {
 					return $none; // Still entered, or never in a group: the draw stands.
 				}
 				$group_id = (int) $team['group_id'];
 				$group    = GroupService::get_locked( $group_id, $tenant_id );
 				if ( null === $group ) {
-					return $none;
+					return Db::last_query_failed() ? StructureTransaction::db_error() : $none;
 				}
 				$rows = self::match_rows( $group_id, $tenant_id );
-				if ( array() === $rows ) {
-					return $none;
+				if ( Db::last_query_failed() ) {
+					return StructureTransaction::db_error();
+				}
+				if ( ! in_array( $team_id, self::drawn_team_ids( $rows ), true ) ) {
+					return $none; // The draw never held this team, so it is not touched.
 				}
 				$text = sprintf( '%s left the championship.', (string) $team['name'] );
 
@@ -403,7 +417,7 @@ final class DrawService {
 				if ( null === $done ) {
 					return StructureTransaction::db_error();
 				}
-				if ( array() === $done['walkovers'] && array() === $done['cleared'] ) {
+				if ( array() === $done['walkovers'] && array() === $done['forfeits'] && array() === $done['cleared'] ) {
 					return $none;
 				}
 				$logged = AuditLogger::log(
@@ -413,13 +427,14 @@ final class DrawService {
 					$text . ' The opponent in each unplayed fixture won by walkover.',
 					array( 'group_id' => $group_id ),
 					array(
-						'walkover_match_ids' => $done['walkovers'],
-						'cleared_match_ids'  => $done['cleared'],
+						'walkover_match_ids'       => $done['walkovers'],
+						'double_forfeit_match_ids' => $done['forfeits'],
+						'cleared_match_ids'        => $done['cleared'],
 					),
 					$tenant_id
 				);
 				return false === $logged ? StructureTransaction::db_error() : array(
-					'walkovers' => count( $done['walkovers'] ),
+					'walkovers' => count( $done['walkovers'] ) + count( $done['forfeits'] ),
 					'reset'     => false,
 				);
 			}
@@ -427,105 +442,268 @@ final class DrawService {
 	}
 
 	/**
-	 * Gives the opponent of a team that left a walkover in each unplayed fixture of a published draw.
+	 * Teams of a group that have left but are still in a fixture that has not been played: they need
+	 * resolve_withdrawal(), for example because it failed when the refund was made.
+	 *
+	 * @param int $group_id  Group id.
+	 * @param int $tenant_id Tenant.
+	 * @return array<int, string> Team id => name. Empty when nothing is pending or a read failed.
+	 */
+	public static function withdrawn_in_draw( int $group_id, int $tenant_id = 1 ): array {
+		global $wpdb;
+
+		$teams = Schema::table( 'teams' );
+		$left  = $wpdb->get_results(
+			$wpdb->prepare( "SELECT id, name FROM {$teams} WHERE group_id = %d AND tenant_id = %d AND status IN ( 'withdrawn', 'dq' )", $group_id, $tenant_id ),
+			ARRAY_A
+		);
+		if ( ! is_array( $left ) || array() === $left || Db::last_query_failed() ) {
+			return array();
+		}
+		$still_in = array();
+		foreach ( self::match_rows( $group_id, $tenant_id ) as $row ) {
+			if ( in_array( (string) $row['status'], array( self::DRAFT, self::OPEN, self::PENDING ), true ) ) {
+				foreach ( array( 'team_a_id', 'team_b_id' ) as $column ) {
+					$still_in[ (int) $row[ $column ] ] = true;
+				}
+			}
+		}
+		$out = array();
+		foreach ( $left as $team ) {
+			if ( isset( $still_in[ (int) $team['id'] ] ) ) {
+				$out[ (int) $team['id'] ] = (string) $team['name'];
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Runs resolve_withdrawal() for every team of a group that has left but is still in an unplayed fixture.
+	 * It does not touch any payment, so it can be used when the update after a refund failed.
+	 *
+	 * @param int $group_id  Group id.
+	 * @param int $tenant_id Tenant.
+	 * @return array{teams: int}|WP_Error
+	 */
+	public static function repair_withdrawals( int $group_id, int $tenant_id = 1 ): array|WP_Error {
+		$pending = self::withdrawn_in_draw( $group_id, $tenant_id );
+		foreach ( array_keys( $pending ) as $team_id ) {
+			$done = self::resolve_withdrawal( $team_id, $tenant_id );
+			if ( is_wp_error( $done ) ) {
+				return $done;
+			}
+		}
+		return array( 'teams' => count( $pending ) );
+	}
+
+	/**
+	 * Ids of the teams in these fixtures that have left the championship, with the one just withdrawn.
+	 *
+	 * @param list<array<string, mixed>> $rows      Every match row of the group.
+	 * @param int                        $team_id   Team that just left.
+	 * @param int                        $tenant_id Tenant.
+	 * @return array<int, true>|null Null when the read failed.
+	 */
+	private static function gone_team_ids( array $rows, int $team_id, int $tenant_id ): ?array {
+		global $wpdb;
+
+		$gone = array( $team_id => true );
+		$ids  = self::drawn_team_ids( $rows );
+		if ( array() === $ids ) {
+			return $gone;
+		}
+		$teams = Schema::table( 'teams' );
+		$list  = implode( ',', array_map( 'intval', $ids ) );
+		$found = $wpdb->get_results( $wpdb->prepare( "SELECT id, status FROM {$teams} WHERE tenant_id = %d AND id IN ( {$list} )", $tenant_id ), ARRAY_A );
+		if ( ! is_array( $found ) || Db::last_query_failed() ) {
+			return null;
+		}
+		foreach ( $found as $row ) {
+			if ( in_array( (string) $row['status'], array( TeamRepository::WITHDRAWN, 'dq' ), true ) ) {
+				$gone[ (int) $row['id'] ] = true;
+			}
+		}
+		return $gone;
+	}
+
+	/**
+	 * Whether the match that feeds a place ended with no winner (a double forfeit), so nobody will arrive.
+	 *
+	 * @param list<array<string, mixed>> $rows     Match rows.
+	 * @param int                        $match_id Match with the empty place.
+	 * @param int                        $slot     1 for team A, 2 for team B.
+	 */
+	private static function feeder_is_dead( array $rows, int $match_id, int $slot ): bool {
+		foreach ( $rows as $row ) {
+			if ( (int) $row['next_match_id'] === $match_id && (int) $row['next_slot'] === $slot ) {
+				return 'completed' === (string) $row['status'] && empty( $row['winner_team_id'] );
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Settles every unplayed fixture that holds a team that left, until nothing more changes: the opponent
+	 * of a team that left wins by walkover and moves on, two teams that left are a double forfeit (and the
+	 * next opponent then gets a walkover), and a team that left while waiting alone is taken out of its place.
+	 * A fixture that was played is never changed. The team that finished first is home in the next fixture;
+	 * the draw seed picks when they finished together.
 	 *
 	 * @param list<array<string, mixed>> $rows      Every match row of the group.
 	 * @param int                        $team_id   Team that left.
-	 * @param string                     $draw_seed The group's draw seed (home team of a fixture that becomes ready).
+	 * @param string                     $draw_seed The group's draw seed.
 	 * @param int                        $tenant_id Tenant.
-	 * @return array{walkovers: list<int>, cleared: list<int>}|null Null when the database failed.
+	 * @return array{walkovers: list<int>, forfeits: list<int>, cleared: list<int>}|null Null when the database failed.
 	 */
 	private static function walk_over( array $rows, int $team_id, string $draw_seed, int $tenant_id ): ?array {
 		global $wpdb;
 
+		$gone = self::gone_team_ids( $rows, $team_id, $tenant_id );
+		if ( null === $gone ) {
+			return null;
+		}
 		$table    = Schema::table( 'matches' );
-		$by_id    = array();
 		$result   = array(
 			'walkovers' => array(),
+			'forfeits'  => array(),
 			'cleared'   => array(),
 		);
 		$unplayed = array( self::OPEN, self::PENDING, self::DRAFT );
-		foreach ( $rows as $row ) {
-			$by_id[ (int) $row['id'] ] = $row;
+		$by_id    = array();
+		foreach ( $rows as $i => $row ) {
+			$by_id[ (int) $row['id'] ] = $i;
 		}
-		foreach ( $rows as $row ) {
-			$in_a = (int) $row['team_a_id'] === $team_id;
-			$in_b = (int) $row['team_b_id'] === $team_id;
-			if ( ! ( $in_a || $in_b ) || ! in_array( (string) $row['status'], $unplayed, true ) ) {
-				continue;
-			}
-			$rival = (int) ( $in_a ? $row['team_b_id'] : $row['team_a_id'] );
-			$now   = Clock::mysql();
-			if ( 0 === $rival ) {
-				// Alone in a later round: the place is left empty until the opponent is known.
-				$saved = $wpdb->update(
-					$table,
-					array(
-						$in_a ? 'team_a_id' : 'team_b_id' => null,
-						'home_team_id'                    => null,
-						'updated_at'                      => $now,
-					),
-					array(
-						'id'        => (int) $row['id'],
-						'tenant_id' => $tenant_id,
-					)
-				);
-				if ( false === $saved ) {
-					return null;
+		do {
+			$changed = false;
+			foreach ( array_keys( $rows ) as $i ) {
+				$row = $rows[ $i ];
+				if ( ! in_array( (string) $row['status'], $unplayed, true ) ) {
+					continue;
 				}
-				$result['cleared'][] = (int) $row['id'];
-				continue;
-			}
-			$saved = $wpdb->update(
-				$table,
-				array(
-					'status'         => 'completed',
-					'winner_team_id' => $rival,
-					'loser_team_id'  => $team_id,
-					'result_method'  => 'walkover',
-					'completed_at'   => $now,
-					'updated_at'     => $now,
-				),
-				array(
-					'id'        => (int) $row['id'],
+				$id    = (int) $row['id'];
+				$a     = (int) $row['team_a_id'];
+				$b     = (int) $row['team_b_id'];
+				$in_a  = $a > 0 && ! isset( $gone[ $a ] );
+				$in_b  = $b > 0 && ! isset( $gone[ $b ] );
+				$out_a = $a > 0 ? isset( $gone[ $a ] ) : self::feeder_is_dead( $rows, $id, 1 );
+				$out_b = $b > 0 ? isset( $gone[ $b ] ) : self::feeder_is_dead( $rows, $id, 2 );
+				$now   = Clock::mysql();
+				$where = array(
+					'id'        => $id,
 					'tenant_id' => $tenant_id,
-				)
-			);
-			if ( false === $saved ) {
-				return null;
+				);
+
+				if ( ( $in_a && $out_b ) || ( $in_b && $out_a ) ) {
+					$winner = $in_a ? $a : $b;
+					$loser  = $in_a ? $b : $a;
+					$set    = array(
+						'status'         => 'completed',
+						'winner_team_id' => $winner,
+						'loser_team_id'  => $loser > 0 ? $loser : null,
+						'result_method'  => 'walkover',
+						'completed_at'   => $now,
+						'updated_at'     => $now,
+					);
+					if ( false === $wpdb->update( $table, $set, $where ) ) {
+						return null;
+					}
+					$rows[ $i ]            = array_merge( $row, $set );
+					$result['walkovers'][] = $id;
+					$changed               = true;
+
+					$next = (int) $row['next_match_id'];
+					if ( $next > 0 && isset( $by_id[ $next ] ) ) {
+						$target = $rows[ $by_id[ $next ] ];
+						$column = 1 === (int) $row['next_slot'] ? 'team_a_id' : 'team_b_id';
+						$other  = (int) ( 'team_a_id' === $column ? $target['team_b_id'] : $target['team_a_id'] );
+						$change = array(
+							$column      => $winner,
+							'updated_at' => $now,
+						);
+						if ( $other > 0 ) {
+							// Both teams are known: the fixture opens. The earlier finisher is home; a tie is a random pick from the draw seed.
+							$change['status']       = self::OPEN;
+							$change['home_team_id'] = self::home_after_walkover( $rows, $next, $id, $winner, $other, $now, $draw_seed, $target );
+						}
+						if ( false === $wpdb->update(
+							$table,
+							$change,
+							array(
+								'id'        => $next,
+								'tenant_id' => $tenant_id,
+							)
+						) ) {
+							return null;
+						}
+						$rows[ $by_id[ $next ] ] = array_merge( $target, $change );
+					}
+					continue;
+				}
+				if ( $out_a && $out_b ) {
+					$set = array(
+						'status'         => 'completed',
+						'winner_team_id' => null,
+						'loser_team_id'  => null,
+						'result_method'  => 'double_forfeit',
+						'completed_at'   => $now,
+						'updated_at'     => $now,
+					);
+					if ( false === $wpdb->update( $table, $set, $where ) ) {
+						return null;
+					}
+					$rows[ $i ]           = array_merge( $row, $set );
+					$result['forfeits'][] = $id;
+					$changed              = true;
+					continue;
+				}
+				// A team that left, alone in a later fixture: its place is emptied until the opponent is known.
+				foreach ( array(
+					'team_a_id' => $a,
+					'team_b_id' => $b,
+				) as $column => $placed ) {
+					if ( $placed > 0 && isset( $gone[ $placed ] ) ) {
+						$set = array(
+							$column        => null,
+							'home_team_id' => null,
+							'updated_at'   => $now,
+						);
+						if ( false === $wpdb->update( $table, $set, $where ) ) {
+							return null;
+						}
+						$rows[ $i ]          = array_merge( $row, $set );
+						$result['cleared'][] = $id;
+						$changed             = true;
+					}
+				}
 			}
-			$result['walkovers'][] = (int) $row['id'];
-			$next                  = (int) $row['next_match_id'];
-			if ( 0 === $next || ! isset( $by_id[ $next ] ) ) {
-				continue;
-			}
-			$column  = 1 === (int) $row['next_slot'] ? 'team_a_id' : 'team_b_id';
-			$target  = $by_id[ $next ];
-			$changes = array(
-				$column      => $rival,
-				'updated_at' => $now,
-			);
-			$other   = (int) ( 'team_a_id' === $column ? $target['team_b_id'] : $target['team_a_id'] );
-			if ( $other > 0 ) {
-				// Both teams are known now: the fixture opens, with a random home team that comes from the draw seed.
-				$key                     = BracketEngine::key( (string) $target['bracket'], (int) $target['round_no'], (int) $target['slot'] );
-				$side                    = ( new SeededRandom( $draw_seed . ':home:' . $key ) )->between( 0, 1 );
-				$changes['status']       = self::OPEN;
-				$changes['home_team_id'] = 0 === $side ? ( 'team_a_id' === $column ? $rival : $other ) : ( 'team_a_id' === $column ? $other : $rival );
-			}
-			if ( false === $wpdb->update(
-				$table,
-				$changes,
-				array(
-					'id'        => $next,
-					'tenant_id' => $tenant_id,
-				)
-			) ) {
-				return null;
-			}
-			$by_id[ $next ] = array_merge( $target, $changes );
-		}
+		} while ( $changed );
 		return $result;
+	}
+
+	/**
+	 * Home team of a fixture that has just received its second team from a walkover.
+	 *
+	 * @param list<array<string, mixed>> $rows      Match rows.
+	 * @param int                        $target_id The fixture that is filled.
+	 * @param int                        $from_id   The fixture whose winner just arrived.
+	 * @param int                        $arrived   The team that just arrived.
+	 * @param int                        $waiting   The team that was there already.
+	 * @param string                     $now       When the walkover was recorded.
+	 * @param string                     $draw_seed The group's draw seed.
+	 * @param array<string, mixed>       $target    The fixture that is filled.
+	 */
+	private static function home_after_walkover( array $rows, int $target_id, int $from_id, int $arrived, int $waiting, string $now, string $draw_seed, array $target ): int {
+		foreach ( $rows as $row ) {
+			if ( (int) $row['next_match_id'] === $target_id && (int) $row['id'] !== $from_id && ! empty( $row['completed_at'] ) ) {
+				if ( (string) $row['completed_at'] < $now ) {
+					return $waiting;
+				}
+				break;
+			}
+		}
+		$key  = BracketEngine::key( (string) $target['bracket'], (int) $target['round_no'], (int) $target['slot'] );
+		$side = ( new SeededRandom( $draw_seed . ':home:' . $key ) )->between( 0, 1 );
+		return 0 === $side ? $arrived : $waiting;
 	}
 
 	/**
@@ -623,8 +801,8 @@ final class DrawService {
 		$rows    = $wpdb->get_results(
 			$wpdb->prepare(
 				"SELECT m.id, m.bracket, m.round_no, m.slot, m.code, m.status, m.team_a_id, m.team_b_id, m.home_team_id, m.next_match_id, m.loser_next_match_id,
-					m.deadline_at, ta.name AS team_a_name, ta.seed AS team_a_seed, tb.name AS team_b_name, tb.seed AS team_b_seed
-				FROM {$matches} m LEFT JOIN {$teams} ta ON ta.id = m.team_a_id LEFT JOIN {$teams} tb ON tb.id = m.team_b_id
+					m.deadline_at, m.winner_team_id, m.result_method, tw.name AS winner_name, ta.name AS team_a_name, ta.seed AS team_a_seed, tb.name AS team_b_name, tb.seed AS team_b_seed
+				FROM {$matches} m LEFT JOIN {$teams} ta ON ta.id = m.team_a_id LEFT JOIN {$teams} tb ON tb.id = m.team_b_id LEFT JOIN {$teams} tw ON tw.id = m.winner_team_id
 				WHERE m.group_id = %d AND m.tenant_id = %d
 				ORDER BY CASE WHEN m.bracket = 'main' THEN 0 ELSE 1 END, m.round_no ASC, m.slot ASC",
 				$group_id,

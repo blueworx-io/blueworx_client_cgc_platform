@@ -311,7 +311,7 @@ final class Admin {
 			? __( 'Refund made (demo). The team is withdrawn.', 'cgc' )
 			: __( 'Refund made (demo). The team was not withdrawn: it has another paid fee, has not entered yet, or is already out.', 'cgc' );
 		if ( is_array( $done ) && ! empty( $done['team_withdrawn'] ) && isset( $done['fixtures_resolved'] ) && ! $done['fixtures_resolved'] ) {
-			$message .= ' ' . __( 'Its draw could not be updated: open the Draw screen and check the group before going on.', 'cgc' );
+			$message .= ' ' . __( 'Its draw could not be updated: open the Draw screen and press Update the draw.', 'cgc' );
 		}
 		self::back( 'cgc-payments', is_wp_error( $done ) ? $done : true, $message );
 	}

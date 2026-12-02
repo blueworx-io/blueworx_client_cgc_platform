@@ -42,6 +42,7 @@ final class DrawAdmin {
 		add_action( 'admin_post_cgc_groups_unassigned', array( self::class, 'handle_unassigned' ) );
 		add_action( 'admin_post_cgc_draw_preview', array( self::class, 'handle_preview' ) );
 		add_action( 'admin_post_cgc_draw_swap', array( self::class, 'handle_swap' ) );
+		add_action( 'admin_post_cgc_draw_resolve', array( self::class, 'handle_resolve' ) );
 		add_action( 'admin_post_cgc_draw_publish', array( self::class, 'handle_publish' ) );
 	}
 
@@ -231,6 +232,19 @@ final class DrawAdmin {
 				) . '</p></div></div>';
 			}
 		}
+		// A team that left but is still in an unplayed fixture (the update after its refund failed): one button puts it right, with no payment involved.
+		$left = $drawn ? DrawService::withdrawn_in_draw( $group_id ) : array();
+		if ( array() !== $left ) {
+			echo '<div class="bw-notice bw-notice--warning" role="status" data-cgc-left><i class="bw-icon bw-notice__icon" data-lucide="triangle-alert"></i><div class="bw-notice__body"><p class="bw-notice__text">' . esc_html(
+				sprintf(
+					/* translators: %s: team names. */
+					__( 'These teams have left but are still in the draw: %s. Update the draw to settle their fixtures.', 'cgc' ),
+					implode( ', ', $left )
+				)
+			) . '</p>';
+			self::form_open( 'cgc_draw_resolve', $tournament_id );
+			echo '<input type="hidden" name="group" value="' . esc_attr( (string) $group_id ) . '"><button type="submit" class="bw-btn bw-btn--secondary bw-btn--sm" data-cgc-resolve>' . esc_html__( 'Update the draw', 'cgc' ) . '</button></form></div></div>';
+		}
 		if ( '' !== (string) $group['draw_seed'] && null !== $group['draw_seed'] ) {
 			echo '<p class="bw-table__sub" data-cgc-draw-seed>' . esc_html(
 				/* translators: 1: seeding method, 2: stored random seed. */
@@ -330,6 +344,15 @@ final class DrawAdmin {
 			isset( $_POST['reason'] ) ? mb_substr( sanitize_textarea_field( wp_unslash( (string) $_POST['reason'] ) ), 0, 500 ) : '' // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Checked in guard_post().
 		);
 		Admin::back( self::DRAW, is_wp_error( $result ) ? $result : true, __( 'Teams swapped. The swap is in the audit log.', 'cgc' ) );
+	}
+
+	/**
+	 * Settles the fixtures of teams that left: a draft draw is removed, a published one gets walkovers.
+	 */
+	public static function handle_resolve(): void {
+		self::guard_post( 'cgc_draw_resolve' );
+		$result = DrawService::repair_withdrawals( self::post_int( 'group' ) );
+		Admin::back( self::DRAW, is_wp_error( $result ) ? $result : true, __( 'The draw was updated for the teams that left. It is in the audit log.', 'cgc' ) );
 	}
 
 	/**
@@ -536,7 +559,12 @@ final class DrawAdmin {
 				echo '<td>' . esc_html( self::team_label( $row['team_a_name'], $row['team_a_seed'], 'bye' === $row['status'] ? '' : null ) ) . '</td>';
 				echo '<td>' . esc_html( self::team_label( $row['team_b_name'], $row['team_b_seed'], 'bye' === $row['status'] ? __( 'Bye', 'cgc' ) : null ) ) . '</td>';
 				echo '<td>' . esc_html( $home > 0 ? ( $home === (int) $row['team_a_id'] ? (string) $row['team_a_name'] : (string) $row['team_b_name'] ) : '-' ) . '</td>';
-				echo '<td><span class="bw-badge bw-badge--neutral">' . esc_html( self::status_label( (string) $row['status'] ) ) . '</span></td>';
+				echo '<td><span class="bw-badge bw-badge--neutral">' . esc_html( self::status_label( (string) $row['status'] ) ) . '</span>';
+				$result = self::result_text( $row );
+				if ( '' !== $result ) {
+					echo '<br><span class="bw-table__sub" data-cgc-result>' . esc_html( $result ) . '</span>';
+				}
+				echo '</td>';
 				echo '<td>' . esc_html( empty( $row['deadline_at'] ) ? '-' : Admin::date( (string) $row['deadline_at'] ) ) . '</td></tr>';
 			}
 			echo '</tbody></table></div></div></section>';
@@ -555,6 +583,29 @@ final class DrawAdmin {
 			return null === $missing ? __( 'To be decided', 'cgc' ) : $missing;
 		}
 		return ( null === $seed ? '' : '#' . $seed . ' ' ) . (string) $name;
+	}
+
+	/**
+	 * Who won a finished fixture and how, so a walkover in a final can be read without a next match.
+	 *
+	 * @param array<string, mixed> $row Fixture row from DrawService::fixtures().
+	 */
+	private static function result_text( array $row ): string {
+		if ( 'completed' !== (string) $row['status'] ) {
+			return '';
+		}
+		if ( 'double_forfeit' === (string) ( $row['result_method'] ?? '' ) ) {
+			return __( 'Double forfeit: nobody advances.', 'cgc' );
+		}
+		if ( empty( $row['winner_name'] ) ) {
+			return '';
+		}
+		if ( 'walkover' === (string) ( $row['result_method'] ?? '' ) ) {
+			/* translators: %s: team name. */
+			return sprintf( __( 'Walkover: %s won', 'cgc' ), (string) $row['winner_name'] );
+		}
+		/* translators: %s: team name. */
+		return sprintf( __( 'Won by %s', 'cgc' ), (string) $row['winner_name'] );
 	}
 
 	/**

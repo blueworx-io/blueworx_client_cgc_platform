@@ -228,7 +228,7 @@ final class ChampionshipSetup {
 
 		if ( is_array( $row ) ) {
 			if ( empty( $row['ends_at'] ) || empty( $row['qualification_rule_json'] ) ) {
-				$wpdb->update(
+				$done = $wpdb->update(
 					$table,
 					array(
 						'ends_at'                 => $ends,
@@ -240,6 +240,9 @@ final class ChampionshipSetup {
 						'tenant_id' => $tenant_id,
 					)
 				);
+				if ( false === $done ) {
+					return 0; // The template is unfinished: the install tries again.
+				}
 			}
 			return (int) $row['id'];
 		}
@@ -297,7 +300,14 @@ final class ChampionshipSetup {
 		if ( '' === $region['venue'] || $has_venue ) {
 			return $id;
 		}
-		$venue_id = self::create_venue( (string) $region['venue'], ChampionshipTemplate::shifted( (string) $region['final_on'], $shift ), $final_stage_id, $id, $tenant_id );
+		// A venue saved by an earlier try whose link to the region failed is used again, not made twice.
+		$venue_id = self::saved_id( 'venues', 'stage_id = %d AND region_id = %d AND tenant_id = %d', array( $final_stage_id, $id, $tenant_id ) );
+		if ( null === $venue_id ) {
+			return 0;
+		}
+		if ( 0 === $venue_id ) {
+			$venue_id = self::create_venue( (string) $region['venue'], ChampionshipTemplate::shifted( (string) $region['final_on'], $shift ), $final_stage_id, $id, $tenant_id );
+		}
 		if ( 0 === $venue_id ) {
 			return 0;
 		}
@@ -316,6 +326,21 @@ final class ChampionshipSetup {
 	}
 
 	/**
+	 * Id of the oldest row of a table that fits a condition, 0 when there is none, null when the read failed.
+	 *
+	 * @param string            $table Short table name.
+	 * @param string            $where Condition with placeholders.
+	 * @param array<int, mixed> $args  Values for the placeholders.
+	 */
+	private static function saved_id( string $table, string $where, array $args ): ?int {
+		global $wpdb;
+
+		$name  = Schema::table( $table );
+		$found = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$name} WHERE {$where} ORDER BY id ASC LIMIT 1", $args ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Table name from Schema, condition written in this file.
+		return Db::last_query_failed() ? null : (int) $found;
+	}
+
+	/**
 	 * Adds a course and the venue (course plus Regional Final day) for it.
 	 *
 	 * @param string $name     Course name.
@@ -328,15 +353,22 @@ final class ChampionshipSetup {
 	private static function create_venue( string $name, string $on, int $stage_id, int $region_id, int $tenant_id ): int {
 		global $wpdb;
 
-		$course_id = CourseRepository::create_course(
-			array(
-				'name' => $name,
-				'club' => $name,
-			),
-			$tenant_id
-		);
-		if ( is_wp_error( $course_id ) ) {
+		// A course saved by an earlier try whose venue failed is used again.
+		$course_id = self::saved_id( 'courses', 'name = %s AND tenant_id = %d', array( $name, $tenant_id ) );
+		if ( null === $course_id ) {
 			return 0;
+		}
+		if ( 0 === $course_id ) {
+			$course_id = CourseRepository::create_course(
+				array(
+					'name' => $name,
+					'club' => $name,
+				),
+				$tenant_id
+			);
+			if ( is_wp_error( $course_id ) ) {
+				return 0;
+			}
 		}
 		$ok = $wpdb->insert(
 			Schema::table( 'venues' ),
@@ -363,7 +395,10 @@ final class ChampionshipSetup {
 
 		$table = Schema::table( 'locations' );
 		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT id, country FROM {$table} WHERE tournament_id = %d AND tenant_id = %d AND region_id IS NULL", $tournament_id, $tenant_id ), ARRAY_A );
-		foreach ( is_array( $rows ) ? $rows : array() as $row ) {
+		if ( ! is_array( $rows ) || Db::last_query_failed() ) {
+			return false; // Not an empty list: the install tries again.
+		}
+		foreach ( $rows as $row ) {
 			$kind = ChampionshipTemplate::kind_for_country( (string) $row['country'] );
 			if ( ChampionshipTemplate::KIND_UK === $kind ) {
 				continue;

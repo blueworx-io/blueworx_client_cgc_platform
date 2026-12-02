@@ -270,6 +270,7 @@ test( 'when a team withdraws from a published draw, its opponent wins by walkove
 	await noPhpProblems( S.page );
 	await expect( S.page.locator( '[data-summary=teams]' ) ).toHaveText( '63' );
 	await expect( S.page.locator( '[data-cgc-published]' ) ).toBeVisible();
+	await expect( S.page.locator( '[data-cgc-result]' ).first() ).toContainText( 'Walkover:' );
 } );
 
 test( 'byes go to seeds 1 to b, and the default bye policy will not publish an uneven group', async () => {
@@ -330,6 +331,13 @@ test( 'the bye warnings describe the draw that will be published, and a changed 
 	await S.page.click( '[data-cgc-publish]' );
 	await expect( S.page.locator( '.bw-notice--danger' ) ).toContainText( 'Draw it again before publishing' );
 	expect( ( await probe( S.page, 'group', { id: S.groups[ 'Australia 1' ] } ) ).group.draw_published_at ).toBeNull();
+
+	// The team that left is still in the draft: one button settles it without any payment (the draft is removed).
+	await expect( S.page.locator( '[data-cgc-left]' ) ).toContainText( 'still in the draw' );
+	await S.page.click( '[data-cgc-resolve]' );
+	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'The draw was updated' );
+	await expect( S.page.locator( '[data-summary=status]' ) ).toHaveText( 'Not drawn' );
+	await expect( S.page.locator( '[data-cgc-left]' ) ).toHaveCount( 0 );
 } );
 
 test( 'a signed-out visitor is sent to sign in and cannot build groups', async ( { browser, baseURL } ) => {

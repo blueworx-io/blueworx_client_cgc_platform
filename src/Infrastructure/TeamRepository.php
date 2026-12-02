@@ -510,6 +510,27 @@ final class TeamRepository {
 	}
 
 	/**
+	 * Locks the member and player rows the entry rules are read from, until the open transaction ends,
+	 * so a player cannot lose a verified handicap between the check and the save.
+	 *
+	 * @param array<int, int> $team_ids Teams.
+	 * @param int             $tenant_id Tenant.
+	 * @return bool False when the database failed.
+	 */
+	public static function lock_roster( array $team_ids, int $tenant_id = 1 ): bool {
+		global $wpdb;
+
+		if ( array() === $team_ids ) {
+			return true;
+		}
+		$members = Schema::table( 'team_members' );
+		$players = Schema::table( 'players' );
+		$list    = implode( ',', array_map( 'intval', $team_ids ) );
+		$wpdb->get_results( $wpdb->prepare( "SELECT m.id, p.id AS player FROM {$members} m LEFT JOIN {$players} p ON p.id = m.player_id WHERE m.team_id IN ( {$list} ) AND m.tenant_id = %d FOR UPDATE", $tenant_id ) );
+		return ! Db::last_query_failed();
+	}
+
+	/**
 	 * Whether a team still qualifies to play: a verified captain and second player, and a roster that
 	 * follows the entry rules. Approval, the approval recheck and publishing a draw all ask this.
 	 *

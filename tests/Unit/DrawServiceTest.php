@@ -65,11 +65,12 @@ final class DrawServiceTest extends TestCase {
 	/**
 	 * Scripts four seeded teams (ids 11 to 14, seeds 1 to 4) and their fixtures with the given status.
 	 *
-	 * @param string $status        Status of every fixture except byes.
-	 * @param int    $still_entered How many of the four teams are still entered (the rest were refunded since the draw).
-	 * @param bool   $older_homes   Whether every Round 1 home team is on the other side from the one the engine picks.
+	 * @param string        $status        Status of every fixture except byes.
+	 * @param int           $still_entered How many of the four teams are still entered (the rest were refunded since the draw).
+	 * @param bool          $older_homes   Whether every Round 1 home team is on the other side from the one the engine picks.
+	 * @param callable|null $tweak  Changes the scripted rows before they are used.
 	 */
-	private function four_team_draw( string $status, int $still_entered = 4, bool $older_homes = false ): void {
+	private function four_team_draw( string $status, int $still_entered = 4, bool $older_homes = false, ?callable $tweak = null ): void {
 		$teams = array();
 		foreach ( array( 11, 12, 13, 14 ) as $i => $id ) {
 			$teams[] = array(
@@ -105,9 +106,13 @@ final class DrawServiceTest extends TestCase {
 				'team_b_id'      => null === $fixture['team_b'] ? null : (string) $fixture['team_b'],
 				'home_team_id'   => null === $fixture['home_team'] ? null : (string) $fixture['home_team'],
 				'winner_team_id' => null,
+				'completed_at'   => null,
 				'next_match_id'  => null === $next ? null : (string) $ids[ BracketEngine::key( $next['bracket'], $next['round'], $next['slot'] ) ],
 				'next_slot'      => null === $next ? null : ( 'a' === $next['side'] ? '1' : '2' ),
 			);
+		}
+		if ( null !== $tweak ) {
+			$rows = $tweak( $rows );
 		}
 		$this->fixture_rows = $rows;
 		// Every team has a verified captain and second player unless a test scripted its roster first.
@@ -415,5 +420,172 @@ final class DrawServiceTest extends TestCase {
 		$this->assertSame( 0, $result['walkovers'] );
 		$this->assertSame( array(), $this->db->matching( '/^(INSERT|UPDATE|DELETE)/' ) );
 		$this->assertSame( array(), $this->db->updates );
+	}
+
+	public function test_a_swap_is_refused_when_the_roster_no_longer_matches_the_draw(): void {
+		// A bye team left while waiting for its next opponent: no match is completed, but the draw no longer fits the group.
+		$this->group( '2027-04-01 10:00:00' );
+		$this->four_team_draw( 'open', 3 );
+		$result = DrawService::swap( self::GROUP, 12, 13, 'Friends' );
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'cgc_draw_stale', $result->get_error_code() );
+		$this->assertSame( array(), $this->db->inserts );
+		$this->assertSame( array(), $this->db->updates );
+	}
+
+	public function test_publishing_locks_the_roster_records_the_entry_rules_are_read_from(): void {
+		$row = array(
+			'id'                => self::GROUP,
+			'stage_id'          => 2,
+			'region_id'         => 3,
+			'name'              => 'South West 1',
+			'seeding_method'    => 'random',
+			'bye_policy'        => 'late_entry',
+			'draw_seed'         => 'abc123',
+			'draw_published_at' => null,
+		);
+		$this->db->when( '/FROM wp_cgc_groups WHERE id = ' . self::GROUP . ' /', $row );
+		$this->four_team_draw( 'draft' );
+		$this->assertIsArray( DrawService::publish( self::GROUP, DrawService::fixtures_revision( $this->fixture_rows, 'abc123', 'late_entry' ) ) );
+
+		$lock = $this->db->position( '/FROM wp_cgc_team_members m.*wp_cgc_players.*FOR UPDATE/s' );
+		$this->assertNotNull( $lock, 'The members and players are locked until the draw is saved.' );
+		$this->assertLessThan( $this->db->position( '/^UPDATE wp_cgc_groups SET draw_published_at/' ), $lock );
+	}
+
+	public function test_a_failed_read_while_resolving_a_withdrawal_is_reported(): void {
+		$this->group( '2027-04-01 10:00:00' );
+		$this->db->when( '/SELECT \* FROM wp_cgc_teams WHERE id = 11 /', null, true );
+		$result = DrawService::resolve_withdrawal( 11 );
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'cgc_db_error', $result->get_error_code() );
+	}
+
+	public function test_a_failed_fixture_read_while_resolving_a_withdrawal_is_reported(): void {
+		$this->group( '2027-04-01 10:00:00' );
+		$this->db->when(
+			'/SELECT \* FROM wp_cgc_teams WHERE id = 11 /',
+			array(
+				'id'       => '11',
+				'name'     => 'Team 11',
+				'status'   => 'withdrawn',
+				'group_id' => (string) self::GROUP,
+			)
+		)->when( '/FROM wp_cgc_matches WHERE group_id/', null, true );
+		$result = DrawService::resolve_withdrawal( 11 );
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'cgc_db_error', $result->get_error_code() );
+	}
+
+	public function test_a_draft_that_never_included_the_withdrawn_team_is_kept(): void {
+		$this->group( null );
+		$this->db->when(
+			'/SELECT \* FROM wp_cgc_teams WHERE id = 99 /',
+			array(
+				'id'       => '99',
+				'name'     => 'Team 99',
+				'status'   => 'withdrawn',
+				'group_id' => (string) self::GROUP,
+			)
+		);
+		$this->four_team_draw( 'draft' );
+		$result = DrawService::resolve_withdrawal( 99 );
+
+		$this->assertIsArray( $result );
+		$this->assertFalse( $result['reset'] );
+		$this->assertSame( array(), $this->db->matching( '/^DELETE/' ) );
+	}
+
+	public function test_two_withdrawn_opponents_are_a_double_forfeit_and_nobody_advances(): void {
+		$this->group( '2027-04-01 10:00:00' );
+		$this->db->when(
+			'/SELECT \* FROM wp_cgc_teams WHERE id = 11 /',
+			array(
+				'id'       => '11',
+				'name'     => 'Team 11',
+				'status'   => 'withdrawn',
+				'group_id' => (string) self::GROUP,
+			)
+		)->when(
+			'/SELECT id, status FROM wp_cgc_teams WHERE/',
+			array(
+				array(
+					'id'     => '11',
+					'status' => 'withdrawn',
+				),
+				array(
+					'id'     => '14',
+					'status' => 'withdrawn',
+				),
+			)
+		);
+		$this->four_team_draw( 'open', 2 );
+		$result = DrawService::resolve_withdrawal( 11 );
+
+		$this->assertIsArray( $result );
+		$matches = array_values( array_filter( $this->db->updates, static fn( array $u ): bool => 'wp_cgc_matches' === $u[0] ) );
+		$this->assertSame( 100, $matches[0][2]['id'] );
+		$this->assertSame( 'double_forfeit', $matches[0][1]['result_method'] );
+		$this->assertNull( $matches[0][1]['winner_team_id'], 'Nobody wins a double forfeit.' );
+		foreach ( $matches as $update ) {
+			$this->assertNotSame( 14, $update[1]['team_a_id'] ?? null, 'The withdrawn team does not move on.' );
+			$this->assertNotSame( 14, $update[1]['team_b_id'] ?? null );
+			$this->assertNotSame( 14, $update[1]['winner_team_id'] ?? null );
+		}
+	}
+
+	public function test_the_team_that_finished_first_is_home_after_a_walkover(): void {
+		$this->group( '2027-04-01 10:00:00' );
+		$this->db->when(
+			'/SELECT \* FROM wp_cgc_teams WHERE id = 11 /',
+			array(
+				'id'       => '11',
+				'name'     => 'Team 11',
+				'status'   => 'withdrawn',
+				'group_id' => (string) self::GROUP,
+			)
+		);
+		// Team 12 won the other Round 1 match long ago and already waits in the final.
+		$this->four_team_draw(
+			'open',
+			3,
+			false,
+			static function ( array $rows ): array {
+				$rows[1]['status']         = 'completed';
+				$rows[1]['winner_team_id'] = '12';
+				$rows[1]['completed_at']   = '2000-01-01 10:00:00';
+				$rows[2]['team_b_id']      = '12';
+				return $rows;
+			}
+		);
+		$this->assertIsArray( DrawService::resolve_withdrawal( 11 ) );
+
+		$final = array_values( array_filter( $this->db->updates, static fn( array $u ): bool => 'wp_cgc_matches' === $u[0] && 102 === $u[2]['id'] ) );
+		$this->assertSame( 14, $final[0][1]['team_a_id'] );
+		$this->assertSame( 12, $final[0][1]['home_team_id'], 'The earlier finisher has home advantage, not a random pick.' );
+		$this->assertSame( 'open', $final[0][1]['status'] );
+	}
+
+	public function test_a_withdrawn_team_still_in_unplayed_fixtures_can_be_found_and_repaired(): void {
+		$this->group( '2027-04-01 10:00:00' );
+		$this->db->when(
+			'/SELECT id, name FROM wp_cgc_teams WHERE group_id/',
+			array(
+				array(
+					'id'   => '11',
+					'name' => 'Team 11',
+				),
+				array(
+					'id'   => '99',
+					'name' => 'Team 99',
+				),
+			)
+		);
+		$this->four_team_draw( 'open', 3 );
+
+		$this->assertSame( array( 11 => 'Team 11' ), DrawService::withdrawn_in_draw( self::GROUP ) );
 	}
 }
