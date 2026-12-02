@@ -19,6 +19,9 @@ const MU_PLUGIN = String.raw`<?php
  */
 use CGC\Championship\Infrastructure\Schema;
 
+// The specs run the match jobs themselves, at a time they choose, so the site must not run them in the background.
+add_filter( 'action_scheduler_disable_default_runner', '__return_true' );
+
 add_action( 'init', function () {
 	if ( ! isset( $_GET['cgc_test_schema'] ) || ! current_user_can( 'manage_options' ) ) {
 		return;
@@ -680,6 +683,177 @@ add_action( 'init', function () {
 			'next'     => $next,
 			'audit'    => (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$p}audit_log WHERE action = 'draw.withdrawal' AND entity_type = 'team' AND entity_id = %d", $match['team_a_id'] ) ),
 		);
+	}
+	wp_send_json( $out );
+} );
+
+// M4: seeds a small published group (matches 1 to 10 plus one with real player accounts) and reads back what the
+// scheduling services did. The demo clock (cgc_demo_now) is set by the spec, so every time here is a fixed 2027 date.
+add_action( 'init', function () {
+	if ( ! isset( $_GET['cgc_test_m4'] ) || ! current_user_can( 'manage_options' ) || ! class_exists( \CGC\Championship\Jobs\MatchJobs::class ) ) {
+		return;
+	}
+	global $wpdb;
+	$p    = $wpdb->prefix . 'cgc_';
+	$mode = sanitize_key( wp_unslash( $_GET['cgc_test_m4'] ) );
+	$out  = array();
+	$now  = '2027-04-20 09:00:00';
+	$ids  = static function ( $sql ) use ( $wpdb ) {
+		return array_map( 'intval', (array) $wpdb->get_col( $sql ) );
+	};
+	$clean = static function () use ( $wpdb, $p, $ids ) {
+		$groups  = $ids( "SELECT id FROM {$p}groups WHERE name = 'M4 group'" );
+		$teams   = $ids( "SELECT id FROM {$p}teams WHERE name LIKE 'M4 %'" );
+		$matches = $groups ? $ids( "SELECT id FROM {$p}matches WHERE group_id IN (" . implode( ',', $groups ) . ')' ) : array();
+		$in      = static function ( $list ) {
+			return $list ? implode( ',', $list ) : '0';
+		};
+		$threads = $matches ? $ids( "SELECT id FROM {$p}threads WHERE context_type = 'match' AND context_id IN (" . $in( $matches ) . ')' ) : array();
+		$wpdb->query( "DELETE FROM {$p}messages WHERE thread_id IN (" . $in( $threads ) . ')' );
+		$wpdb->query( "DELETE FROM {$p}thread_participants WHERE thread_id IN (" . $in( $threads ) . ')' );
+		$wpdb->query( "DELETE FROM {$p}threads WHERE id IN (" . $in( $threads ) . ')' );
+		foreach ( array( 'match_events', 'match_proposals' ) as $table ) {
+			$wpdb->query( "DELETE FROM {$p}{$table} WHERE match_id IN (" . $in( $matches ) . ')' );
+		}
+		$wpdb->query( "DELETE FROM {$p}matches WHERE id IN (" . $in( $matches ) . ')' );
+		$wpdb->query( "DELETE FROM {$p}rounds WHERE group_id IN (" . $in( $groups ) . ')' );
+		$wpdb->query( "DELETE FROM {$p}groups WHERE id IN (" . $in( $groups ) . ')' );
+		$players = $ids( "SELECT player_id FROM {$p}team_members WHERE team_id IN (" . $in( $teams ) . ')' );
+		$users   = $players ? $ids( "SELECT user_id FROM {$p}players WHERE id IN (" . $in( $players ) . ') AND user_id < 9000000' ) : array();
+		$wpdb->query( "DELETE FROM {$p}team_members WHERE team_id IN (" . $in( $teams ) . ')' );
+		$wpdb->query( "DELETE FROM {$p}players WHERE id IN (" . $in( $players ) . ')' );
+		$wpdb->query( "DELETE FROM {$p}teams WHERE id IN (" . $in( $teams ) . ')' );
+		$wpdb->query( "DELETE FROM {$p}notifications WHERE payload_json LIKE '%M4-%'" );
+		require_once ABSPATH . 'wp-admin/includes/user.php';
+		foreach ( $users as $user_id ) {
+			wp_delete_user( $user_id );
+		}
+	};
+
+	if ( 'clean' === $mode ) {
+		$clean();
+		delete_option( 'cgc_demo_now' );
+		$out = array( 'cleaned' => true );
+	} elseif ( 'clock' === $mode ) {
+		update_option( 'cgc_demo_now', sanitize_text_field( wp_unslash( $_GET['now'] ?? '' ) ) );
+		$out = array( 'now' => \CGC\Championship\Clock::mysql() );
+	} elseif ( 'seed' === $mode ) {
+		$clean();
+		$tid      = \CGC\Championship\Infrastructure\TournamentRepository::default_id();
+		$stage    = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}stages WHERE tournament_id = %d AND type = 'group_ko' ORDER BY seq ASC LIMIT 1", $tid ) );
+		$region   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}regions WHERE tournament_id = %d ORDER BY id ASC LIMIT 1", $tid ) );
+		$location = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}locations WHERE tournament_id = %d AND country = 'United Kingdom' ORDER BY id ASC LIMIT 1", $tid ) );
+		$base     = array( 'tenant_id' => 1, 'created_at' => $now, 'updated_at' => $now );
+		$wpdb->insert( $p . 'groups', $base + array( 'stage_id' => $stage, 'region_id' => $region, 'name' => 'M4 group', 'target_size' => 16, 'bracket_size' => 16, 'seeding_method' => 'random', 'bye_policy' => 'exact_size', 'draw_seed' => 'm4', 'draw_published_at' => $now ) );
+		$gid = (int) $wpdb->insert_id;
+		foreach ( array( 1 => array( '2027-04-26 00:00:00', '2027-05-23 23:59:00' ), 2 => array( '2027-05-24 00:00:00', '2027-06-20 23:59:00' ) ) as $round => $window ) {
+			$wpdb->insert( $p . 'rounds', $base + array( 'stage_id' => $stage, 'group_id' => $gid, 'bracket' => 'main', 'round_no' => $round, 'opens_at' => $window[0], 'closes_at' => $window[1] ) );
+		}
+		$make_team = static function ( $name, $real ) use ( $wpdb, $p, $base, $tid, $gid, $location ) {
+			$wpdb->insert( $p . 'teams', $base + array( 'tournament_id' => $tid, 'name' => $name, 'captain_player_id' => 0, 'location_id' => $location, 'group_id' => $gid, 'status' => 'approved', 'route' => 'main' ) );
+			$team_id = (int) $wpdb->insert_id;
+			$out     = array( 'team' => $team_id, 'users' => array() );
+			$roles   = $real ? array( 'captain', 'player2', 'reserve', 'reserve' ) : array( 'captain', 'player2' );
+			foreach ( $roles as $i => $role ) {
+				$user_id = 9100000 + $team_id * 4 + $i;
+				$key     = $role . ( 3 === $i ? '2' : '' );
+				if ( $real ) {
+					$login   = 'm4_' . $team_id . '_' . $key;
+					$user_id = wp_insert_user( array( 'user_login' => $login, 'user_pass' => 'M4pass!12345', 'user_email' => $login . '@example.test', 'role' => 'cgc_player' ) );
+					$out['logins'][ $key ] = $login;
+				}
+				$wpdb->insert( $p . 'players', $base + array( 'user_id' => $user_id, 'display_name' => 'M4 ' . $name . ' ' . $role, 'phone' => '07700 900' . str_pad( (string) $team_id, 3, '0', STR_PAD_LEFT ), 'dob' => '1990-01-01', 'governing_body' => 'WHS', 'handicap_index' => 10, 'verification_status' => 'verified' ) );
+				$player_id = (int) $wpdb->insert_id;
+				$wpdb->insert( $p . 'team_members', $base + array( 'tournament_id' => $tid, 'team_id' => $team_id, 'player_id' => $player_id, 'active_player_id' => $player_id, 'role' => $role, 'invite_status' => 'accepted', 'joined_at' => $now ) );
+				$out['users'][ $key ]   = $user_id;
+				$out['players'][ $key ] = $player_id;
+			}
+			return $out;
+		};
+		$t = array();
+		for ( $i = 1; $i <= 14; $i++ ) {
+			$t[ $i ] = $make_team( 'M4 t' . $i, false );
+		}
+		$ui_a = $make_team( 'M4 UI A', true );
+		$ui_b = $make_team( 'M4 UI B', true );
+		$add  = static function ( $code, $round, $slot, $a, $b, $status, $deadline, $next = null, $next_slot = null ) use ( $wpdb, $p, $base, $gid, $stage ) {
+			$wpdb->insert( $p . 'matches', $base + array( 'stage_id' => $stage, 'group_id' => $gid, 'bracket' => 'main', 'round_no' => $round, 'slot' => $slot, 'code' => $code, 'team_a_id' => $a, 'team_b_id' => $b, 'home_team_id' => $a, 'status' => $status, 'deadline_at' => $deadline, 'next_match_id' => $next, 'next_slot' => $next_slot, 'source' => 'admin' ) );
+			return (int) $wpdb->insert_id;
+		};
+		$r1   = '2027-05-23 23:59:00';
+		$r2   = '2027-06-20 23:59:00';
+		$m3   = $add( 'M4-M3', 2, 1, null, null, 'pending_opponent', $r2 );
+		$m6   = $add( 'M4-M6', 2, 2, null, null, 'pending_opponent', $r2 );
+		$m    = array(
+			'm1'  => $add( 'M4-M1', 1, 1, $t[1]['team'], $t[2]['team'], 'open', $r1, $m3, 1 ),
+			'm2'  => $add( 'M4-M2', 1, 2, $t[3]['team'], $t[4]['team'], 'open', $r1, $m3, 2 ),
+			'm3'  => $m3,
+			'm4'  => $add( 'M4-M4', 1, 3, $t[5]['team'], $t[6]['team'], 'open', $r1, $m6, 1 ),
+			'm5'  => $add( 'M4-M5', 1, 4, $t[7]['team'], $t[8]['team'], 'open', $r1, $m6, 2 ),
+			'm6'  => $m6,
+			'm7'  => $add( 'M4-M7', 1, 5, $t[9]['team'], $t[10]['team'], 'open', $r1 ),
+			'm8'  => $add( 'M4-M8', 1, 6, $ui_a['team'], $ui_b['team'], 'open', $r1 ),
+			'm9'  => $add( 'M4-M9', 1, 7, $t[11]['team'], $t[12]['team'], 'open', $r1 ),
+			'm10' => $add( 'M4-M10', 1, 8, $t[13]['team'], $t[14]['team'], 'open', $r1 ),
+		);
+		$wpdb->insert( $p . 'courses', $base + array( 'name' => 'M4 Test Course', 'club' => 'M4 Club' ) );
+		$out = array( 'group' => $gid, 'matches' => $m, 'teams' => $t, 'ui_a' => $ui_a, 'ui_b' => $ui_b, 'course' => (int) $wpdb->insert_id );
+	} elseif ( 'sweep' === $mode ) {
+		$out = \CGC\Championship\Jobs\MatchJobs::sweep();
+	} elseif ( 'state' === $mode ) {
+		$id    = absint( $_GET['id'] ?? 0 );
+		$match = $wpdb->get_row( $wpdb->prepare( "SELECT id, status, team_a_id, team_b_id, home_team_id, winner_team_id, loser_team_id, result_method, scheduled_at, deadline_at, course_id FROM {$p}matches WHERE id = %d", $id ), ARRAY_A );
+		$out   = array(
+			'match'     => $match,
+			'events'    => array_column( (array) $wpdb->get_results( $wpdb->prepare( "SELECT kind, payload_json FROM {$p}match_events WHERE match_id = %d ORDER BY id ASC", $id ), ARRAY_A ), 'kind' ),
+			'event_data' => $wpdb->get_results( $wpdb->prepare( "SELECT kind, payload_json FROM {$p}match_events WHERE match_id = %d ORDER BY id ASC", $id ), ARRAY_A ),
+			'proposals' => array_column( (array) $wpdb->get_results( $wpdb->prepare( "SELECT status FROM {$p}match_proposals WHERE match_id = %d ORDER BY id ASC", $id ), ARRAY_A ), 'status' ),
+			'audit'     => array_column( (array) $wpdb->get_results( $wpdb->prepare( "SELECT action FROM {$p}audit_log WHERE entity_type = 'match' AND entity_id = %d ORDER BY id ASC", $id ), ARRAY_A ), 'action' ),
+			'messages'  => array_map( static function ( $json ) {
+				$data = json_decode( $json, true );
+				return (string) ( $data['message'] ?? '' );
+			}, (array) $wpdb->get_col( "SELECT payload_json FROM {$p}notifications WHERE payload_json LIKE '%\"match_id\":{$id},%' ORDER BY id ASC" ) ),
+		);
+	} elseif ( 'propose' === $mode ) {
+		$result = \CGC\Championship\Infrastructure\ProposalService::propose( absint( $_GET['id'] ?? 0 ), absint( $_GET['user'] ?? 0 ), array_map( 'sanitize_text_field', explode( ',', wp_unslash( $_GET['slots'] ?? '' ) ) ), absint( $_GET['course'] ?? 0 ) );
+		$out    = array( 'code' => is_wp_error( $result ) ? $result->get_error_code() : 'ok', 'message' => is_wp_error( $result ) ? $result->get_error_message() : '' );
+	} elseif ( 'svc' === $mode ) {
+		$id   = absint( $_GET['id'] ?? 0 );
+		$user = absint( $_GET['user'] ?? 0 );
+		switch ( sanitize_key( wp_unslash( $_GET['call'] ?? '' ) ) ) {
+			case 'accept':
+				$result = \CGC\Championship\Infrastructure\ProposalService::accept( $id, $user, absint( $_GET['proposal'] ?? 0 ), absint( $_GET['slot'] ?? 0 ), absint( $_GET['course'] ?? 0 ) );
+				break;
+			case 'suspend':
+				$result = \CGC\Championship\Infrastructure\ScheduleService::suspend( $id, $user, absint( $_GET['hole'] ?? 0 ), sanitize_text_field( wp_unslash( $_GET['score'] ?? '' ) ) );
+				break;
+			default:
+				$result = \CGC\Championship\Infrastructure\ScheduleService::resume( $id, $user );
+		}
+		$out = is_wp_error( $result ) ? array( 'code' => $result->get_error_code() ) : array( 'code' => 'ok', 'result' => $result );
+		if ( 'ok' === $out['code'] && 'accept' === ( $_GET['call'] ?? '' ) ) {
+			$out['proposal'] = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}match_proposals WHERE match_id = %d ORDER BY id DESC LIMIT 1", $id ) );
+		}
+	} elseif ( 'proposal_id' === $mode ) {
+		$out = array( 'id' => (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}match_proposals WHERE match_id = %d AND status = 'open' ORDER BY id DESC LIMIT 1", absint( $_GET['id'] ?? 0 ) ) ) );
+	} elseif ( 'escalate' === $mode ) {
+		$out = array( 'steps' => \CGC\Championship\Infrastructure\EscalationService::escalate( absint( $_GET['id'] ?? 0 ) ) );
+	} elseif ( 'remind' === $mode ) {
+		$out = array( 'sent' => \CGC\Championship\Infrastructure\EscalationService::remind( absint( $_GET['id'] ?? 0 ) ) );
+	} elseif ( 'toss' === $mode ) {
+		$result = \CGC\Championship\Infrastructure\DeadlineService::coin_toss( absint( $_GET['id'] ?? 0 ), sanitize_key( wp_unslash( $_GET['toss_mode'] ?? '' ) ), isset( $_GET['roll'] ) ? absint( $_GET['roll'] ) : null, sanitize_text_field( wp_unslash( $_GET['play_on'] ?? '' ) ) );
+		$out    = is_wp_error( $result ) ? array( 'code' => $result->get_error_code() ) : $result;
+	} elseif ( 'lineup' === $mode ) {
+		$result = \CGC\Championship\Infrastructure\ScheduleService::set_lineup( absint( $_GET['id'] ?? 0 ), absint( $_GET['user'] ?? 0 ), array_map( 'absint', explode( ',', (string) wp_unslash( $_GET['players'] ?? '' ) ) ) );
+		$out    = array( 'code' => is_wp_error( $result ) ? $result->get_error_code() : 'ok', 'message' => is_wp_error( $result ) ? $result->get_error_message() : '' );
+	} elseif ( 'setting' === $mode ) {
+		$out = array( 'saved' => \CGC\Championship\Settings::set( 'coin_toss_mode', sanitize_key( wp_unslash( $_GET['value'] ?? '' ) ) ), 'now' => \CGC\Championship\Settings::get( 'coin_toss_mode' ) );
+	} elseif ( 'chat_state' === $mode ) {
+		$id  = absint( $_GET['id'] ?? 0 );
+		$thr = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}threads WHERE context_type = 'match' AND context_id = %d", $id ) );
+		$msgs = (array) $wpdb->get_results( $wpdb->prepare( "SELECT id, body, flagged, hidden FROM {$p}messages WHERE thread_id = %d ORDER BY id ASC", $thr ), ARRAY_A );
+		$mids = array_map( 'intval', array_column( $msgs, 'id' ) );
+		$out  = array( 'messages' => $msgs, 'audit' => $mids ? array_column( (array) $wpdb->get_results( "SELECT action FROM {$p}audit_log WHERE entity_type = 'message' AND entity_id IN (" . implode( ',', $mids ) . ') ORDER BY id ASC', ARRAY_A ), 'action' ) : array() );
 	}
 	wp_send_json( $out );
 } );

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0
+
+- M4 Match scheduling and chat. Teams now arrange their matches: each proposes at least 3 dates, 2 on separate weekends (anything else is refused), the home team picks the course, and the other team accepts, counters or declines, with the full proposal history kept. Background jobs (Action Scheduler, group cgc, plus a 15-minute sweeper that catches anything missed, all timed by CGC Clock): round open, escalation 48, 96 and 144 hours after the last proposal or the match opening (reminder, call or text with the phone number, then the admin queue), reminders at 14 days, 72 hours and 24 hours, and the match deadline. At the deadline: a team that engaged wins by walkover, a match nobody engaged in is a double forfeit (the next opponent gets a walkover), and a match both engaged in goes to the organiser for a coin toss, which decides the winner or the date (setting coin_toss_mode, default winner). Also late-cancellation flags (under 24 hours, the organiser decides), suspended matches (resume within 7 days or before the round ends, then replay or coin flip), a lineup that must include the captain or the second player, and match chat (both teams, reserves and admins; flag a message; an admin hides, restores or clears it). New screens: the portal Your matches card, CGC > Matches and CGC > Chat moderation. New table match_events; CGC_DB_VERSION is 9. Plugin version 0.5.0.
+
 ## 0.4.4
 
 - Review round 3 fix. Publishing now reads the team ids with a locking read that has no subquery and locks the roster before the team list (whose combined-index subquery is a plain read), so the entry check cannot use a snapshot older than the lock. Plugin version 0.4.4.

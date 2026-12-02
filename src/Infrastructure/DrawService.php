@@ -229,7 +229,7 @@ final class DrawService {
 	 * @return array{matches: int}|WP_Error
 	 */
 	public static function publish( int $group_id, string $revision, int $tenant_id = 1 ): array|WP_Error {
-		return StructureTransaction::run(
+		$published = StructureTransaction::run(
 			$tenant_id,
 			static function () use ( $group_id, $revision, $tenant_id ): array|WP_Error {
 				global $wpdb;
@@ -323,6 +323,11 @@ final class DrawService {
 				return array( 'matches' => count( $rows ) );
 			}
 		);
+		if ( ! is_wp_error( $published ) ) {
+			// The match jobs (round opening, reminders, deadlines) are scheduled once the draw is saved.
+			do_action( 'cgc_draw_published', $group_id, $tenant_id );
+		}
+		return $published;
 	}
 
 	/**

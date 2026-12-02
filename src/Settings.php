@@ -29,6 +29,8 @@ final class Settings {
 			'handicap_method'       => 'cgc',
 			'confirm_window_hours'  => 48,
 			'escalation_hours'      => 48,
+			// A coin toss at the deadline decides the winner (Rule 5.7) or the date (the FAQ). The sources disagree: winner or date.
+			'coin_toss_mode'        => 'winner',
 			'second_chance_rule'    => 'first_played_match',
 			'second_chance_penalty' => 1,
 			'default_tenant_id'     => 1,
@@ -73,6 +75,9 @@ final class Settings {
 	 */
 	public static function set( string $key, mixed $value ): bool {
 		if ( ! array_key_exists( $key, self::defaults() ) ) {
+			return false;
+		}
+		if ( 'coin_toss_mode' === $key && ! in_array( $value, array( 'winner', 'date' ), true ) ) {
 			return false;
 		}
 		$all         = self::all();

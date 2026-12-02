@@ -11,8 +11,11 @@ namespace CGC\Championship;
 
 use CGC\Championship\Http\Admin;
 use CGC\Championship\Http\DrawAdmin;
+use CGC\Championship\Http\MatchAdmin;
 use CGC\Championship\Http\Portal;
+use CGC\Championship\Http\PortalMatches;
 use CGC\Championship\Infrastructure\Installer;
+use CGC\Championship\Jobs\MatchJobs;
 
 /**
  * Wires the plugin into WordPress. Keep this class thin.
@@ -28,5 +31,8 @@ final class Plugin {
 		Portal::register();
 		Admin::register();
 		DrawAdmin::register();
+		MatchAdmin::register();
+		PortalMatches::register();
+		MatchJobs::register();
 	}
 }

@@ -92,3 +92,9 @@
 .cgc-portal__members li {
 	padding-block: 0.25rem;
 }
+
+/* Match chat (M4). */
+.cgc-portal .cgc-chat__messages { max-height: 20rem; overflow-y: auto; margin: 0 0 1rem; }
+.cgc-portal .cgc-chat__message { padding: 0.5rem 0; border-bottom: 1px solid currentColor; border-bottom-color: rgba(10, 12, 41, 0.1); }
+.cgc-portal .cgc-chat__message p { margin: 0.25rem 0; white-space: pre-wrap; }
+.cgc-portal .cgc-chat__message--mine { font-weight: 500; }
