@@ -48,7 +48,7 @@ final class DeadlineService {
 					return '';
 				}
 				// A match played on or before the last day has 48 hours after its tee time to get its scorecard in (Rule 5.10) before the forfeit policy decides.
-				$played = MatchRepository::time( (string) ( $fixture['scheduled_at'] ?? '' ) );
+				$played = ResultService::play_anchor( $fixture, $tenant_id );
 				if ( MatchRepository::AGREED === (string) $fixture['status'] && null !== $played && $played <= $deadline && Clock::now() < $played->modify( '+' . ResultService::SUBMISSION_HOURS . ' hours' ) ) {
 					return '';
 				}

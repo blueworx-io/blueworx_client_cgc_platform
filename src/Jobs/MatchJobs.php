@@ -16,6 +16,7 @@ use CGC\Championship\Infrastructure\EscalationService;
 use CGC\Championship\Infrastructure\MatchQueries;
 use CGC\Championship\Infrastructure\MatchRepository;
 use CGC\Championship\Infrastructure\ResultService;
+use CGC\Championship\Infrastructure\WedgeService;
 
 /**
  * BUILD_BRIEF section 5, background jobs. Every hook is idempotent. The 15-minute sweeper catches anything a
@@ -138,7 +139,7 @@ final class MatchJobs {
 	 * Finds everything that is due and runs it. Also callable directly (the demo console and tests).
 	 *
 	 * @param int $tenant_id Tenant.
-	 * @return array{rounds: int, escalated: int, reminded: int, deadlines: int, confirmed: int, overdue: int}
+	 * @return array{rounds: int, escalated: int, reminded: int, deadlines: int, confirmed: int, overdue: int, wedge: int}
 	 */
 	public static function sweep( $tenant_id = 1 ): array {
 		$tenant_id = (int) $tenant_id > 0 ? (int) $tenant_id : 1;
@@ -150,6 +151,7 @@ final class MatchJobs {
 			'deadlines' => 0,
 			'confirmed' => 0,
 			'overdue'   => 0,
+			'wedge'     => 0,
 		);
 
 		foreach ( MatchQueries::rounds_to_open( $now, $tenant_id ) as $id ) {
@@ -180,6 +182,7 @@ final class MatchJobs {
 		$results          = ResultService::sweep( $now, $tenant_id );
 		$out['confirmed'] = $results['confirmed'];
 		$out['overdue']   = $results['overdue'];
+		$out['wedge']     = WedgeService::recover_stuck( $tenant_id );
 		return $out;
 	}
 

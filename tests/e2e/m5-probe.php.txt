@@ -222,7 +222,7 @@ add_action(
 			foreach ( array( 'UI A', 'UI B', 'UI C', 'UI D' ) as $i => $name ) {
 				$t[ 'ui' . ( $i + 1 ) ] = $make_team( 'M5 ' . $name, true );
 			}
-			for ( $i = 1; $i <= 26; $i++ ) {
+			for ( $i = 1; $i <= 35; $i++ ) {
 				$t[ $i ] = $make_team( 'M5 t' . $i, false );
 			}
 			$day = '2027-05-10 10:00:00';
@@ -246,7 +246,15 @@ add_action(
 				'future'  => $add( 'M5-FUTURE', 13, $t[21]['team'], $t[22]['team'], 'agreed', '2027-05-20 10:00:00' ),
 				'susp'    => $add( 'M5-SUSP', 14, $t[23]['team'], $t[24]['team'], 'suspended', '2027-05-08 10:00:00' ),
 				'dl'      => $add( 'M5-DL', 15, $t[25]['team'], $t[26]['team'], 'agreed', '2027-05-23 20:00:00' ),
+				'replay'  => $add( 'M5-REPLAY', 31, $t[27]['team'], $t[28]['team'], 'proposing', null, null, null, '2027-06-30 23:59:00' ),
+				'resume'  => $add( 'M5-RESUME', 32, $t[29]['team'], $t[30]['team'], 'agreed', '2027-05-20 10:00:00', null, null, '2027-06-30 23:59:00' ),
+				'stuck'   => $add( 'M5-STUCK', 33, $t[31]['team'], $t[32]['team'], 'agreed', $day, null, null, '2027-06-30 23:59:00' ),
+				'sct'     => $add( 'M5-SCT', 34, null, $t[35]['team'], 'pending_opponent', null, null, null, '2027-06-30 23:59:00' ),
+				'sc'      => $add( 'M5-SC', 35, $t[33]['team'], $t[34]['team'], 'agreed', $day, null, null, '2027-06-30 23:59:00' ),
 			);
+			$wpdb->update( $p . 'matches', array( 'loser_next_match_id' => $m['sct'], 'loser_next_slot' => 1 ), array( 'id' => $m['sc'] ) );
+			$wpdb->insert( $p . 'match_events', $base + array( 'match_id' => $m['replay'], 'kind' => 'replay', 'payload_json' => '{}' ) );
+			$wpdb->insert( $p . 'match_events', array_merge( $base, array( 'created_at' => '2027-05-24 12:00:00' ) ) + array( 'match_id' => $m['resume'], 'kind' => 'resumed', 'payload_json' => '{}' ) );
 			$out = array(
 				'group'   => $gid,
 				'matches' => $m,
@@ -332,6 +340,10 @@ add_action(
 					'result' => $res,
 				);
 			}
+		} elseif ( 'stuck' === $mode ) {
+			// Saves a Wedge event the way the webhook does, but never processes it (the request stopped part way).
+			$wpdb->insert( $p . 'webhook_events', array( 'tenant_id' => 1, 'created_at' => Clock::mysql(), 'updated_at' => Clock::mysql(), 'is_demo' => 1, 'source' => 'wedge', 'event_id' => sanitize_text_field( wp_unslash( $_GET['event_id'] ?? '' ) ), 'signature_valid' => 1, 'payload_json' => (string) wp_unslash( $_POST['body'] ?? '' ), 'received_at' => Clock::mysql() ) );
+			$out = array( 'saved' => (bool) $wpdb->insert_id );
 		} elseif ( 'sweep' === $mode ) {
 			$out = \CGC\Championship\Jobs\MatchJobs::sweep();
 		}

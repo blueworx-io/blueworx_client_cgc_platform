@@ -259,7 +259,7 @@ final class MatchAdvancer {
 			if ( $winner_feed && (int) ( $feeder['winner_team_id'] ?? 0 ) > 0 && ! self::team_gone( (int) $feeder['winner_team_id'], $tenant_id ) ) {
 				return false;
 			}
-			if ( ! $winner_feed && MatchRepository::COMPLETED === (string) $feeder['status'] && (int) ( $feeder['loser_team_id'] ?? 0 ) > 0 && ! in_array( (string) $feeder['result_method'], self::NOT_PLAYED, true ) ) {
+			if ( ! $winner_feed && MatchRepository::COMPLETED === (string) $feeder['status'] && (int) ( $feeder['loser_team_id'] ?? 0 ) > 0 && ! in_array( (string) $feeder['result_method'], self::NOT_PLAYED, true ) && ! self::team_gone( (int) $feeder['loser_team_id'], $tenant_id ) ) {
 				return false;
 			}
 		}

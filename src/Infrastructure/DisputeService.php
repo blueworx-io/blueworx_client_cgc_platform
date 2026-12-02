@@ -279,6 +279,14 @@ final class DisputeService {
 						return new WP_Error( 'cgc_bad_winner', __( 'Choose one of the two teams as the winner.', 'cgc' ) );
 					}
 					// The ruling is stored as its own result, so the match still has a result row that says who won and why.
+					// It keeps the play time of the card that was disputed (the time Wedge sent, for a Wedge card).
+					$played = Clock::mysql();
+					foreach ( ResultService::for_match( (int) $fixture['id'], array( ResultService::DISPUTED ), $tenant_id ) as $disputed ) {
+						if ( ! empty( $disputed['computed']['played_at'] ) ) {
+							$played = (string) $disputed['computed']['played_at'];
+							break;
+						}
+					}
 					$result_id = ResultService::insert(
 						$fixture,
 						$by,
@@ -302,7 +310,10 @@ final class DisputeService {
 						'admin',
 						Clock::mysql(),
 						$tenant_id,
-						array( 'ruling' => $ruling )
+						array(
+							'ruling'    => $ruling,
+							'played_at' => $played,
+						)
 					);
 					if ( is_wp_error( $result_id ) ) {
 						return $result_id;

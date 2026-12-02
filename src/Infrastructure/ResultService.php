@@ -38,6 +38,11 @@ final class ResultService {
 	public const SUBMISSION_HOURS = 48;
 
 	/**
+	 * The highest hole number a scorecard may carry (18 holes and a long sudden death).
+	 */
+	public const MAX_HOLE = 100;
+
+	/**
 	 * Hours the other team has to confirm or dispute.
 	 */
 	public static function confirm_hours(): int {
@@ -94,6 +99,9 @@ final class ResultService {
 				continue;
 			}
 			foreach ( $holes as $hole => $value ) {
+				if ( (int) $hole < 1 || (int) $hole > self::MAX_HOLE ) {
+					return new WP_Error( 'cgc_bad_score', __( 'That hole number is not on the scorecard.', 'cgc' ) );
+				}
 				$text = strtolower( trim( (string) $value ) );
 				if ( '' === $text ) {
 					continue;
@@ -457,7 +465,7 @@ final class ResultService {
 	 */
 	public static function submission_check( int $match_id, int $tenant_id = 1 ): bool {
 		$fixture = MatchRepository::get( $match_id, $tenant_id );
-		$due     = null === $fixture ? null : MatchRepository::time( (string) $fixture['scheduled_at'] );
+		$due     = null === $fixture ? null : self::play_anchor( $fixture, $tenant_id );
 		if ( null === $fixture || null === $due || ! in_array( (string) $fixture['status'], array( MatchRepository::AGREED ), true ) || Clock::now() < $due->modify( '+' . self::SUBMISSION_HOURS . ' hours' ) ) {
 			return false;
 		}
@@ -465,7 +473,8 @@ final class ResultService {
 			$tenant_id,
 			static function () use ( $match_id, $tenant_id ): bool|WP_Error {
 				$fixture = MatchRepository::get( $match_id, $tenant_id );
-				if ( null === $fixture || array() !== MatchRepository::events( $match_id, 'result_overdue', $tenant_id ) || ! in_array( (string) $fixture['status'], array( MatchRepository::AGREED ), true ) ) {
+				$anchor  = null === $fixture ? null : self::play_anchor( $fixture, $tenant_id );
+				if ( null === $fixture || null === $anchor || Clock::now() < $anchor->modify( '+' . self::SUBMISSION_HOURS . ' hours' ) || array() !== MatchRepository::events( $match_id, 'result_overdue', $tenant_id ) || ! in_array( (string) $fixture['status'], array( MatchRepository::AGREED ), true ) ) {
 					return false;
 				}
 				if ( false === MatchRepository::add_event( $match_id, 'result_overdue', 0, 0, array( 'scheduled_at' => (string) $fixture['scheduled_at'] ), $tenant_id ) ) {
@@ -702,13 +711,33 @@ final class ResultService {
 	}
 
 	/**
-	 * The date a match counts as played: its agreed date when that has passed, otherwise now.
+	 * When a match counts as finished, for "who finished first" (the next home team). It is when the scorecard came in, not
+	 * the tee time: a match started on Monday and finished on Thursday after a suspension finished on Thursday. Wedge
+	 * results use the time Wedge sent.
 	 *
 	 * @param array<string, mixed> $fixture Match row.
 	 */
 	public static function played_at( array $fixture ): string {
-		$agreed = MatchRepository::time( (string) ( $fixture['scheduled_at'] ?? '' ) );
-		return null !== $agreed && $agreed <= Clock::now() ? $agreed->format( 'Y-m-d H:i:s' ) : Clock::mysql();
+		unset( $fixture );
+		return Clock::mysql();
+	}
+
+	/**
+	 * The moment the 48 hour scorecard window counts from: the agreed tee time, or the latest resume of a suspended
+	 * match when that is later (play finishes after the resume, not after the first tee time).
+	 *
+	 * @param array<string, mixed> $fixture   Match row.
+	 * @param int                  $tenant_id Tenant.
+	 */
+	public static function play_anchor( array $fixture, int $tenant_id = 1 ): ?\DateTimeImmutable {
+		$anchor = MatchRepository::time( (string) ( $fixture['scheduled_at'] ?? '' ) );
+		foreach ( MatchRepository::events( (int) $fixture['id'], 'resumed', $tenant_id ) as $event ) {
+			$at = MatchRepository::time( (string) $event['created_at'] );
+			if ( null !== $at && ( null === $anchor || $at > $anchor ) ) {
+				$anchor = $at;
+			}
+		}
+		return $anchor;
 	}
 
 	/**
@@ -740,7 +769,13 @@ final class ResultService {
 	 */
 	private static function not_started( array $fixture ): ?WP_Error {
 		$start = MatchRepository::time( (string) ( $fixture['scheduled_at'] ?? '' ) );
-		if ( null === $start || $start <= Clock::now() ) {
+		if ( null === $start ) {
+			// An ordered replay clears the tee time: the teams must agree a new date before there is anything to score.
+			return array() === MatchRepository::events( (int) $fixture['id'], 'replay' )
+				? null
+				: new WP_Error( 'cgc_replay_not_arranged', __( 'This match is to be replayed. Agree a new date first, then submit the scorecard after it has been played.', 'cgc' ) );
+		}
+		if ( $start <= Clock::now() ) {
 			return null;
 		}
 		return new WP_Error(

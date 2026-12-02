@@ -310,6 +310,10 @@ test( 'a captain enters the scorecard in the portal and the engine works out the
 	// The strokes each player gets are shown beside the score boxes.
 	await expect( form.locator( '.cgc-portal__stroke' ).first() ).toBeVisible();
 	await expect( form.locator( 'input[name^="gross["]' ) ).toHaveCount( 4 * 36 );
+	// More sudden-death holes can be added past hole 36.
+	await form.locator( '[data-cgc-add-hole]' ).click();
+	await expect( form.locator( 'input[name^="gross["]' ) ).toHaveCount( 4 * 37 );
+	await expect( form.locator( 'input[name$="][37]"]' ) ).toHaveCount( 4 );
 	// There is no box to type a winner or a margin.
 	await expect( form.locator( 'input[name*="margin"], input[name*="winner"], select[name="winner"]' ) ).toHaveCount( 0 );
 	await fillScorecard( form, a3and2( sides ) );
@@ -543,5 +547,67 @@ test( 'a match played on the last day still has 48 hours for its scorecard befor
 	const sent = await probe( 'svc', { call: 'submit', id: String( id ), user: String( S.t[ 25 ].users.captain ), gross: JSON.stringify( a3and2( sides ) ) } );
 	expect( sent.code ).toBe( 'ok' );
 	expect( ( await state( id ) ).match.status ).toBe( 'result_submitted' );
+	await clock( '2027-05-10 18:00:00' );
+} );
+
+test( 'a replay needs a new date before a scorecard is accepted', async () => {
+	const early = await probe( 'svc', { call: 'submit', id: String( S.m.replay ), user: String( S.t[ 27 ].users.captain ), gross: JSON.stringify( a3and2( await sidesOf( S.m.replay ) ) ) } );
+	expect( early.code ).toBe( 'cgc_replay_not_arranged' );
+	expect( ( await state( S.m.replay ) ).results ).toHaveLength( 0 );
+} );
+
+test( 'a resumed match gets its 48 hours from the resume, not from the first tee time', async () => {
+	// Teed off on 20 May 10:00, resumed on 24 May 12:00. Flagged only 48 hours after the resume.
+	await clock( '2027-05-25 08:00:00' );
+	await sweep();
+	expect( ( await state( S.m.resume ) ).events ).not.toContain( 'result_overdue' );
+	await clock( '2027-05-26 12:01:00' );
+	await sweep();
+	expect( ( await state( S.m.resume ) ).events ).toContain( 'result_overdue' );
+	await clock( '2027-05-10 18:00:00' );
+} );
+
+test( 'a Wedge event that was saved but never processed is finished by the sweeper, without Wedge sending it again', async () => {
+	await clock( '2027-05-10 18:00:00' );
+	const id = S.m.stuck;
+	const sides = await sidesOf( id );
+	const teams = { a: S.t[ 31 ].team, b: S.t[ 32 ].team };
+	const captains = [ { cgc_player_id: S.t[ 31 ].players.captain }, { cgc_player_id: S.t[ 32 ].players.captain } ];
+	const body = JSON.stringify( payload( null, sides, teams, a3and2( sides ), { event_id: 'evt_m5_stuck', code: 'M5-STUCK', signed: captains } ) );
+	const saved = await S.admin.request.post( '/wp-admin/?cgc_test_m5=stuck&event_id=evt_m5_stuck', { form: { body } } );
+	expect( ( await saved.json() ).saved ).toBe( true );
+	// Within a minute nothing is touched.
+	await sweep();
+	expect( ( await state( id ) ).results ).toHaveLength( 0 );
+	await clock( '2027-05-10 18:02:00' );
+	expect( ( await sweep() ).wedge ).toBeGreaterThanOrEqual( 1 );
+	const done = await state( id );
+	expect( done.match.status ).toBe( 'completed' );
+	expect( done.results ).toHaveLength( 1 );
+	const events = await probe( 'events', { prefix: 'evt_m5_stuck' } );
+	expect( events.rows[ 0 ].processed_at ).not.toBeNull();
+	// The same event arriving now is only acknowledged and keeps its outcome.
+	const again = await postWedge( body );
+	expect( ( await again.json() ).status ).toBe( 'duplicate' );
+	expect( ( await probe( 'events', { prefix: 'evt_m5_stuck' } ) ).rows[ 0 ].error ).toBe( '' );
+	await clock( '2027-05-10 18:00:00' );
+} );
+
+test( 'a loser that withdrew while its result waited does not take a place in the Second Chance bracket, and the opponent there gets a walkover', async () => {
+	const id = S.m.sc;
+	const sides = await sidesOf( id );
+	const sent = await probe( 'svc', { call: 'submit', id: String( id ), user: String( S.t[ 33 ].users.captain ), gross: JSON.stringify( a3and2( sides ) ) } );
+	expect( sent.code ).toBe( 'ok' );
+	const withdrawn = await S.admin.request.get( '/wp-admin/?cgc_test_m4=withdraw&team=' + S.t[ 34 ].team );
+	expect( ( await withdrawn.json() ).withdrawn ).toBe( true );
+	await clock( '2027-05-12 18:00:00' );
+	await sweep();
+	const done = await state( id );
+	expect( done.match.status ).toBe( 'completed' );
+	expect( Number( done.match.winner_team_id ) ).toBe( S.t[ 33 ].team );
+	const target = await state( S.m.sct );
+	expect( target.match.status ).toBe( 'completed' );
+	expect( Number( target.match.winner_team_id ) ).toBe( S.t[ 35 ].team );
+	expect( target.match.result_method ).toBe( 'walkover' );
 	await clock( '2027-05-10 18:00:00' );
 } );

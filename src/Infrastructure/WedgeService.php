@@ -94,17 +94,7 @@ final class WedgeService {
 			);
 		}
 
-		$outcome = self::process( $payload, $tenant_id );
-		global $wpdb;
-		$wpdb->update(
-			Schema::table( 'webhook_events' ),
-			array(
-				'processed_at' => is_wp_error( $outcome ) ? null : Clock::mysql(),
-				'error'        => is_wp_error( $outcome ) ? mb_substr( $outcome->get_error_message(), 0, 1000 ) : '',
-				'updated_at'   => Clock::mysql(),
-			),
-			array( 'id' => (int) $event['row']['id'] )
-		);
+		$outcome = self::run_event( (int) $event['row']['id'], $payload, $tenant_id );
 		if ( is_wp_error( $outcome ) ) {
 			$data = $outcome->get_error_data();
 			return self::reply( is_array( $data ) && isset( $data['status'] ) ? (int) $data['status'] : 422, $outcome->get_error_code(), $outcome->get_error_message() );
@@ -113,6 +103,56 @@ final class WedgeService {
 			'status' => 200,
 			'body'   => $outcome + array( 'event_id' => $payload['event_id'] ),
 		);
+	}
+
+	/**
+	 * Processes a saved event and records the outcome. A success is never overwritten by a later error (two overlapping
+	 * deliveries of the same event: the second finds the match already closed).
+	 *
+	 * @param int                  $row_id    webhook_events id.
+	 * @param array<string, mixed> $payload   Parsed payload.
+	 * @param int                  $tenant_id Tenant.
+	 * @return array<string, mixed>|WP_Error
+	 */
+	private static function run_event( int $row_id, array $payload, int $tenant_id ): array|WP_Error {
+		global $wpdb;
+
+		$outcome = self::process( $payload, $tenant_id );
+		$table   = Schema::table( 'webhook_events' );
+		$now     = Clock::mysql();
+		if ( is_wp_error( $outcome ) ) {
+			$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET error = %s, updated_at = %s WHERE id = %d AND processed_at IS NULL", mb_substr( $outcome->get_error_message(), 0, 1000 ), $now, $row_id ) );
+		} else {
+			$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET processed_at = %s, error = '', updated_at = %s WHERE id = %d", $now, $now, $row_id ) );
+		}
+		return $outcome;
+	}
+
+	/**
+	 * Finishes events that were saved but never got an outcome (the request stopped part way), without waiting for Wedge
+	 * to send them again. Runs from the sweeper. Processing is safe to repeat.
+	 *
+	 * @param int $tenant_id Tenant.
+	 * @return int How many events were picked up.
+	 */
+	public static function recover_stuck( int $tenant_id = 1 ): int {
+		global $wpdb;
+
+		$table = Schema::table( 'webhook_events' );
+		$cut   = Clock::now()->modify( '-' . self::CLAIM_SECONDS . ' seconds' )->format( 'Y-m-d H:i:s' );
+		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT id, payload_json FROM {$table} WHERE tenant_id = %d AND processed_at IS NULL AND ( error IS NULL OR error = '' ) AND received_at <= %s ORDER BY id ASC LIMIT 50", $tenant_id, $cut ), ARRAY_A );
+		$count = 0;
+		foreach ( is_array( $rows ) ? $rows : array() as $row ) {
+			try {
+				$payload = WedgePayload::parse( json_decode( (string) $row['payload_json'], true ) );
+			} catch ( InvalidArgumentException $e ) {
+				$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET error = %s, updated_at = %s WHERE id = %d", mb_substr( $e->getMessage(), 0, 1000 ), Clock::mysql(), (int) $row['id'] ) );
+				continue;
+			}
+			self::run_event( (int) $row['id'], $payload, $tenant_id );
+			++$count;
+		}
+		return $count;
 	}
 
 	/**
@@ -201,8 +241,8 @@ final class WedgeService {
 		if ( ! in_array( (string) $fixture['status'], MatchRepository::ARRANGING, true ) ) {
 			return new WP_Error( 'cgc_match_not_open', __( 'That match already has a result or is not ready for one.', 'cgc' ), array( 'status' => 409 ) );
 		}
-		// Strokes are stored before the transaction: snapshots use a transaction of their own.
-		$sides = MatchHandicaps::for_match( $fixture, true, $tenant_id );
+		// Strokes are only worked out here. They are stored once the card has been read and scored, just before the result is saved.
+		$sides = MatchHandicaps::for_match( $fixture, false, $tenant_id );
 		if ( is_wp_error( $sides ) ) {
 			return new WP_Error( $sides->get_error_code(), $sides->get_error_message(), array( 'status' => 422 ) );
 		}
@@ -273,6 +313,12 @@ final class WedgeService {
 			'signed_off'   => $payload['signed_off'],
 			'mismatches'   => $mismatches,
 		);
+
+		// Snapshots use a transaction of their own, so they are stored before the result's transaction starts.
+		$stored = MatchHandicaps::for_match( $fixture, true, $tenant_id );
+		if ( is_wp_error( $stored ) ) {
+			return new WP_Error( $stored->get_error_code(), $stored->get_error_message(), array( 'status' => 422 ) );
+		}
 
 		return MatchTransaction::run(
 			$tenant_id,

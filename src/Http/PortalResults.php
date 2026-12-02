@@ -175,9 +175,11 @@ final class PortalResults {
 				$state = 0 === (int) $hole['lead'] ? 'AS' : abs( (int) $hole['lead'] ) . ' UP ' . ( (int) $hole['lead'] > 0 ? 'A' : 'B' );
 				echo '<tr><td>' . esc_html( (string) $hole['hole'] ) . '</td>';
 				foreach ( array_keys( $players ) as $player_id ) {
-					$mine  = (array) ( $result['scores'][ $player_id ] ?? array() );
-					$score = $mine[ (int) $hole['hole'] ] ?? null;
-					echo '<td>' . esc_html( null === $score ? 'P' : (string) $score ) . '</td>';
+					$mine = (array) ( $result['scores'][ $player_id ] ?? array() );
+					// A missing score (a card saved before blanks were refused) stays blank; only a stored null is a pick-up.
+					$number = (int) $hole['hole'];
+					$text   = array_key_exists( $number, $mine ) ? ( null === $mine[ $number ] ? 'P' : (string) $mine[ $number ] ) : '';
+					echo '<td>' . esc_html( $text ) . '</td>';
 				}
 				echo '<td>' . esc_html( null === $hole['net_a'] ? '-' : (string) $hole['net_a'] ) . '</td><td>' . esc_html( null === $hole['net_b'] ? '-' : (string) $hole['net_b'] ) . '</td><td>' . esc_html( $state ) . '</td></tr>';
 			}
@@ -227,7 +229,7 @@ final class PortalResults {
 				if ( null === $hole ) {
 					continue;
 				}
-				echo '<tr' . ( $number > 18 ? ' class="cgc-portal__extra"' : '' ) . '><th scope="row">' . esc_html( $number > 18 ? sprintf( /* translators: %d: hole number. */ __( '%d (sudden death)', 'cgc' ), $number ) : (string) $number ) . '</th><td>' . esc_html( (string) $hole->par ) . '</td><td>' . esc_html( (string) $hole->si ) . '</td>';
+				echo '<tr data-hole="' . esc_attr( (string) $number ) . '"' . ( $number > 18 ? ' class="cgc-portal__extra"' : '' ) . '><th scope="row">' . esc_html( $number > 18 ? sprintf( /* translators: %d: hole number. */ __( '%d (sudden death)', 'cgc' ), $number ) : (string) $number ) . '</th><td>' . esc_html( (string) $hole->par ) . '</td><td>' . esc_html( (string) $hole->si ) . '</td>';
 				foreach ( $players as $player ) {
 					$strokes = $by_hole[ $player['player_id'] ][ $hole->hole ] ?? 0;
 					echo '<td><input type="text" inputmode="numeric" maxlength="2" size="2" pattern="[0-9]{1,2}|[PpXx-]" name="gross[' . esc_attr( (string) $player['player_id'] ) . '][' . esc_attr( (string) $number ) . ']" aria-label="' . esc_attr(
@@ -238,6 +240,8 @@ final class PortalResults {
 				echo '</tr>';
 			}
 			echo '</tbody></table></div>';
+			wp_enqueue_script( 'cgc-scorecard', plugins_url( 'assets/cgc-scorecard.js', CGC_PLUGIN_FILE ), array(), CGC_VERSION . '.' . (string) filemtime( dirname( CGC_PLUGIN_FILE ) . '/assets/cgc-scorecard.js' ), true );
+			echo '<p><button type="button" class="cgc-portal__button cgc-portal__button--secondary" data-cgc-add-hole data-label="' . esc_attr__( 'sudden death', 'cgc' ) . '">' . esc_html__( 'Add another sudden-death hole', 'cgc' ) . '</button></p>';
 			echo '<p class="cgc-portal__help">' . esc_html__( 'Holes 19 to 36 are only for a match that is level after 18 and is settled by sudden death. Leave them empty otherwise.', 'cgc' ) . '</p>';
 			echo '<fieldset class="cgc-portal__putt"><legend>' . esc_html__( 'Putt-off (only if the match is level and the course does not allow sudden death)', 'cgc' ) . '</legend><p class="cgc-portal__help">' . esc_html__( 'Every player holes one putt from 7 ft. The team that holes most wins. If still level, repeat from 8, 9 and 10 ft (Rule 5.11).', 'cgc' ) . '</p>';
 			echo '<label>' . esc_html__( 'Putt-off winner', 'cgc' ) . ' <select name="putt_off_winner"><option value="">' . esc_html__( 'No putt-off', 'cgc' ) . '</option><option value="a">' . esc_html( (string) $fixture['team_a_name'] ) . '</option><option value="b">' . esc_html( (string) $fixture['team_b_name'] ) . '</option></select></label> ';

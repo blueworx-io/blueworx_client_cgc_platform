@@ -165,13 +165,19 @@ final class ResultsAdmin {
 
 		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" data-decision="resolve"><input type="hidden" name="action" value="cgc_dispute_resolve"><input type="hidden" name="dispute_id" value="' . esc_attr( (string) $id ) . '">';
 		wp_nonce_field( 'cgc_dispute_resolve', '_cgc_nonce', false );
+		$first = true;
 		foreach ( $dispute['results'] as $i => $result ) {
-			echo '<p><label><input type="radio" name="choice" value="result:' . esc_attr( (string) $result['id'] ) . '"' . ( 0 === $i ? ' checked' : '' ) . '> ' . esc_html(
+			// A scorecard that leaves the match level does not decide it, so it cannot be accepted: only a ruling can.
+			if ( (int) ( $result['winner_team_id'] ?? 0 ) <= 0 ) {
+				continue;
+			}
+			echo '<p><label><input type="radio" name="choice" value="result:' . esc_attr( (string) $result['id'] ) . '"' . ( $first ? ' checked' : '' ) . '> ' . esc_html(
 				/* translators: %d: scorecard number. */
 				sprintf( __( 'Accept scorecard %d', 'cgc' ), $i + 1 )
 			) . '</label></p>';
+			$first = false;
 		}
-		echo '<p><label><input type="radio" name="choice" value="rule"> ' . esc_html__( 'Rule the winner myself:', 'cgc' ) . '</label> <span class="bw-select"><select class="bw-select__el" name="winner" aria-label="' . esc_attr__( 'Winner', 'cgc' ) . '"><option value="' . esc_attr( (string) $match['team_a_id'] ) . '">' . esc_html( (string) $match['team_a_name'] ) . '</option><option value="' . esc_attr( (string) $match['team_b_id'] ) . '">' . esc_html( (string) $match['team_b_name'] ) . '</option></select></span></p>';
+		echo '<p><label><input type="radio" name="choice" value="rule"' . ( $first ? ' checked' : '' ) . '> ' . esc_html__( 'Rule the winner myself:', 'cgc' ) . '</label> <span class="bw-select"><select class="bw-select__el" name="winner" aria-label="' . esc_attr__( 'Winner', 'cgc' ) . '"><option value="' . esc_attr( (string) $match['team_a_id'] ) . '">' . esc_html( (string) $match['team_a_name'] ) . '</option><option value="' . esc_attr( (string) $match['team_b_id'] ) . '">' . esc_html( (string) $match['team_b_name'] ) . '</option></select></span></p>';
 		echo '<label class="screen-reader-text" for="cgc-ruling-' . esc_attr( (string) $id ) . '">' . esc_html__( 'Ruling and why', 'cgc' ) . '</label><textarea class="bw-textarea" id="cgc-ruling-' . esc_attr( (string) $id ) . '" name="ruling" rows="2" required maxlength="1000" placeholder="' . esc_attr__( 'Your ruling and why', 'cgc' ) . '"></textarea> <button type="submit" class="bw-btn bw-btn--primary bw-btn--sm">' . esc_html__( 'Rule & resolve', 'cgc' ) . '</button></form>';
 	}
 
