@@ -142,3 +142,30 @@ if ( ! function_exists( 'set_transient' ) ) {
 		return true;
 	}
 }
+
+if ( ! function_exists( '_n' ) ) {
+	/**
+	 * Stub of _n(): picks the singular or plural text.
+	 *
+	 * @param string $single Singular.
+	 * @param string $plural Plural.
+	 * @param int    $number Count.
+	 * @param string $domain Text domain.
+	 */
+	function _n( string $single, string $plural, int $number, string $domain = 'default' ): string {
+		unset( $domain );
+		return 1 === $number ? $single : $plural;
+	}
+}
+
+if ( ! function_exists( 'do_action' ) ) {
+	/**
+	 * Stub of do_action(): nothing listens in unit tests.
+	 *
+	 * @param string $hook Hook name.
+	 * @param mixed  ...$args Arguments.
+	 */
+	function do_action( string $hook, mixed ...$args ): void {
+		unset( $hook, $args );
+	}
+}

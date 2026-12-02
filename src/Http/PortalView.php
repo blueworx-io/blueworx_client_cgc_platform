@@ -199,6 +199,7 @@ final class PortalView {
 			self::create_team_card( $tournament_id );
 		} else {
 			self::team_card( $team, $player, $tournament_id );
+			PortalMatches::render( $team, $player );
 		}
 		self::profile_card( $player, $tournament_id );
 	}

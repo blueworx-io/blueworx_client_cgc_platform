@@ -66,6 +66,7 @@ final class Admin {
 		self::$screens[] = (string) add_submenu_page( self::SLUG, __( 'Payments', 'cgc' ), __( 'Payments', 'cgc' ), 'cgc_manage_payments', 'cgc-payments', array( self::class, 'page_payments' ) );
 		self::$screens[] = (string) add_submenu_page( self::SLUG, __( 'Handicap queue', 'cgc' ), __( 'Handicap queue', 'cgc' ), 'cgc_approve_handicaps', 'cgc-handicaps', array( self::class, 'page_handicaps' ) );
 		DrawAdmin::add_menu( self::SLUG );
+		MatchAdmin::add_menu( self::SLUG );
 		if ( DemoMode::enabled() ) {
 			self::$screens[] = (string) add_submenu_page( self::SLUG, __( 'Email outbox', 'cgc' ), __( 'Email outbox', 'cgc' ), 'cgc_manage_platform', 'cgc-emails', array( self::class, 'page_emails' ) );
 		}
@@ -425,6 +426,16 @@ final class Admin {
 	 */
 	public static function empty_state( string $title, string $text ): void {
 		echo '<div class="bw-empty"><i class="bw-icon bw-icon--28 bw-empty__icon" data-lucide="archive"></i><h3 class="bw-empty__title">' . esc_html( $title ) . '</h3><p class="bw-empty__text">' . esc_html( $text ) . '</p></div>';
+	}
+
+	/**
+	 * Shows a UTC database time in the site's time zone, with the zone's name, such as "5 May 2027 14:00 BST".
+	 *
+	 * @param string $mysql Time as Y-m-d H:i:s in UTC.
+	 */
+	public static function date_long( string $mysql ): string {
+		$stamp = strtotime( $mysql . ' UTC' );
+		return false === $stamp ? $mysql : wp_date( 'j M Y H:i T', $stamp );
 	}
 
 	/**

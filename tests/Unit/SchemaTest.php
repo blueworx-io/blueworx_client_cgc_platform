@@ -36,6 +36,7 @@ final class SchemaTest extends TestCase {
 		'matches',
 		'match_lineups',
 		'match_proposals',
+		'match_events',
 		'match_results',
 		'disputes',
 		'payments',

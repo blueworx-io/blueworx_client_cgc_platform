@@ -307,6 +307,16 @@ final class Schema {
 				),
 				'keys' => array( 'KEY match_id (match_id)' ),
 			),
+			'match_events'           => array(
+				'cols' => array(
+					'match_id'     => 'fk',
+					'team_id'      => 'fkn',
+					'user_id'      => 'fkn',
+					'kind'         => 'str', // activated, escalation, reminder, lineup, accepted, declined, cancelled, late_cancel, suspended, resumed, coin_toss, admin_queue.
+					'payload_json' => 'json',
+				),
+				'keys' => array( 'KEY match_kind (match_id, kind)' ),
+			),
 			'match_results'          => array(
 				'cols' => array(
 					'match_id'         => 'fk',
@@ -385,11 +395,14 @@ final class Schema {
 			),
 			'messages'               => array(
 				'cols' => array(
-					'thread_id'  => 'fk',
-					'user_id'    => 'fk',
-					'body'       => 'text',
-					'flagged'    => 'bool',
-					'flagged_by' => 'fkn',
+					'thread_id'    => 'fk',
+					'user_id'      => 'fk',
+					'body'         => 'text',
+					'flagged'      => 'bool',
+					'flagged_by'   => 'fkn',
+					'hidden'       => 'bool', // An admin removed the message from the chat.
+					'moderated_by' => 'fkn',
+					'moderated_at' => 'dt',
 				),
 				'keys' => array( 'KEY thread_created (thread_id, created_at)' ),
 			),
