@@ -112,19 +112,48 @@ final class MatchJobs {
 		foreach ( MatchQueries::rounds_to_open( $now, $tenant_id ) as $id ) {
 			$out['rounds'] += EscalationService::open_round( $id, $tenant_id );
 		}
-		foreach ( MatchQueries::waiting_ids( $tenant_id ) as $id ) {
-			$out['escalated'] += count( EscalationService::escalate( $id, $tenant_id ) );
-		}
 		$soon = Clock::now()->modify( '+14 days' )->format( 'Y-m-d H:i:s' );
-		foreach ( MatchQueries::due_between( $now, $soon, $tenant_id ) as $id ) {
-			$out['reminded'] += count( EscalationService::remind( $id, $tenant_id ) );
-		}
-		foreach ( MatchQueries::overdue_ids( $now, $tenant_id ) as $id ) {
-			if ( '' !== DeadlineService::apply( $id, $tenant_id ) ) {
-				++$out['deadlines'];
+		// Batches by id, so matches that wait for an organiser (and so stay eligible) can never crowd later ones out.
+		self::batches(
+			static fn( int $after ): array => MatchQueries::waiting_ids( $tenant_id, $after ),
+			static function ( int $id ) use ( &$out, $tenant_id ): void {
+				$out['escalated'] += count( EscalationService::escalate( $id, $tenant_id ) );
+			}
+		);
+		self::batches(
+			static fn( int $after ): array => MatchQueries::due_between( $now, $soon, $tenant_id, $after ),
+			static function ( int $id ) use ( &$out, $tenant_id ): void {
+				$out['reminded'] += count( EscalationService::remind( $id, $tenant_id ) );
+			}
+		);
+		self::batches(
+			static fn( int $after ): array => MatchQueries::overdue_ids( $now, $tenant_id, $after ),
+			static function ( int $id ) use ( &$out, $tenant_id ): void {
+				if ( '' !== DeadlineService::apply( $id, $tenant_id ) ) {
+					++$out['deadlines'];
+				}
+			}
+		);
+		return $out;
+	}
+
+	/**
+	 * Runs a job over every match a query lists, one batch at a time (each batch starts after the last id of the one before).
+	 *
+	 * @param callable $fetch Returns the next batch of match ids (an array) after the given id.
+	 * @param callable $run   Runs the job for one match id.
+	 */
+	private static function batches( callable $fetch, callable $run ): void {
+		$after = 0;
+		$more  = true;
+		while ( $more ) {
+			$ids  = $fetch( $after );
+			$more = count( $ids ) >= 500;
+			foreach ( $ids as $id ) {
+				$run( $id );
+				$after = max( $after, $id );
 			}
 		}
-		return $out;
 	}
 
 	/**
@@ -159,7 +188,7 @@ final class MatchJobs {
 	}
 
 	/**
-	 * Schedules the round openings and every match of a group whose draw was just published.
+	 * Schedules the round openings of a group whose draw was just published. Each match gets its own deadline, reminder and escalation jobs when its round opens (cgc_match_changed), and the sweeper covers any that are missed.
 	 *
 	 * @param int $group_id  Group.
 	 * @param int $tenant_id Tenant.
@@ -173,9 +202,6 @@ final class MatchJobs {
 			if ( null !== $opens ) {
 				as_schedule_single_action( $opens->getTimestamp(), 'cgc_round_open', array( (int) $row['id'] ), self::GROUP, true );
 			}
-		}
-		foreach ( MatchQueries::group_match_ids( (int) $group_id, (int) $tenant_id ) as $id ) {
-			self::schedule_match( $id, (int) $tenant_id );
 		}
 	}
 }

@@ -80,7 +80,7 @@ final class MatchAdmin {
 
 		$mode = 'date' === Settings::get( 'coin_toss_mode', 'winner' ) ? 'date' : 'winner';
 		echo '<section class="bw-card"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Coin toss', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
-		echo '<p class="bw-help">' . esc_html__( 'CGC\'s rules disagree: Rule 5.7 says the toss decides the winner, the FAQ says it settles the date. Choose which one a toss decides.', 'cgc' ) . '</p>';
+		echo '<p class="bw-field__help">' . esc_html__( 'CGC\'s rules disagree: Rule 5.7 says the toss decides the winner, the FAQ says it settles the date. Choose which one a toss decides.', 'cgc' ) . '</p>';
 		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" data-cgc-setting>';
 		echo '<input type="hidden" name="action" value="cgc_match_setting">';
 		wp_nonce_field( 'cgc_match_setting', '_cgc_nonce', false );

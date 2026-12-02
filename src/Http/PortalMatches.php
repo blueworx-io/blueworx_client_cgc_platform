@@ -375,7 +375,8 @@ final class PortalMatches {
 		$messages = ChatService::messages( $match_id, $user );
 		$messages = is_wp_error( $messages ) ? array() : $messages;
 		$last     = 0;
-		wp_enqueue_script( 'cgc-chat', plugins_url( 'assets/cgc-chat.js', CGC_PLUGIN_FILE ), array(), CGC_VERSION, true );
+		// The file's own change time is the version, so a changed script is never served from a browser's old copy.
+		wp_enqueue_script( 'cgc-chat', plugins_url( 'assets/cgc-chat.js', CGC_PLUGIN_FILE ), array(), CGC_VERSION . '.' . (string) filemtime( dirname( CGC_PLUGIN_FILE ) . '/assets/cgc-chat.js' ), true );
 		echo '<h5>' . esc_html__( 'Match chat', 'cgc' ) . '</h5><p class="cgc-portal__help">' . esc_html__( 'Both teams, their reserves and the organisers can read this chat. Flag a message that breaks the rules.', 'cgc' ) . '</p>';
 		echo '<div class="cgc-chat" data-cgc-chat data-match="' . esc_attr( (string) $match_id ) . '" data-ajax="' . esc_url( admin_url( 'admin-ajax.php' ) ) . '" data-nonce="' . esc_attr( wp_create_nonce( 'cgc_chat_poll' ) ) . '" data-interval="30000" aria-live="polite"><div class="cgc-chat__messages" data-cgc-chat-messages>';
 		foreach ( $messages as $message ) {

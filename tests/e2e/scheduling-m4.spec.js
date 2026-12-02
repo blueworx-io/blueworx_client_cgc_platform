@@ -97,11 +97,17 @@ test( 'the round opening job activates every open fixture once and tells both te
 	const early = await probe( 'propose', { id: String( S.m.m10 ), user: String( S.t[ 13 ].users.captain ), slots: '2027-05-01 10:00,2027-05-08 10:00,2027-05-05 10:00', course: String( S.seed.course ) } );
 	expect( early.code ).toBe( 'cgc_round_not_open' );
 	await clock( '2027-04-26 08:00:00' );
+	// A team that proposes before the opening job has run activates the match itself, once.
+	const eager = await probe( 'propose', { id: String( S.m.m7 ), user: String( S.t[ 9 ].users.captain ), slots: '2027-05-01 10:00,2027-05-08 10:00,2027-05-05 10:00', course: String( S.seed.course ) } );
+	expect( eager.code ).toBe( 'ok' );
 	const first = await probe( 'sweep' );
 	// The sweep is site-wide: other specs' published groups may open too, so at least this group's 8 open fixtures.
 	expect( first.rounds ).toBeGreaterThanOrEqual( 8 );
 	const second = await probe( 'sweep' );
 	expect( second.rounds ).toBe( 0 );
+	const m7 = await state( S.m.m7 );
+	expect( m7.events.filter( ( kind ) => kind === 'activated' ) ).toHaveLength( 1 );
+	expect( m7.match.status ).toBe( 'proposing' );
 	const m1 = await state( S.m.m1 );
 	expect( m1.events ).toEqual( [ 'activated' ] );
 	expect( JSON.parse( m1.event_data[ 0 ].payload_json ).at ).toBe( '2027-04-26 00:00:00' );
@@ -325,6 +331,8 @@ test( 'a suspended match that cannot resume in 7 days goes to the organiser, who
 	const after = await state( id );
 	expect( after.match.status ).toBe( 'proposing' );
 	expect( after.events ).toContain( 'replay' );
+	// The replay gets 14 days (two weekends) from the decision, because the old deadline was nearer than that.
+	expect( after.match.deadline_at ).toBe( '2027-05-29 20:00:00' );
 } );
 
 test( 'the deadline applies the forfeit policy: walkover, double forfeit, and a coin toss when both engaged', async () => {

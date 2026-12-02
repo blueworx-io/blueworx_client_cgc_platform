@@ -56,31 +56,10 @@ final class EscalationService {
 				$tenant_id,
 				static function () use ( $id, $round, $tenant_id ): bool|WP_Error {
 					$fixture = MatchRepository::get( (int) $id, $tenant_id );
-					if ( null === $fixture || MatchRepository::OPEN !== $fixture['status'] || array() !== MatchRepository::events( (int) $id, 'activated', $tenant_id ) ) {
+					if ( null === $fixture || MatchRepository::OPEN !== $fixture['status'] ) {
 						return false;
 					}
-					if ( false === MatchRepository::add_event( (int) $id, 'activated', 0, 0, array( 'at' => (string) $round['opens_at'] ), $tenant_id ) ) {
-						return MatchTransaction::db_error();
-					}
-					foreach ( array( (int) $fixture['team_a_id'], (int) $fixture['team_b_id'] ) as $team ) {
-						NotificationService::team(
-							$team,
-							'match.round_open',
-							__( 'Your round is open', 'cgc' ),
-							sprintf(
-								/* translators: 1: match code, 2: opponent, 3: deadline (UTC). */
-								__( 'Match %1$s against %2$s must be played by %3$s UTC. Propose at least 3 dates, 2 on separate weekends.', 'cgc' ),
-								(string) $fixture['code'],
-								MatchRepository::team_name( MatchRepository::opponent( $fixture, $team ) ),
-								(string) $fixture['deadline_at']
-							),
-							(int) $id,
-							array(),
-							$tenant_id
-						);
-					}
-					do_action( 'cgc_match_changed', (int) $id, $tenant_id );
-					return true;
+					return self::activate( $fixture, (string) $round['opens_at'], $tenant_id );
 				}
 			);
 			if ( true === $result ) {
@@ -88,6 +67,45 @@ final class EscalationService {
 			}
 		}
 		return $done;
+	}
+
+	/**
+	 * Records that a match is active (its round is open and both teams are known) and tells both teams. Does nothing
+	 * when that was already recorded. Runs inside a MatchTransaction. The opening job calls it, and so does the first
+	 * proposal, so a team that proposes before the job runs does not skip the notice or the 48-hour clock.
+	 *
+	 * @param array<string, mixed> $fixture   Match row.
+	 * @param string               $at        When the match became active (UTC database time).
+	 * @param int                  $tenant_id Tenant.
+	 * @return bool|WP_Error True when it was activated now, false when it already was.
+	 */
+	public static function activate( array $fixture, string $at, int $tenant_id = 1 ): bool|WP_Error {
+		$id = (int) $fixture['id'];
+		if ( array() !== MatchRepository::events( $id, 'activated', $tenant_id ) ) {
+			return false;
+		}
+		if ( false === MatchRepository::add_event( $id, 'activated', 0, 0, array( 'at' => $at ), $tenant_id ) ) {
+			return MatchTransaction::db_error();
+		}
+		foreach ( array( (int) $fixture['team_a_id'], (int) $fixture['team_b_id'] ) as $team ) {
+			NotificationService::team(
+				$team,
+				'match.round_open',
+				__( 'Your round is open', 'cgc' ),
+				sprintf(
+					/* translators: 1: match code, 2: opponent, 3: deadline (UTC). */
+					__( 'Match %1$s against %2$s must be played by %3$s UTC. Propose at least 3 dates, 2 on separate weekends.', 'cgc' ),
+					(string) $fixture['code'],
+					MatchRepository::team_name( MatchRepository::opponent( $fixture, $team ) ),
+					(string) $fixture['deadline_at']
+				),
+				$id,
+				array(),
+				$tenant_id
+			);
+		}
+		do_action( 'cgc_match_changed', $id, $tenant_id );
+		return true;
 	}
 
 	/**
@@ -193,13 +211,20 @@ final class EscalationService {
 				if ( null === $fixture || null === $deadline || ! in_array( (string) $fixture['status'], MatchRepository::ARRANGING, true ) || empty( $fixture['team_a_id'] ) || empty( $fixture['team_b_id'] ) ) {
 					return array();
 				}
-				$already = array();
-				foreach ( MatchRepository::events( $match_id, 'reminder', $tenant_id ) as $event ) {
-					$already[] = (string) ( $event['payload']['offset'] ?? '' );
-				}
-				$due = Escalation::reminders_due( $deadline, Clock::now(), $already );
+				$already = self::reminders_sent( $match_id, (string) $fixture['deadline_at'], $tenant_id );
+				$due     = Escalation::reminders_due( $deadline, Clock::now(), $already );
 				foreach ( $due as $offset ) {
-					if ( false === MatchRepository::add_event( $match_id, 'reminder', 0, 0, array( 'offset' => $offset ), $tenant_id ) ) {
+					if ( false === MatchRepository::add_event(
+						$match_id,
+						'reminder',
+						0,
+						0,
+						array(
+							'offset'   => $offset,
+							'deadline' => (string) $fixture['deadline_at'],
+						),
+						$tenant_id
+					) ) {
 						return MatchTransaction::db_error();
 					}
 					$text = array(
@@ -244,11 +269,27 @@ final class EscalationService {
 		if ( null === $fixture || null === $deadline || ! in_array( (string) $fixture['status'], MatchRepository::ARRANGING, true ) ) {
 			return array();
 		}
-		$already = array();
+		return Escalation::reminders_due( $deadline, Clock::now(), self::reminders_sent( $match_id, (string) $fixture['deadline_at'], $tenant_id ) );
+	}
+
+	/**
+	 * Reminders already sent for the match's current deadline. A replay or an extension gives a new deadline, which
+	 * gets its own reminders.
+	 *
+	 * @param int    $match_id  Match.
+	 * @param string $deadline  The match's deadline (UTC database time).
+	 * @param int    $tenant_id Tenant.
+	 * @return array<int, string> Offsets such as 14d.
+	 */
+	private static function reminders_sent( int $match_id, string $deadline, int $tenant_id ): array {
+		$sent = array();
 		foreach ( MatchRepository::events( $match_id, 'reminder', $tenant_id ) as $event ) {
-			$already[] = (string) ( $event['payload']['offset'] ?? '' );
+			// Reminders recorded before the deadline was kept with them count for the deadline they were sent for.
+			if ( ( $event['payload']['deadline'] ?? $deadline ) === $deadline ) {
+				$sent[] = (string) ( $event['payload']['offset'] ?? '' );
+			}
 		}
-		return Escalation::reminders_due( $deadline, Clock::now(), $already );
+		return $sent;
 	}
 
 	/**

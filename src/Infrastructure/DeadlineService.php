@@ -48,16 +48,12 @@ final class DeadlineService {
 					return '';
 				}
 				// A team that left (a refund, a disqualification) cannot be given a walkover for old proposals: the other team moves on.
-				$a_gone = self::team_gone( (int) $fixture['team_a_id'], $tenant_id );
-				$b_gone = self::team_gone( (int) $fixture['team_b_id'], $tenant_id );
-				if ( $a_gone || $b_gone ) {
-					$done = $a_gone && $b_gone
-						? MatchAdvancer::finish( $fixture, null, 'double_forfeit', 'Deadline passed and both teams have left the championship: double forfeit.', $tenant_id )
-						: MatchAdvancer::finish( $fixture, $a_gone ? (int) $fixture['team_b_id'] : (int) $fixture['team_a_id'], 'walkover', 'Deadline passed and the opposing team has left the championship: walkover.', $tenant_id );
-					return true === $done ? ( $a_gone && $b_gone ? ForfeitPolicy::DOUBLE_FORFEIT : ( $a_gone ? ForfeitPolicy::WALKOVER_B : ForfeitPolicy::WALKOVER_A ) ) : $done;
+				$left = self::finish_if_left( $fixture, 'Deadline passed', $tenant_id );
+				if ( null !== $left ) {
+					return true === $left['done'] ? $left['outcome'] : $left['done'];
 				}
 				// An unreviewed late cancellation is decided first: the organiser may make the cancelling team forfeit.
-				if ( isset( self::open_flags( $fixture, $tenant_id )['late_cancel'] ) ) {
+				if ( null !== self::unresolved_late_cancel( $fixture, $tenant_id ) ) {
 					return '';
 				}
 				if ( MatchRepository::SUSPENDED === (string) $fixture['status'] ) {
@@ -131,6 +127,17 @@ final class DeadlineService {
 				if ( null === $fixture || ! in_array( (string) $fixture['status'], array( MatchRepository::AWAITING_ADMIN, MatchRepository::SUSPENDED ), true ) ) {
 					return new WP_Error( 'cgc_not_in_queue', __( 'This match is not waiting for a coin toss.', 'cgc' ) );
 				}
+				// A team that left cannot win a toss: its opponent moves on instead.
+				$left = self::finish_if_left( $fixture, 'Coin toss not needed', $tenant_id );
+				if ( null !== $left ) {
+					return true === $left['done'] ? array(
+						'winner_team_id' => $left['winner'],
+						'mode'           => 'walkover',
+					) : $left['done'];
+				}
+				if ( null !== self::unresolved_late_cancel( $fixture, $tenant_id ) ) {
+					return new WP_Error( 'cgc_decide_cancellation_first', __( 'A late cancellation on this match has not been decided. Decide it first: the cancelling team may have to forfeit.', 'cgc' ) );
+				}
 				if ( ! in_array( $mode, array( 'winner', 'date' ), true ) ) {
 					$mode = 'date' === Settings::get( 'coin_toss_mode', 'winner' ) ? 'date' : 'winner';
 				}
@@ -166,9 +173,16 @@ final class DeadlineService {
 						return new WP_Error( 'cgc_no_date_left', __( 'None of the winning team\'s dates is still ahead. Enter the date the match will be played on (in the future), or toss for the winner instead.', 'cgc' ) );
 					}
 				}
-				$courses = array_filter( array_column( ProposalService::history( $match_id, $tenant_id ), 'course_id' ) );
-				$course  = array() !== $courses ? (int) end( $courses ) : ( (int) ( $fixture['course_id'] ?? 0 ) > 0 ? (int) $fixture['course_id'] : $course_id );
-				if ( null === CourseRepository::get_course( $course, $tenant_id ) ) {
+				// The teams' choice first (newest proposal), then the match's own, then the organiser's; a course that was deleted is skipped.
+				$candidates = array_merge( array_reverse( array_map( 'intval', array_filter( array_column( ProposalService::history( $match_id, $tenant_id ), 'course_id' ) ) ) ), array( (int) ( $fixture['course_id'] ?? 0 ), $course_id ) );
+				$course     = 0;
+				foreach ( $candidates as $candidate ) {
+					if ( $candidate > 0 && null !== CourseRepository::get_course( $candidate, $tenant_id ) ) {
+						$course = $candidate;
+						break;
+					}
+				}
+				if ( $course <= 0 ) {
 					return new WP_Error( 'cgc_course_needed', __( 'No course has been chosen for this match. Choose the course it will be played on.', 'cgc' ) );
 				}
 				$now    = Clock::mysql();
@@ -252,11 +266,11 @@ final class DeadlineService {
 		$out     = array();
 		foreach ( is_array( $ids ) ? $ids : array() as $id ) {
 			$fixture = MatchRepository::get( (int) $id, $tenant_id );
-			$reasons = null === $fixture ? array() : self::open_flags( $fixture, $tenant_id );
+			$late    = null === $fixture ? null : self::unresolved_late_cancel( $fixture, $tenant_id );
+			$reasons = null === $fixture ? array() : self::open_flags( $fixture, $tenant_id, $late ?? false );
 			if ( null !== $fixture && array() !== $reasons ) {
 				$row                  = MatchRepository::with_names( $fixture );
 				$row['reasons']       = $reasons;
-				$late                 = self::unresolved_late_cancel( $fixture, $tenant_id );
 				$row['late_event_id'] = null === $late ? 0 : (int) $late['id'];
 				$out[]                = $row;
 			}
@@ -268,19 +282,22 @@ final class DeadlineService {
 	/**
 	 * What still needs an organiser's decision on a match.
 	 *
-	 * @param array<string, mixed> $fixture   Match row.
-	 * @param int                  $tenant_id Tenant.
+	 * @param array<string, mixed>            $fixture   Match row.
+	 * @param int                             $tenant_id Tenant.
+	 * @param array<string, mixed>|false|null $late The undecided late cancellation, when the caller already read it (false for none); null reads it here.
 	 * @return array<string, string> Reason code => plain text.
 	 */
-	public static function open_flags( array $fixture, int $tenant_id = 1 ): array {
+	public static function open_flags( array $fixture, int $tenant_id = 1, array|false|null $late = null ): array {
 		$flags  = array();
 		$id     = (int) $fixture['id'];
 		$status = (string) $fixture['status'];
 		if ( MatchRepository::AWAITING_ADMIN === $status ) {
 			$flags['coin_toss'] = __( 'The deadline passed and both teams engaged: toss a coin.', 'cgc' );
 		}
-		$late = self::unresolved_late_cancel( $fixture, $tenant_id );
-		if ( null !== $late && in_array( $status, MatchRepository::ARRANGING, true ) ) {
+		if ( null === $late ) {
+			$late = self::unresolved_late_cancel( $fixture, $tenant_id );
+		}
+		if ( is_array( $late ) && in_array( $status, array_merge( MatchRepository::ARRANGING, array( MatchRepository::AWAITING_ADMIN ) ), true ) ) {
 			$flags['late_cancel'] = sprintf(
 				/* translators: 1: team name, 2: reason given. */
 				__( 'Late cancellation by %1$s. Reason given: %2$s', 'cgc' ),
@@ -298,12 +315,15 @@ final class DeadlineService {
 				}
 			}
 		}
-		if ( MatchRepository::SUSPENDED === $status ) {
+		if ( in_array( $status, array( MatchRepository::SUSPENDED, MatchRepository::AWAITING_ADMIN ), true ) ) {
+			// Still suspended (even if an earlier version moved it to the coin-toss queue): the last of suspended, resumed or replay decides.
 			$last = null;
-			foreach ( MatchRepository::events( $id, 'suspended', $tenant_id ) as $event ) {
-				$last = $event;
+			foreach ( MatchRepository::events( $id, '', $tenant_id ) as $event ) {
+				if ( in_array( $event['kind'], array( 'suspended', 'resumed', 'replay' ), true ) ) {
+					$last = $event;
+				}
 			}
-			$by = null === $last ? null : MatchRepository::time( (string) ( $last['payload']['resume_by'] ?? '' ) );
+			$by = null === $last || 'suspended' !== $last['kind'] ? null : MatchRepository::time( (string) ( $last['payload']['resume_by'] ?? '' ) );
 			if ( null !== $by && $by < Clock::now() ) {
 				$flags['suspended'] = __( 'A suspended match was not resumed in time: replay it or flip a coin.', 'cgc' );
 			}
@@ -356,7 +376,7 @@ final class DeadlineService {
 			$tenant_id,
 			static function () use ( $match_id, $event_id, $decision, $reason, $tenant_id ): bool|WP_Error {
 				$fixture = MatchRepository::get( $match_id, $tenant_id );
-				$flag    = null === $fixture || ! in_array( (string) $fixture['status'], MatchRepository::ARRANGING, true ) ? null : self::unresolved_late_cancel( $fixture, $tenant_id );
+				$flag    = null === $fixture || ! in_array( (string) $fixture['status'], array_merge( MatchRepository::ARRANGING, array( MatchRepository::AWAITING_ADMIN ) ), true ) ? null : self::unresolved_late_cancel( $fixture, $tenant_id );
 				if ( null === $fixture || null === $flag || (int) $flag['id'] !== $event_id ) {
 					return new WP_Error( 'cgc_no_flag', __( 'That late cancellation was already decided, or the match has moved on. Reload the page.', 'cgc' ) );
 				}
@@ -385,7 +405,7 @@ final class DeadlineService {
 
 	/**
 	 * The organiser decides a suspended match that was not resumed in time: replay it, or flip a coin.
-	 * A replay gives the teams a new deadline of 7 days from now (or the old deadline, if it is later).
+	 * A replay gives the teams a new deadline of 14 days from now (two weekends, as the proposal rule needs) (or the old deadline, if it is later).
 	 *
 	 * @param int      $match_id  Match.
 	 * @param string   $decision  replay or coin_flip.
@@ -401,6 +421,10 @@ final class DeadlineService {
 		$reason = sanitize_text_field( $reason );
 		if ( '' === $reason || ! in_array( $decision, array( 'replay', 'coin_flip' ), true ) ) {
 			return new WP_Error( 'cgc_reason_needed', __( 'Choose a decision and give a reason.', 'cgc' ) );
+		}
+		$pending = MatchRepository::get( $match_id, $tenant_id );
+		if ( null !== $pending && null !== self::unresolved_late_cancel( $pending, $tenant_id ) ) {
+			return new WP_Error( 'cgc_decide_cancellation_first', __( 'A late cancellation on this match has not been decided. Decide it first.', 'cgc' ) );
 		}
 		if ( 'coin_flip' === $decision ) {
 			// The toss checks the match is still suspended under the lock.
@@ -421,7 +445,7 @@ final class DeadlineService {
 				if ( null === $fixture || ! isset( self::open_flags( $fixture, $tenant_id )['suspended'] ) ) {
 					return new WP_Error( 'cgc_no_flag', __( 'This suspended match is still inside its resume window, or was already decided.', 'cgc' ) );
 				}
-				$new_deadline = Clock::now()->modify( '+7 days' )->format( 'Y-m-d H:i:s' );
+				$new_deadline = Clock::now()->modify( '+14 days' )->format( 'Y-m-d H:i:s' );
 				$old_deadline = (string) $fixture['deadline_at'];
 				$ok           = $wpdb->update(
 					Schema::table( 'matches' ),
@@ -440,12 +464,41 @@ final class DeadlineService {
 					return MatchTransaction::db_error();
 				}
 				foreach ( array( (int) $fixture['team_a_id'], (int) $fixture['team_b_id'] ) as $team ) {
-					NotificationService::team( $team, 'match.replay', __( 'Your suspended match will be replayed', 'cgc' ), __( 'The organiser decided the match is replayed from the start. Propose new dates. You have 7 days from now, or until the old deadline if that is later.', 'cgc' ), $match_id, array(), $tenant_id );
+					NotificationService::team( $team, 'match.replay', __( 'Your suspended match will be replayed', 'cgc' ), __( 'The organiser decided the match is replayed from the start. Propose new dates. You have 14 days from now (enough for two weekends), or until the old deadline if that is later.', 'cgc' ), $match_id, array(), $tenant_id );
 				}
 				$logged = AuditLogger::log( 'match.replay', 'match', $match_id, $reason, array( 'status' => MatchRepository::SUSPENDED ), array( 'status' => MatchRepository::PROPOSING ), $tenant_id );
 				do_action( 'cgc_match_changed', $match_id, $tenant_id );
 				return false === $logged ? MatchTransaction::db_error() : true;
 			}
+		);
+	}
+
+	/**
+	 * When a team of the match has left the championship, ends the match for the one that stayed (or as a double forfeit).
+	 *
+	 * @param array<string, mixed> $fixture   Match row.
+	 * @param string               $why       Start of the audit reason.
+	 * @param int                  $tenant_id Tenant.
+	 * @return array{done: bool|WP_Error, outcome: string, winner: int}|null Null when both teams are still in.
+	 */
+	private static function finish_if_left( array $fixture, string $why, int $tenant_id ): ?array {
+		$a_gone = self::team_gone( (int) $fixture['team_a_id'], $tenant_id );
+		$b_gone = self::team_gone( (int) $fixture['team_b_id'], $tenant_id );
+		if ( ! $a_gone && ! $b_gone ) {
+			return null;
+		}
+		if ( $a_gone && $b_gone ) {
+			return array(
+				'done'    => MatchAdvancer::finish( $fixture, null, 'double_forfeit', $why . ' and both teams have left the championship: double forfeit.', $tenant_id ),
+				'outcome' => ForfeitPolicy::DOUBLE_FORFEIT,
+				'winner'  => 0,
+			);
+		}
+		$winner = $a_gone ? (int) $fixture['team_b_id'] : (int) $fixture['team_a_id'];
+		return array(
+			'done'    => MatchAdvancer::finish( $fixture, $winner, 'walkover', $why . ' and the opposing team has left the championship: walkover.', $tenant_id ),
+			'outcome' => $a_gone ? ForfeitPolicy::WALKOVER_B : ForfeitPolicy::WALKOVER_A,
+			'winner'  => $winner,
 		);
 	}
 

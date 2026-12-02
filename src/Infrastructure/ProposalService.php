@@ -442,6 +442,13 @@ final class ProposalService {
 		if ( null !== $opens && $opens > Clock::now() ) {
 			return new WP_Error( 'cgc_round_not_open', __( 'This round has not opened yet. You can propose dates once it does.', 'cgc' ) );
 		}
+		// A team that proposes before the opening job has run activates the match itself (once), so the notice and the 48-hour clock are not skipped.
+		if ( MatchRepository::OPEN === (string) $fixture['status'] ) {
+			$activated = EscalationService::activate( $fixture, null !== $opens ? $opens->format( 'Y-m-d H:i:s' ) : Clock::mysql(), $tenant_id );
+			if ( is_wp_error( $activated ) ) {
+				return $activated;
+			}
+		}
 		$fixture['acting_team'] = $team;
 		return $fixture;
 	}

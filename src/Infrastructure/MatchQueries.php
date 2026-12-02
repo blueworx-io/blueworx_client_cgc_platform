@@ -46,9 +46,10 @@ final class MatchQueries {
 	 * Matches that were activated and are still waiting for dates (open or proposing).
 	 *
 	 * @param int $tenant_id Tenant.
+	 * @param int $after_id  Only ids above this one (the next batch).
 	 * @return array<int, int>
 	 */
-	public static function waiting_ids( int $tenant_id ): array {
+	public static function waiting_ids( int $tenant_id, int $after_id = 0 ): array {
 		global $wpdb;
 
 		$matches = Schema::table( 'matches' );
@@ -56,8 +57,9 @@ final class MatchQueries {
 		$ids     = $wpdb->get_col(
 			$wpdb->prepare(
 				"SELECT DISTINCT m.id FROM {$matches} m JOIN {$events} e ON e.match_id = m.id AND e.kind = 'activated'
-				WHERE m.tenant_id = %d AND m.status IN ( 'open', 'proposing' ) ORDER BY m.id ASC LIMIT 500",
-				$tenant_id
+				WHERE m.tenant_id = %d AND m.id > %d AND m.status IN ( 'open', 'proposing' ) ORDER BY m.id ASC LIMIT 500",
+				$tenant_id,
+				$after_id
 			)
 		);
 		return array_map( 'intval', is_array( $ids ) ? $ids : array() );
@@ -69,16 +71,18 @@ final class MatchQueries {
 	 * @param string $from      UTC database time.
 	 * @param string $to        UTC database time.
 	 * @param int    $tenant_id Tenant.
+	 * @param int    $after_id  Only ids above this one (the next batch).
 	 * @return array<int, int>
 	 */
-	public static function due_between( string $from, string $to, int $tenant_id ): array {
+	public static function due_between( string $from, string $to, int $tenant_id, int $after_id = 0 ): array {
 		global $wpdb;
 
 		$matches = Schema::table( 'matches' );
 		$ids     = $wpdb->get_col(
 			$wpdb->prepare(
-				"SELECT id FROM {$matches} WHERE tenant_id = %d AND status IN ( 'open', 'proposing', 'agreed', 'suspended' ) AND deadline_at > %s AND deadline_at <= %s ORDER BY id ASC LIMIT 500",
+				"SELECT id FROM {$matches} WHERE tenant_id = %d AND id > %d AND status IN ( 'open', 'proposing', 'agreed', 'suspended' ) AND deadline_at > %s AND deadline_at <= %s ORDER BY id ASC LIMIT 500",
 				$tenant_id,
+				$after_id,
 				$from,
 				$to
 			)
@@ -91,16 +95,18 @@ final class MatchQueries {
 	 *
 	 * @param string $now       UTC database time.
 	 * @param int    $tenant_id Tenant.
+	 * @param int    $after_id  Only ids above this one (the next batch).
 	 * @return array<int, int>
 	 */
-	public static function overdue_ids( string $now, int $tenant_id ): array {
+	public static function overdue_ids( string $now, int $tenant_id, int $after_id = 0 ): array {
 		global $wpdb;
 
 		$matches = Schema::table( 'matches' );
 		$ids     = $wpdb->get_col(
 			$wpdb->prepare(
-				"SELECT id FROM {$matches} WHERE tenant_id = %d AND status IN ( 'open', 'proposing', 'agreed', 'suspended' ) AND deadline_at <= %s ORDER BY deadline_at ASC, id ASC LIMIT 500",
+				"SELECT id FROM {$matches} WHERE tenant_id = %d AND id > %d AND status IN ( 'open', 'proposing', 'agreed', 'suspended' ) AND deadline_at <= %s ORDER BY id ASC LIMIT 500",
 				$tenant_id,
+				$after_id,
 				$now
 			)
 		);
@@ -120,21 +126,6 @@ final class MatchQueries {
 		$rounds = Schema::table( 'rounds' );
 		$rows   = $wpdb->get_results( $wpdb->prepare( "SELECT id, opens_at FROM {$rounds} WHERE group_id = %d AND tenant_id = %d", $group_id, $tenant_id ), ARRAY_A );
 		return is_array( $rows ) ? array_values( $rows ) : array();
-	}
-
-	/**
-	 * Ids of the matches of a group.
-	 *
-	 * @param int $group_id  Group.
-	 * @param int $tenant_id Tenant.
-	 * @return array<int, int>
-	 */
-	public static function group_match_ids( int $group_id, int $tenant_id ): array {
-		global $wpdb;
-
-		$matches = Schema::table( 'matches' );
-		$ids     = $wpdb->get_col( $wpdb->prepare( "SELECT id FROM {$matches} WHERE group_id = %d AND tenant_id = %d", $group_id, $tenant_id ) );
-		return array_map( 'intval', is_array( $ids ) ? $ids : array() );
 	}
 
 	/**
