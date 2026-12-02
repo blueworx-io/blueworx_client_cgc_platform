@@ -1,0 +1,268 @@
+<?php
+/**
+ * Writes the "CGC Championship" template into a tournament.
+ *
+ * @package CGC\Championship
+ */
+
+declare(strict_types=1);
+
+namespace CGC\Championship\Infrastructure;
+
+use CGC\Championship\Clock;
+use CGC\Championship\DemoMode;
+use CGC\Championship\Domain\Championship\ChampionshipTemplate;
+
+// Table names come from Schema::table(), never from input.
+// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+
+/**
+ * Adds the four stages, the regions, the Regional Final venues and the location-to-region map to a
+ * tournament. Every step checks first, so running it again changes nothing.
+ */
+final class ChampionshipSetup {
+
+	/**
+	 * Makes sure a tournament has the whole template.
+	 *
+	 * @param int $tournament_id Tournament id.
+	 * @param int $tenant_id     Tenant.
+	 * @return bool Whether everything exists afterwards.
+	 */
+	public static function ensure( int $tournament_id, int $tenant_id = 1 ): bool {
+		$start = substr( (string) self::first_stage_start( $tournament_id, $tenant_id ), 0, 10 );
+		$shift = ChampionshipTemplate::shift_days( '' === $start ? TournamentRepository::DEFAULT_START : $start );
+
+		$stage_ids = array();
+		foreach ( ChampionshipTemplate::stages() as $stage ) {
+			$id = self::ensure_stage( $tournament_id, $stage, $shift, $tenant_id );
+			if ( 0 === $id ) {
+				return false;
+			}
+			$stage_ids[ $stage['type'] ] = $id;
+		}
+
+		$region_ids = array();
+		foreach ( ChampionshipTemplate::regions() as $region ) {
+			$id = self::ensure_region( $tournament_id, $region, $stage_ids['regional_final'], $shift, $tenant_id );
+			if ( 0 === $id ) {
+				return false;
+			}
+			$region_ids[ $region['kind'] . ':' . $region['code'] ] = $id;
+		}
+
+		return self::map_locations( $tournament_id, $region_ids, $tenant_id );
+	}
+
+	/**
+	 * Start of the first stage.
+	 *
+	 * @param int $tournament_id Tournament id.
+	 * @param int $tenant_id     Tenant.
+	 */
+	private static function first_stage_start( int $tournament_id, int $tenant_id ): ?string {
+		global $wpdb;
+
+		$table = Schema::table( 'stages' );
+		$value = $wpdb->get_var( $wpdb->prepare( "SELECT starts_at FROM {$table} WHERE tournament_id = %d AND tenant_id = %d AND seq = 1", $tournament_id, $tenant_id ) );
+		return is_string( $value ) ? $value : null;
+	}
+
+	/**
+	 * Adds a stage unless its sequence number exists, and fills in blanks on one that does.
+	 *
+	 * @param int                  $tournament_id Tournament id.
+	 * @param array<string, mixed> $stage         Stage from the template.
+	 * @param int                  $shift         Days to move the 2026 dates by.
+	 * @param int                  $tenant_id     Tenant.
+	 * @return int Stage id, or 0.
+	 */
+	private static function ensure_stage( int $tournament_id, array $stage, int $shift, int $tenant_id ): int {
+		global $wpdb;
+
+		$table  = Schema::table( 'stages' );
+		$rule   = wp_json_encode( $stage['rule'] );
+		$ends   = ChampionshipTemplate::utc( ChampionshipTemplate::shifted( (string) $stage['to'], $shift ), true );
+		$starts = ChampionshipTemplate::utc( ChampionshipTemplate::shifted( (string) $stage['from'], $shift ), false );
+		$row    = $wpdb->get_row( $wpdb->prepare( "SELECT id, ends_at, qualification_rule_json FROM {$table} WHERE tournament_id = %d AND tenant_id = %d AND seq = %d", $tournament_id, $tenant_id, (int) $stage['seq'] ), ARRAY_A );
+
+		if ( is_array( $row ) ) {
+			if ( empty( $row['ends_at'] ) || empty( $row['qualification_rule_json'] ) ) {
+				$wpdb->update(
+					$table,
+					array(
+						'ends_at'                 => $ends,
+						'qualification_rule_json' => $rule,
+						'updated_at'              => Clock::mysql(),
+					),
+					array(
+						'id'        => (int) $row['id'],
+						'tenant_id' => $tenant_id,
+					)
+				);
+			}
+			return (int) $row['id'];
+		}
+
+		$ok = $wpdb->insert(
+			$table,
+			self::base_row( $tenant_id ) + array(
+				'tournament_id'           => $tournament_id,
+				'seq'                     => (int) $stage['seq'],
+				'type'                    => (string) $stage['type'],
+				'format'                  => (string) $stage['format'],
+				'team_size'               => 2,
+				'qualification_rule_json' => $rule,
+				'starts_at'               => $starts,
+				'ends_at'                 => $ends,
+			)
+		);
+		return false === $ok ? 0 : (int) $wpdb->insert_id;
+	}
+
+	/**
+	 * Adds a region, and for a UK region its Regional Final venue.
+	 *
+	 * @param int                  $tournament_id  Tournament id.
+	 * @param array<string, mixed> $region         Region from the template.
+	 * @param int                  $final_stage_id The Regional Final stage.
+	 * @param int                  $shift          Days to move the 2026 dates by.
+	 * @param int                  $tenant_id      Tenant.
+	 * @return int Region id, or 0.
+	 */
+	private static function ensure_region( int $tournament_id, array $region, int $final_stage_id, int $shift, int $tenant_id ): int {
+		global $wpdb;
+
+		$table = Schema::table( 'regions' );
+		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT id, regional_final_venue_id FROM {$table} WHERE tournament_id = %d AND tenant_id = %d AND name = %s", $tournament_id, $tenant_id, (string) $region['name'] ), ARRAY_A );
+		if ( is_array( $row ) ) {
+			$id = (int) $row['id'];
+		} else {
+			$ok = $wpdb->insert(
+				$table,
+				self::base_row( $tenant_id ) + array(
+					'tournament_id'          => $tournament_id,
+					'name'                   => (string) $region['name'],
+					'kind'                   => (string) $region['kind'],
+					'travel_allowance_pence' => (int) $region['travel_pence'],
+				)
+			);
+			if ( false === $ok ) {
+				return 0;
+			}
+			$id = (int) $wpdb->insert_id;
+		}
+
+		$has_venue = is_array( $row ) && ! empty( $row['regional_final_venue_id'] );
+		if ( '' === $region['venue'] || $has_venue ) {
+			return $id;
+		}
+		$venue_id = self::create_venue( (string) $region['venue'], ChampionshipTemplate::shifted( (string) $region['final_on'], $shift ), $final_stage_id, $id, $tenant_id );
+		if ( 0 === $venue_id ) {
+			return 0;
+		}
+		$updated = $wpdb->update(
+			$table,
+			array(
+				'regional_final_venue_id' => $venue_id,
+				'updated_at'              => Clock::mysql(),
+			),
+			array(
+				'id'        => $id,
+				'tenant_id' => $tenant_id,
+			)
+		);
+		return false === $updated ? 0 : $id;
+	}
+
+	/**
+	 * Adds a course and the venue (course plus Regional Final day) for it.
+	 *
+	 * @param string $name     Course name.
+	 * @param string $on       Event day as Y-m-d.
+	 * @param int    $stage_id Regional Final stage.
+	 * @param int    $region_id Region.
+	 * @param int    $tenant_id Tenant.
+	 * @return int Venue id, or 0.
+	 */
+	private static function create_venue( string $name, string $on, int $stage_id, int $region_id, int $tenant_id ): int {
+		global $wpdb;
+
+		$course_id = CourseRepository::create_course(
+			array(
+				'name' => $name,
+				'club' => $name,
+			),
+			$tenant_id
+		);
+		if ( is_wp_error( $course_id ) ) {
+			return 0;
+		}
+		$ok = $wpdb->insert(
+			Schema::table( 'venues' ),
+			self::base_row( $tenant_id ) + array(
+				'course_id'  => $course_id,
+				'event_date' => $on,
+				'stage_id'   => $stage_id,
+				'region_id'  => $region_id,
+			)
+		);
+		return false === $ok ? 0 : (int) $wpdb->insert_id;
+	}
+
+	/**
+	 * Points each non-UK location at its region. UK locations stay unset: the group builder spreads
+	 * UK teams over the four UK regions.
+	 *
+	 * @param int               $tournament_id Tournament id.
+	 * @param array<string,int> $region_ids    Region id by "kind:code".
+	 * @param int               $tenant_id     Tenant.
+	 */
+	private static function map_locations( int $tournament_id, array $region_ids, int $tenant_id ): bool {
+		global $wpdb;
+
+		$table = Schema::table( 'locations' );
+		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT id, country FROM {$table} WHERE tournament_id = %d AND tenant_id = %d AND region_id IS NULL", $tournament_id, $tenant_id ), ARRAY_A );
+		foreach ( is_array( $rows ) ? $rows : array() as $row ) {
+			$kind = ChampionshipTemplate::kind_for_country( (string) $row['country'] );
+			if ( ChampionshipTemplate::KIND_UK === $kind ) {
+				continue;
+			}
+			$region_id = $region_ids[ $kind . ':' . ( ChampionshipTemplate::KIND_EUROPE === $kind ? 'EU' : 'ROW' ) ] ?? 0;
+			if ( 0 === $region_id ) {
+				continue;
+			}
+			$done = $wpdb->update(
+				$table,
+				array(
+					'region_id'  => $region_id,
+					'updated_at' => Clock::mysql(),
+				),
+				array(
+					'id'        => (int) $row['id'],
+					'tenant_id' => $tenant_id,
+				)
+			);
+			if ( false === $done ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Columns every row shares.
+	 *
+	 * @param int $tenant_id Tenant.
+	 * @return array<string, mixed>
+	 */
+	private static function base_row( int $tenant_id ): array {
+		$now = Clock::mysql();
+		return array(
+			'tenant_id'  => $tenant_id,
+			'created_at' => $now,
+			'updated_at' => $now,
+			'is_demo'    => DemoMode::enabled() ? 1 : 0,
+		);
+	}
+}

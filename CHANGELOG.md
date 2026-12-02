@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0
+
+- M3 Regions, groups and draw engine. The default tournament now has the four stages (group knockout, Regional Final, Group Final, Grand Final), the regions (South West, North West, Midlands, South East with their Regional Final venues, Europe and Rest of World) and the 2026 round date grid moved on to 2027. New CGC > Groups screen builds groups of up to 64 by location and lets an organiser drag teams between groups (each move is audited, with a Move to drop-down as well). New CGC > Draw screen seeds a group (random with a stored seed, combined index or manual), gives byes to seeds 1 to b, previews 63 Main and 31 2nd Chance pre-linked fixtures for a 64-team group, swaps two teams (audited, reason needed), and publishes. A draft draw can be run again; a published one cannot. New code: Domain/Bracket (BracketEngine, SeededRandom), Domain/Championship (ChampionshipTemplate), Infrastructure ChampionshipSetup, GroupService, DrawService and StructureTransaction, Http/DrawAdmin. CGC_DB_VERSION is 8 so existing sites add the template once (no table changed).
+
 ## 0.3.0
 
 - Review fixes, round 19 (same version): a stuck charge that is still pending now counts as paid on every screen: `PaymentService::holds_money_sql()` includes a pending payment with a `payment.charge_stuck` audit row, so the Registrations column, the funnel, the portal and the approval check agree with the Payments list. If the audit row cannot be written either, the reference is kept in an option (`cgc_stuck_charge_<payment id>`) so the captain still cannot pay a second time and the organiser can still refund it. Fixed a code-style alignment warning.

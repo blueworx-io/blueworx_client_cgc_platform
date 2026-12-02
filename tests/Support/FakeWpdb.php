@@ -58,6 +58,13 @@ class FakeWpdb {
 	public array $log = array();
 
 	/**
+	 * Every insert: table and row, in order.
+	 *
+	 * @var list<array{0: string, 1: array<string, mixed>}>
+	 */
+	public array $inserts = array();
+
+	/**
 	 * Rules: pattern, answer and whether the statement fails.
 	 *
 	 * @var list<array{0: string, 1: mixed, 2: bool}>
@@ -249,8 +256,8 @@ class FakeWpdb {
 	 * @param array<string, mixed> $data  Row.
 	 */
 	public function insert( string $table, array $data ): int|false {
-		unset( $data );
-		$answer = $this->run( 'INSERT INTO ' . $table, 1, false );
+		$this->inserts[] = array( $table, $data );
+		$answer          = $this->run( 'INSERT INTO ' . $table, 1, false );
 		if ( false !== $answer ) {
 			++$this->insert_id;
 		}

@@ -3,3 +3,8 @@
 body.cgc-admin #wpcontent { padding-left: 0; }
 body.cgc-admin #wpbody-content { padding-bottom: 0; }
 body.cgc-admin #wpfooter { display: none; }
+
+/* Groups screen: dragging a team row onto another group. Uses the design system's own tokens and drag states. */
+.cgc-dropzone.is-drop-target { outline: 2px dashed var(--bw-focus-color); outline-offset: var(--bw-space-3); border-radius: var(--bw-radius-md); }
+[data-cgc-team][draggable="true"] { cursor: grab; }
+[data-cgc-team].is-dragging { opacity: var(--bw-disabled-opacity); cursor: grabbing; }

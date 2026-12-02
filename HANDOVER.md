@@ -2,7 +2,7 @@
 
 For the production dev team. Updated at the end of every milestone. Spec: `docs/BUILD_BRIEF.md`.
 
-Current state: **M2 Registration, teams and mock payment, v0.3.0.** Checked: 153 PHPUnit tests and 22 Playwright tests for M2 (26 with the earlier milestones) pass.
+Current state: **M3 Regions, groups and draw engine, v0.4.0.** Checked: 186 PHPUnit tests and 12 Playwright tests for M3 (54 with the earlier milestones) pass.
 
 ## What is real vs mocked
 
@@ -14,7 +14,8 @@ Current state: **M2 Registration, teams and mock payment, v0.3.0.** Checked: 153
 | Payments (`PaymentGateway`) | Mocked (M2): `MockGateway` |
 | Email (`Notifier`) | Mocked (M2): demo mode logs to `cgc_email_log` and sends nothing |
 | WHS handicap | Manual (M2): the player types the index and uploads a screenshot, an organiser decides. No lookup yet |
-| Brackets, match lifecycle, results storage | Not built yet (M3+) |
+| Championship template (four stages, regions, Regional Final venues, 2027 date grid), group builder, draw (seeding, byes, preview, swap, publish), pre-linked Main and 2nd Chance fixtures | Real (M3) |
+| Match lifecycle (proposals, results, auto-advance), results storage | Not built yet (M4+) |
 | Wedge scoring link | Will be mocked (M5) |
 
 ## Mocks and the interface a real version must implement
@@ -48,6 +49,19 @@ Current state: **M2 Registration, teams and mock payment, v0.3.0.** Checked: 153
 - `cgc_group_manager` has the tournament admin capabilities for now. Scoping to assigned regions/groups through `map_meta_cap` comes later.
 - `vendor/` is not committed. Run `composer install` (the plugin shows an admin notice if it is missing).
 - Activation was tested on the Foundation test site (SQLite). Run it once on MySQL/MariaDB as well before relying on index behaviour.
+
+## Regions, groups and the draw (M3)
+
+- **Template.** `Domain/Championship/ChampionshipTemplate` holds the "CGC Championship" template as plain data: the four stages (group knockout, Regional Final, Group Final, Grand Final), the regions, and the 2026 round date grid. `Infrastructure/ChampionshipSetup::ensure()` writes it into a tournament (stages, regions, the four Regional Final courses and venues, and `locations.region_id`). It checks before every insert, so running it again changes nothing. `TournamentRepository::ensure_default()` calls it, and `CGC_DB_VERSION` 8 makes existing sites run it once on upgrade (no table changed in 8).
+- **Dates.** The 2027 grid is the 2026 grid plus 364 days, so every round still starts on a Monday and Main Round 6 ends on 26 September 2027. It is a placeholder **[INFERRED]** until CGC publishes 2027. A round closes at 23:59:59 on its last day in `Europe/London`, stored in UTC. A group smaller than 64 uses the last windows of the grid, so every bracket ends on the same day. The Regional Final days are 30 September (South West), 11 October (North West), 14 October (Midlands) and 19 October (South East) 2027.
+- **Regions.** South West, North West, Midlands and South East (UK, with Celtic Manor, Worsley Park, Breadsall Priory and The Grove), Europe, and Rest of World. Ireland, Belgium and the Netherlands share the Europe region, which has no venue yet; how they map to a Regional Final is **[OPEN]**. Every other country is its own Rest of World pool.
+- **Group builder** (`Infrastructure/GroupService`, screen CGC > Groups). Every approved team goes into a group by location. A pool is cut into groups of at most 64, sizes kept even. There is no postcode data yet, so UK groups simply take South West, North West, Midlands and South East in turn: an organiser drags teams to fix it. Building again replaces the groups and any draft draw, and is refused once any draw is published. Moving a team (drag, or the "Move to" drop-down) writes `group.move_team` to the audit log and clears the draft draw of both groups. A published group cannot take or lose a team.
+- **Bracket engine** (`Domain/Bracket/BracketEngine`, pure, no database). `seed_order()` is the standard order (1 v 64, 32 v 33, and so on). `P = next_pow2(n)`; seeds above n are byes, so byes go to seeds 1 to b and never meet. `structure()` builds every fixture pre-linked: winners to the next round (odd slot is side A), Main Round 1 match i drops its loser into 2nd Chance Round 1 match ceil(i/2) (side A when i is odd), and Main Round 2 and later losers have no `loser_next` link. A 64-team group makes 63 Main and 31 2nd Chance fixtures (94). A bye team is already placed in its Round 2 slot. The Round 1 home team is random from the stored draw seed; two bye teams meeting in Round 2 also get a random home team.
+- **Seeding** is `random` (a Fisher-Yates shuffle from `Domain/Bracket/SeededRandom`, a SHA-256 counter, so the same seed gives the same draw on any server), `combined_index` (lowest combined index of the captain and second player first, no index last) or `manual` (the organiser types a position per team). The seed text is stored in `groups.draw_seed` and in the `draw.preview` audit row.
+- **Draw flow** (`Infrastructure/DrawService`, screen CGC > Draw). Preview saves a draft (`matches.status = draft`, `teams.seed`, a `rounds` row per round with its dates, match codes such as `CGC27-SW-G1-M-R3-05`). It can be run again as often as wanted until publish. A swap exchanges two teams' seeds, needs a reason, writes `draw.swap` (before and after seeds) and is allowed on a draft or a published draw, but refused once any match of the group is not open, pending or a bye. Publish sets `groups.draw_published_at`, opens fixtures whose two teams are known (`open`) and leaves the rest `pending_opponent`, and writes `draw.publish`. After that, preview and the group builder refuse (the server checks inside a locked transaction; the button is also disabled).
+- **Bye policy** is stored per group (`exact_size` by default). `exact_size` publishes only power-of-two groups; `late_entry` and `r1_losers_only` publish groups with byes and the screen shows a warning (how many byes, how many 2nd Chance places are reserved, or the two-match guarantee). Bye teams that lose in Round 2 are not linked into 2nd Chance yet, so the overflow decision (play-in, guarantee match) is for M4 (match lifecycle). Groups over 64 are refused because the date grid has six Main rounds.
+- **Not built:** REST routes for groups and draws (the screens post to `admin-post.php`, like M2), regenerating only the not-yet-played rounds of a published draw (only swaps are allowed), and the `previous_stage_result` seeding source.
+- Tests: `tests/Unit/BracketEngineTest` (94 fixtures, seeds 1 and 2 in opposite halves, byes to seeds 1 to b, links, seeds, swaps), `ChampionshipTemplateTest` (date grid, venues), `DrawServiceTest` (swap audit entry, no re-run after publish, rollback on failure). `tests/e2e/draw-m3.spec.js` runs the whole flow on a real site with 72 seeded teams (template, build, drag, preview, re-run, swap, publish, refusal). Its test-only endpoint is in `tests/e2e/global-setup.js`.
 
 ## Registration, teams and payment (M2)
 
@@ -100,7 +114,7 @@ Main relationships: tournament → stages → groups → rounds/matches; teams b
 
 ## Layout
 
-`src/Domain` (rules engines: `Handicap`, `Course`, `Scoring`, `Payment`, `Registration` so far), `src/Infrastructure` (Installer, Schema, Roles, AuditLogger, repositories and services), `src/Http` (player portal view and form handlers, admin screens), `blocks/player-portal` (the portal section block), `src/Jobs`, `src/Cli`, `src/Demo` (demo-only code), `assets/src` (React), `templates/emails`, `tests`.
+`src/Domain` (rules engines: `Handicap`, `Course`, `Scoring`, `Payment`, `Registration`, `Bracket`, `Championship` so far), `src/Infrastructure` (Installer, Schema, Roles, AuditLogger, repositories and services), `src/Http` (player portal view and form handlers, admin screens), `blocks/player-portal` (the portal section block), `src/Jobs`, `src/Cli`, `src/Demo` (demo-only code), `assets/src` (React), `templates/emails`, `tests`.
 
 Domain code takes "now" only from `CGC\Championship\Clock::now()`. Never call `time()` or `current_time()` there.
 
@@ -115,7 +129,7 @@ Domain code takes "now" only from `CGC\Championship\Clock::now()`. Never call `t
 
 ## Versioning
 
-Bump `Version:` in `cgc-championship.php`, `CGC_VERSION` and `package.json` together. Change `CGC_DB_VERSION` only when the schema changes.
+Bump `Version:` in `cgc-championship.php`, `CGC_VERSION` and `package.json` together. Change `CGC_DB_VERSION` when the schema changes, or when existing sites need a data step on upgrade (version 8: the championship template).
 
 ## Open questions (BUILD_BRIEF section 10) and the default used
 

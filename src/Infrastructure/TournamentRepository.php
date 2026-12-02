@@ -78,6 +78,10 @@ final class TournamentRepository {
 				}
 			}
 		}
+		// The four stages, the regions and the Regional Final venues of the "CGC Championship" template.
+		if ( ! ChampionshipSetup::ensure( $id, $tenant_id ) ) {
+			return 0;
+		}
 		return $id;
 	}
 

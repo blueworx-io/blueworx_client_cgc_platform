@@ -49,6 +49,15 @@ final class Admin {
 	}
 
 	/**
+	 * Lets another screen class get the design system and the full-width layout.
+	 *
+	 * @param string $hook Hook suffix returned by add_submenu_page().
+	 */
+	public static function register_screen( string $hook ): void {
+		self::$screens[] = $hook;
+	}
+
+	/**
 	 * Adds the menu and its screens.
 	 */
 	public static function add_menu(): void {
@@ -56,6 +65,7 @@ final class Admin {
 		self::$screens[] = (string) add_submenu_page( self::SLUG, __( 'Registrations', 'cgc' ), __( 'Registrations', 'cgc' ), 'cgc_manage_tournament', self::SLUG, array( self::class, 'page_registrations' ) );
 		self::$screens[] = (string) add_submenu_page( self::SLUG, __( 'Payments', 'cgc' ), __( 'Payments', 'cgc' ), 'cgc_manage_payments', 'cgc-payments', array( self::class, 'page_payments' ) );
 		self::$screens[] = (string) add_submenu_page( self::SLUG, __( 'Handicap queue', 'cgc' ), __( 'Handicap queue', 'cgc' ), 'cgc_approve_handicaps', 'cgc-handicaps', array( self::class, 'page_handicaps' ) );
+		DrawAdmin::add_menu( self::SLUG );
 		if ( DemoMode::enabled() ) {
 			self::$screens[] = (string) add_submenu_page( self::SLUG, __( 'Email outbox', 'cgc' ), __( 'Email outbox', 'cgc' ), 'cgc_manage_platform', 'cgc-emails', array( self::class, 'page_emails' ) );
 		}
@@ -322,7 +332,7 @@ final class Admin {
 	 * @param bool|WP_Error $result  Outcome.
 	 * @param string        $success Message on success.
 	 */
-	private static function back( string $page, bool|WP_Error $result, string $success ): never {
+	public static function back( string $page, bool|WP_Error $result, string $success ): never {
 		$flash = is_wp_error( $result ) ? Portal::flash( 'error', $result->get_error_message() ) : Portal::flash( 'success', $success );
 		$args  = array(
 			'page'  => $page,
@@ -331,6 +341,9 @@ final class Admin {
 		// Nonce checked by the caller.
 		if ( isset( $_POST['tournament'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing
 			$args['tournament'] = absint( $_POST['tournament'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing
+		}
+		if ( isset( $_POST['group'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing
+			$args['group'] = absint( $_POST['group'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing
 		}
 		wp_safe_redirect( add_query_arg( $args, admin_url( 'admin.php' ) ) );
 		exit;
@@ -342,7 +355,7 @@ final class Admin {
 	 * @param string $title Screen title.
 	 * @param string $lede  One sentence under the title.
 	 */
-	private static function open( string $title, string $lede ): void {
+	public static function open( string $title, string $lede ): void {
 		echo '<div class="wrap bw-wrap"><div class="bw-admin bw-page">';
 		echo '<header class="bw-pagehead"><div class="bw-pagehead__titles"><p class="bw-pagehead__eyebrow">' . esc_html__( 'CGC Championship', 'cgc' ) . '</p><h1 class="bw-pagehead__h1">' . esc_html( $title ) . '</h1><p class="bw-pagehead__lede">' . esc_html( $lede ) . '</p></div></header>';
 		$flash = isset( $_GET['cgc_f'] ) ? Portal::take_flash( sanitize_key( wp_unslash( (string) $_GET['cgc_f'] ) ) ) : null; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Reads a one-time message id only.
@@ -355,7 +368,7 @@ final class Admin {
 	/**
 	 * Closes a screen.
 	 */
-	private static function close(): void {
+	public static function close(): void {
 		echo '</div></div>';
 	}
 
@@ -365,7 +378,7 @@ final class Admin {
 	 * @param string $page          Screen slug.
 	 * @param int    $tournament_id Selected tournament.
 	 */
-	private static function tournament_picker( string $page, int $tournament_id ): void {
+	public static function tournament_picker( string $page, int $tournament_id ): void {
 		$all = TournamentRepository::all();
 		if ( count( $all ) < 2 ) {
 			return;
@@ -380,7 +393,7 @@ final class Admin {
 	/**
 	 * Tournament chosen in the address, or the default one.
 	 */
-	private static function tournament_id(): int {
+	public static function tournament_id(): int {
 		$id = isset( $_GET['tournament'] ) ? absint( $_GET['tournament'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only screen filter.
 		return null !== TournamentRepository::get( $id ) ? $id : TournamentRepository::default_id();
 	}
@@ -407,7 +420,7 @@ final class Admin {
 	 * @param string $title Title.
 	 * @param string $text  One sentence.
 	 */
-	private static function empty_state( string $title, string $text ): void {
+	public static function empty_state( string $title, string $text ): void {
 		echo '<div class="bw-empty"><i class="bw-icon bw-icon--28 bw-empty__icon" data-lucide="archive"></i><h3 class="bw-empty__title">' . esc_html( $title ) . '</h3><p class="bw-empty__text">' . esc_html( $text ) . '</p></div>';
 	}
 
@@ -416,7 +429,7 @@ final class Admin {
 	 *
 	 * @param string $mysql Time as Y-m-d H:i:s in UTC.
 	 */
-	private static function date( string $mysql ): string {
+	public static function date( string $mysql ): string {
 		$stamp = strtotime( $mysql . ' UTC' );
 		return false === $stamp ? $mysql : wp_date( 'j M Y H:i', $stamp );
 	}
