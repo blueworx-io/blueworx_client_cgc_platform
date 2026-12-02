@@ -1,27 +1,30 @@
 ( function () {
-	// Polls the match chat every 30 seconds and adds new messages. The server draws (and escapes) each message.
+	// Polls the match chat every 30 seconds and redraws it, so a message an organiser hid or a player flagged
+	// changes on screen too. The server draws (and escapes) every message.
 	var box = document.querySelector( '[data-cgc-chat]' );
 	if ( ! box ) {
 		return;
 	}
 	var list = box.querySelector( '[data-cgc-chat-messages]' );
-	var marker = box.querySelector( '[data-cgc-chat-last]' );
-	var last = parseInt( marker ? marker.getAttribute( 'data-cgc-chat-last' ) : '0', 10 ) || 0;
 	var interval = parseInt( box.getAttribute( 'data-interval' ), 10 ) || 30000;
+	var shown = list.innerHTML;
 
 	function poll() {
 		var url = box.getAttribute( 'data-ajax' ) +
 			'?action=cgc_chat_poll&match=' + encodeURIComponent( box.getAttribute( 'data-match' ) ) +
-			'&after=' + last + '&nonce=' + encodeURIComponent( box.getAttribute( 'data-nonce' ) );
+			'&nonce=' + encodeURIComponent( box.getAttribute( 'data-nonce' ) );
 		fetch( url, { credentials: 'same-origin' } )
 			.then( function ( response ) {
 				return response.json();
 			} )
 			.then( function ( body ) {
-				if ( body && body.success && body.data.html ) {
-					list.insertAdjacentHTML( 'beforeend', body.data.html );
-					last = body.data.last;
-					list.scrollTop = list.scrollHeight;
+				if ( body && body.success && body.data.html !== shown ) {
+					var atBottom = list.scrollTop + list.clientHeight >= list.scrollHeight - 20;
+					list.innerHTML = body.data.html;
+					shown = body.data.html;
+					if ( atBottom ) {
+						list.scrollTop = list.scrollHeight;
+					}
 				}
 			} )
 			.catch( function () {

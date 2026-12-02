@@ -33,19 +33,19 @@ final class MatchAdvancer {
 	/**
 	 * Ends a match.
 	 *
-	 * @param array<string, mixed> $match     Match row.
+	 * @param array<string, mixed> $fixture     Match row.
 	 * @param int|null             $winner    Winning team, or null for a double forfeit.
 	 * @param string               $method    walkover, double_forfeit or coin_toss.
 	 * @param string               $reason    Why, for the audit log.
 	 * @param int                  $tenant_id Tenant.
 	 * @return bool|WP_Error
 	 */
-	public static function finish( array $match, ?int $winner, string $method, string $reason, int $tenant_id = 1 ): bool|WP_Error {
+	public static function finish( array $fixture, ?int $winner, string $method, string $reason, int $tenant_id = 1 ): bool|WP_Error {
 		global $wpdb;
 
-		$match_id = (int) $match['id'];
-		$a        = (int) $match['team_a_id'];
-		$b        = (int) $match['team_b_id'];
+		$match_id = (int) $fixture['id'];
+		$a        = (int) $fixture['team_a_id'];
+		$b        = (int) $fixture['team_b_id'];
 		$loser    = null === $winner ? null : ( $winner === $a ? $b : $a );
 		$now      = Clock::mysql();
 		$set      = array(
@@ -76,8 +76,8 @@ final class MatchAdvancer {
 			$match_id,
 			$reason,
 			array(
-				'status'         => (string) $match['status'],
-				'winner_team_id' => $match['winner_team_id'] ?? null,
+				'status'         => (string) $fixture['status'],
+				'winner_team_id' => $fixture['winner_team_id'] ?? null,
 			),
 			array(
 				'status'         => MatchRepository::COMPLETED,
@@ -89,12 +89,12 @@ final class MatchAdvancer {
 		if ( false === $logged ) {
 			return MatchTransaction::db_error();
 		}
-		self::notify( $match, $winner, $method, $tenant_id );
+		self::notify( $fixture, $winner, $method, $tenant_id );
 
-		$match = array_merge( $match, $set );
-		$moves = array(
-			array( (int) ( $match['next_match_id'] ?? 0 ), (int) ( $match['next_slot'] ?? 0 ), $winner ),
-			array( (int) ( $match['loser_next_match_id'] ?? 0 ), (int) ( $match['loser_next_slot'] ?? 0 ), in_array( $method, self::NOT_PLAYED, true ) ? null : $loser ),
+		$fixture = array_merge( $fixture, $set );
+		$moves   = array(
+			array( (int) ( $fixture['next_match_id'] ?? 0 ), (int) ( $fixture['next_slot'] ?? 0 ), $winner ),
+			array( (int) ( $fixture['loser_next_match_id'] ?? 0 ), (int) ( $fixture['loser_next_slot'] ?? 0 ), in_array( $method, self::NOT_PLAYED, true ) ? null : $loser ),
 		);
 		foreach ( $moves as list( $target, $slot, $team ) ) {
 			if ( $target <= 0 ) {
@@ -243,7 +243,8 @@ final class MatchAdvancer {
 				return false;
 			}
 			$winner_feed = (int) $feeder['next_match_id'] === (int) $target['id'] && (int) $feeder['next_slot'] === $slot;
-			if ( $winner_feed && (int) ( $feeder['winner_team_id'] ?? 0 ) > 0 ) {
+			// A winner that has since left the championship (and was taken out of its next place) will never arrive.
+			if ( $winner_feed && (int) ( $feeder['winner_team_id'] ?? 0 ) > 0 && ! self::team_gone( (int) $feeder['winner_team_id'], $tenant_id ) ) {
 				return false;
 			}
 			if ( ! $winner_feed && MatchRepository::COMPLETED === (string) $feeder['status'] && (int) ( $feeder['loser_team_id'] ?? 0 ) > 0 && ! in_array( (string) $feeder['result_method'], self::NOT_PLAYED, true ) ) {
@@ -251,6 +252,17 @@ final class MatchAdvancer {
 			}
 		}
 		return true;
+	}
+
+	/**
+	 * Whether a team has left the championship (withdrawn or disqualified).
+	 *
+	 * @param int $team_id   Team.
+	 * @param int $tenant_id Tenant.
+	 */
+	private static function team_gone( int $team_id, int $tenant_id ): bool {
+		$team = TeamRepository::get( $team_id, $tenant_id );
+		return null !== $team && in_array( (string) $team['status'], array( 'withdrawn', 'dq' ), true );
 	}
 
 	/**
@@ -293,13 +305,13 @@ final class MatchAdvancer {
 	/**
 	 * Tells both teams how the match ended.
 	 *
-	 * @param array<string, mixed> $match     Match row.
+	 * @param array<string, mixed> $fixture     Match row.
 	 * @param int|null             $winner    Winner.
 	 * @param string               $method    Method.
 	 * @param int                  $tenant_id Tenant.
 	 */
-	private static function notify( array $match, ?int $winner, string $method, int $tenant_id ): void {
-		foreach ( array( (int) $match['team_a_id'], (int) $match['team_b_id'] ) as $team ) {
+	private static function notify( array $fixture, ?int $winner, string $method, int $tenant_id ): void {
+		foreach ( array( (int) $fixture['team_a_id'], (int) $fixture['team_b_id'] ) as $team ) {
 			if ( null === $winner ) {
 				$message = __( 'Neither team arranged the match before the deadline, so it ends as a double forfeit.', 'cgc' );
 			} elseif ( 'coin_toss' === $method ) {
@@ -317,10 +329,10 @@ final class MatchAdvancer {
 				sprintf(
 					/* translators: %s: match code. */
 					__( 'Match %s has ended', 'cgc' ),
-					(string) $match['code']
+					(string) $fixture['code']
 				),
 				$message,
-				(int) $match['id'],
+				(int) $fixture['id'],
 				array(),
 				$tenant_id
 			);

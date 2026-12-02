@@ -63,10 +63,11 @@ final class ProposalRules {
 		$problems = array();
 		$seen     = array();
 		foreach ( $times as $time ) {
-			$seen[ $time->getTimestamp() ] = true;
+			// Two tee times on one day are one date.
+			$seen[ $time->format( 'Y-m-d' ) ] = true;
 		}
 		if ( count( $seen ) < self::MIN_DATES ) {
-			$problems[] = __( 'Propose at least 3 different dates.', 'cgc' );
+			$problems[] = __( 'Propose at least 3 different dates (two times on one day count as one date).', 'cgc' );
 		}
 		$weekends = array();
 		$too_soon = false;

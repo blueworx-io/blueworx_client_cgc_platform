@@ -67,7 +67,7 @@ final class SchedulingRulesTest extends TestCase {
 	public function test_two_dates_are_too_few_and_duplicates_do_not_count(): void {
 		$times    = $this->times( array( '2027-06-05 09:00', '2027-06-12 09:00', '2027-06-12 09:00' ) );
 		$problems = ProposalRules::problems( $times, $this->utc( '2027-05-25 00:00' ), null );
-		$this->assertContains( 'Propose at least 3 different dates.', $problems );
+		$this->assertContains( 'Propose at least 3 different dates (two times on one day count as one date).', $problems );
 	}
 
 	public function test_dates_outside_the_round_are_rejected(): void {
@@ -75,6 +75,12 @@ final class SchedulingRulesTest extends TestCase {
 		$problems = ProposalRules::problems( $times, $this->utc( '2027-06-06 00:00' ), $this->utc( '2027-06-20 23:59' ) );
 		$this->assertContains( 'Every date must be in the future and inside the round.', $problems );
 		$this->assertContains( 'Every date must be on or before the match deadline.', $problems );
+	}
+
+	public function test_two_times_on_one_day_are_one_date(): void {
+		$times    = $this->times( array( '2027-06-05 09:00', '2027-06-05 14:00', '2027-06-12 09:00' ) );
+		$problems = ProposalRules::problems( $times, $this->utc( '2027-05-25 00:00' ), null );
+		$this->assertContains( 'Propose at least 3 different dates (two times on one day count as one date).', $problems );
 	}
 
 	public function test_bad_text_is_not_a_date(): void {

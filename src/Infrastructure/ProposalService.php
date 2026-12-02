@@ -47,12 +47,12 @@ final class ProposalService {
 			static function () use ( $match_id, $user_id, $slots, $course_id, $tenant_id ): int|WP_Error {
 				global $wpdb;
 
-				$match = self::open_match( $match_id, $user_id, $tenant_id );
-				if ( is_wp_error( $match ) ) {
-					return $match;
+				$fixture = self::open_match( $match_id, $user_id, $tenant_id );
+				if ( is_wp_error( $fixture ) ) {
+					return $fixture;
 				}
-				$team    = (int) $match['acting_team'];
-				$is_home = MatchRepository::home_team( $match ) === $team;
+				$team    = (int) $fixture['acting_team'];
+				$is_home = MatchRepository::home_team( $fixture ) === $team;
 				if ( $is_home ) {
 					if ( null === CourseRepository::get_course( $course_id, $tenant_id ) ) {
 						return new WP_Error( 'cgc_course_needed', __( 'The home team picks the course. Choose one.', 'cgc' ) );
@@ -74,13 +74,13 @@ final class ProposalService {
 					}
 					$times[] = $parsed;
 				}
-				$window   = MatchRepository::window( $match, $tenant_id );
+				$window   = MatchRepository::window( $fixture, $tenant_id );
 				$earliest = Clock::now();
 				$opens    = MatchRepository::time( $window['opens_at'] );
 				if ( null !== $opens && $opens > $earliest ) {
 					$earliest = $opens;
 				}
-				$problems = ProposalRules::problems( $times, $earliest, MatchRepository::time( (string) $match['deadline_at'] ) );
+				$problems = ProposalRules::problems( $times, $earliest, MatchRepository::time( (string) $fixture['deadline_at'] ) );
 				if ( array() !== $problems ) {
 					return new WP_Error( 'cgc_bad_proposal', implode( ' ', $problems ) );
 				}
@@ -141,14 +141,14 @@ final class ProposalService {
 					return MatchTransaction::db_error();
 				}
 				NotificationService::team(
-					MatchRepository::opponent( $match, $team ),
+					MatchRepository::opponent( $fixture, $team ),
 					'match.proposal',
 					__( 'New dates proposed for your match', 'cgc' ),
 					sprintf(
 						/* translators: 1: team name, 2: match code. */
 						__( '%1$s proposed dates for match %2$s. Accept one, counter with your own dates, or decline.', 'cgc' ),
 						MatchRepository::team_name( $team ),
-						(string) $match['code']
+						(string) $fixture['code']
 					),
 					$match_id,
 					array(),
@@ -177,11 +177,11 @@ final class ProposalService {
 			static function () use ( $match_id, $user_id, $proposal_id, $slot_index, $course_id, $tenant_id ): array|WP_Error {
 				global $wpdb;
 
-				$match = self::open_match( $match_id, $user_id, $tenant_id );
-				if ( is_wp_error( $match ) ) {
-					return $match;
+				$fixture = self::open_match( $match_id, $user_id, $tenant_id );
+				if ( is_wp_error( $fixture ) ) {
+					return $fixture;
 				}
-				$team     = (int) $match['acting_team'];
+				$team     = (int) $fixture['acting_team'];
 				$proposal = self::open_proposal( $match_id, $proposal_id, $team, $tenant_id );
 				if ( is_wp_error( $proposal ) ) {
 					return $proposal;
@@ -247,7 +247,7 @@ final class ProposalService {
 				) ) {
 					return MatchTransaction::db_error();
 				}
-				foreach ( array( (int) $match['team_a_id'], (int) $match['team_b_id'] ) as $notify ) {
+				foreach ( array( (int) $fixture['team_a_id'], (int) $fixture['team_b_id'] ) as $notify ) {
 					NotificationService::team(
 						$notify,
 						'match.agreed',
@@ -255,7 +255,7 @@ final class ProposalService {
 						sprintf(
 							/* translators: 1: match code, 2: date and time (UTC), 3: course name. */
 							__( 'Match %1$s will be played on %2$s UTC at %3$s.', 'cgc' ),
-							(string) $match['code'],
+							(string) $fixture['code'],
 							$when->format( 'j M Y H:i' ),
 							(string) ( CourseRepository::get_course( $course, $tenant_id )['name'] ?? '' )
 						),
@@ -289,12 +289,12 @@ final class ProposalService {
 			static function () use ( $match_id, $user_id, $proposal_id, $reason, $tenant_id ): bool|WP_Error {
 				global $wpdb;
 
-				$reason = sanitize_text_field( $reason );
-				$match  = self::open_match( $match_id, $user_id, $tenant_id );
-				if ( is_wp_error( $match ) ) {
-					return $match;
+				$reason  = sanitize_text_field( $reason );
+				$fixture = self::open_match( $match_id, $user_id, $tenant_id );
+				if ( is_wp_error( $fixture ) ) {
+					return $fixture;
 				}
-				$team     = (int) $match['acting_team'];
+				$team     = (int) $fixture['acting_team'];
 				$proposal = self::open_proposal( $match_id, $proposal_id, $team, $tenant_id );
 				if ( is_wp_error( $proposal ) ) {
 					return $proposal;
@@ -426,19 +426,24 @@ final class ProposalService {
 	 * @return array<string, mixed>|WP_Error The match row plus "acting_team".
 	 */
 	private static function open_match( int $match_id, int $user_id, int $tenant_id ): array|WP_Error {
-		$match = MatchRepository::get( $match_id, $tenant_id );
-		if ( null === $match || empty( $match['team_a_id'] ) || empty( $match['team_b_id'] ) ) {
+		$fixture = MatchRepository::get( $match_id, $tenant_id );
+		if ( null === $fixture || empty( $fixture['team_a_id'] ) || empty( $fixture['team_b_id'] ) ) {
 			return new WP_Error( 'cgc_no_match', __( 'That match does not exist yet.', 'cgc' ) );
 		}
-		$team = MatchRepository::team_of_user( $match, $user_id, true, $tenant_id );
+		$team = MatchRepository::team_of_user( $fixture, $user_id, true, $tenant_id );
 		if ( $team <= 0 ) {
 			return new WP_Error( 'cgc_not_your_match', __( 'Only the captain or the second player of one of the two teams can arrange this match.', 'cgc' ) );
 		}
-		if ( ! in_array( (string) $match['status'], array( MatchRepository::OPEN, MatchRepository::PROPOSING ), true ) ) {
+		if ( ! in_array( (string) $fixture['status'], array( MatchRepository::OPEN, MatchRepository::PROPOSING ), true ) ) {
 			return new WP_Error( 'cgc_not_arranging', __( 'This match is not waiting for dates.', 'cgc' ) );
 		}
-		$match['acting_team'] = $team;
-		return $match;
+		// Dates can be proposed once the round has opened, so the opening job (and the 48-hour clock) starts from the same moment for everyone.
+		$opens = MatchRepository::time( MatchRepository::window( $fixture, $tenant_id )['opens_at'] );
+		if ( null !== $opens && $opens > Clock::now() ) {
+			return new WP_Error( 'cgc_round_not_open', __( 'This round has not opened yet. You can propose dates once it does.', 'cgc' ) );
+		}
+		$fixture['acting_team'] = $team;
+		return $fixture;
 	}
 
 	/**

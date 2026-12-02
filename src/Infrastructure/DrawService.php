@@ -41,6 +41,14 @@ final class DrawService {
 	private const SWAPPABLE = array( self::DRAFT, self::BYE, self::OPEN, self::PENDING );
 
 	/**
+	 * Statuses of a fixture nobody has finished: a team that leaves gives its opponent a walkover in each of them,
+	 * including the ones the teams are arranging (dates proposed or agreed, suspended, waiting for the organiser).
+	 *
+	 * @var list<string>
+	 */
+	private const UNPLAYED = array( self::DRAFT, self::OPEN, self::PENDING, 'proposing', 'agreed', 'suspended', 'awaiting_admin' );
+
+	/**
 	 * Draws a group and saves it as a draft, replacing any earlier draft.
 	 *
 	 * @param int             $group_id Group id.
@@ -509,7 +517,7 @@ final class DrawService {
 		}
 		$still_in = array();
 		foreach ( $rows as $row ) {
-			if ( in_array( (string) $row['status'], array( self::DRAFT, self::OPEN, self::PENDING ), true ) ) {
+			if ( in_array( (string) $row['status'], self::UNPLAYED, true ) ) {
 				foreach ( array( 'team_a_id', 'team_b_id' ) as $column ) {
 					$still_in[ (int) $row[ $column ] ] = true;
 				}
@@ -602,7 +610,7 @@ final class DrawService {
 			'forfeits'  => array(),
 			'cleared'   => array(),
 		);
-		$unplayed = array( self::OPEN, self::PENDING, self::DRAFT );
+		$unplayed = self::UNPLAYED;
 		$by_id    = array();
 		foreach ( $rows as $i => $row ) {
 			$by_id[ (int) $row['id'] ] = $i;
@@ -1045,6 +1053,22 @@ final class DrawService {
 				)
 			);
 			if ( false === $done ) {
+				return false;
+			}
+			// Chat written for the old teams stays with them: the thread is closed to this fixture, and the new teams start a fresh one.
+			$archived = $wpdb->update(
+				Schema::table( 'threads' ),
+				array(
+					'context_type' => 'match_old',
+					'updated_at'   => $wanted['updated_at'],
+				),
+				array(
+					'context_type' => 'match',
+					'context_id'   => (int) $row['id'],
+					'tenant_id'    => $tenant_id,
+				)
+			);
+			if ( false === $archived ) {
 				return false;
 			}
 		}

@@ -429,6 +429,16 @@ final class Admin {
 	}
 
 	/**
+	 * Shows a UTC database time in the site's time zone, with the zone's name, such as "5 May 2027 14:00 BST".
+	 *
+	 * @param string $mysql Time as Y-m-d H:i:s in UTC.
+	 */
+	public static function date_long( string $mysql ): string {
+		$stamp = strtotime( $mysql . ' UTC' );
+		return false === $stamp ? $mysql : wp_date( 'j M Y H:i T', $stamp );
+	}
+
+	/**
 	 * Shows a UTC database time in the site's timezone.
 	 *
 	 * @param string $mysql Time as Y-m-d H:i:s in UTC.

@@ -27,15 +27,19 @@ final class ChatService {
 	/**
 	 * Whether a user may read and write in a match's chat: on either team, or an admin who moderates chat.
 	 *
-	 * @param array<string, mixed> $match     Match row.
+	 * @param array<string, mixed> $fixture     Match row.
 	 * @param int                  $user_id   User.
 	 * @param int                  $tenant_id Tenant.
 	 */
-	public static function can_use( array $match, int $user_id, int $tenant_id = 1 ): bool {
+	public static function can_use( array $fixture, int $user_id, int $tenant_id = 1 ): bool {
+		// A fixture that is still a draft is not public: nobody chats there yet.
+		if ( 'draft' === (string) ( $fixture['status'] ?? '' ) ) {
+			return false;
+		}
 		if ( $user_id > 0 && user_can( $user_id, 'cgc_moderate_chat' ) ) {
 			return true;
 		}
-		return empty( $match['team_a_id'] ) || empty( $match['team_b_id'] ) ? false : MatchRepository::team_of_user( $match, $user_id, false, $tenant_id ) > 0;
+		return empty( $fixture['team_a_id'] ) || empty( $fixture['team_b_id'] ) ? false : MatchRepository::team_of_user( $fixture, $user_id, false, $tenant_id ) > 0;
 	}
 
 	/**
@@ -50,8 +54,8 @@ final class ChatService {
 	public static function post( int $match_id, int $user_id, string $body, int $tenant_id = 1 ): int|WP_Error {
 		global $wpdb;
 
-		$match = MatchRepository::get( $match_id, $tenant_id );
-		if ( null === $match || ! self::can_use( $match, $user_id, $tenant_id ) ) {
+		$fixture = MatchRepository::get( $match_id, $tenant_id );
+		if ( null === $fixture || ! self::can_use( $fixture, $user_id, $tenant_id ) ) {
 			return new WP_Error( 'cgc_chat_forbidden', __( 'Only the two teams and the organisers can use this chat.', 'cgc' ) );
 		}
 		$body = trim( wp_specialchars_decode( wp_kses( $body, array() ), ENT_QUOTES ) );
@@ -91,8 +95,8 @@ final class ChatService {
 	public static function messages( int $match_id, int $user_id, int $after_id = 0, int $tenant_id = 1 ): array|WP_Error {
 		global $wpdb;
 
-		$match = MatchRepository::get( $match_id, $tenant_id );
-		if ( null === $match || ! self::can_use( $match, $user_id, $tenant_id ) ) {
+		$fixture = MatchRepository::get( $match_id, $tenant_id );
+		if ( null === $fixture || ! self::can_use( $fixture, $user_id, $tenant_id ) ) {
 			return new WP_Error( 'cgc_chat_forbidden', __( 'Only the two teams and the organisers can use this chat.', 'cgc' ) );
 		}
 		$thread = self::thread( $match_id, $tenant_id, false );
@@ -119,8 +123,8 @@ final class ChatService {
 		global $wpdb;
 
 		$message = self::message( $message_id, $tenant_id );
-		$match   = null === $message ? null : self::match_of_thread( (int) $message['thread_id'], $tenant_id );
-		if ( null === $match || ! self::can_use( $match, $user_id, $tenant_id ) ) {
+		$fixture = null === $message ? null : self::match_of_thread( (int) $message['thread_id'], $tenant_id );
+		if ( null === $fixture || ! self::can_use( $fixture, $user_id, $tenant_id ) ) {
 			return new WP_Error( 'cgc_chat_forbidden', __( 'Only the two teams and the organisers can use this chat.', 'cgc' ) );
 		}
 		if ( (int) $message['flagged'] > 0 ) {
@@ -141,7 +145,7 @@ final class ChatService {
 		if ( false === $ok ) {
 			return MatchTransaction::db_error();
 		}
-		AuditLogger::log( 'chat.flag', 'message', $message_id, 'Message flagged in the chat of match ' . (string) $match['code'] . '.', null, array( 'flagged_by' => $user_id ), $tenant_id );
+		AuditLogger::log( 'chat.flag', 'message', $message_id, 'Message flagged in the chat of match ' . (string) $fixture['code'] . '.', null, array( 'flagged_by' => $user_id ), $tenant_id );
 		return true;
 	}
 
@@ -162,9 +166,9 @@ final class ChatService {
 		$out   = array();
 		foreach ( self::present( is_array( $rows ) ? $rows : array(), get_current_user_id(), true, $tenant_id ) as $i => $shown ) {
 			$row                 = $rows[ $i ];
-			$match               = self::match_of_thread( (int) $row['thread_id'], $tenant_id );
-			$shown['match_id']   = null === $match ? 0 : (int) $match['id'];
-			$shown['match_code'] = null === $match ? '' : (string) $match['code'];
+			$fixture             = self::match_of_thread( (int) $row['thread_id'], $tenant_id );
+			$shown['match_id']   = null === $fixture ? 0 : (int) $fixture['id'];
+			$shown['match_code'] = null === $fixture ? '' : (string) $fixture['code'];
 			$out[]               = $shown;
 		}
 		return $out;
@@ -327,9 +331,9 @@ final class ChatService {
 	private static function match_of_thread( int $thread_id, int $tenant_id ): ?array {
 		global $wpdb;
 
-		$table = Schema::table( 'threads' );
-		$match = $wpdb->get_var( $wpdb->prepare( "SELECT context_id FROM {$table} WHERE id = %d AND context_type = 'match' AND tenant_id = %d", $thread_id, $tenant_id ) );
-		return null === $match ? null : MatchRepository::get( (int) $match, $tenant_id );
+		$table   = Schema::table( 'threads' );
+		$fixture = $wpdb->get_var( $wpdb->prepare( "SELECT context_id FROM {$table} WHERE id = %d AND context_type = 'match' AND tenant_id = %d", $thread_id, $tenant_id ) );
+		return null === $fixture ? null : MatchRepository::get( (int) $fixture, $tenant_id );
 	}
 
 	/**

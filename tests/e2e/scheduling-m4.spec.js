@@ -92,6 +92,11 @@ test.afterAll( async () => {
 } );
 
 test( 'the round opening job activates every open fixture once and tells both teams', async () => {
+	// Dates cannot be proposed before the round opens (the day before here).
+	await clock( '2027-04-25 12:00:00' );
+	const early = await probe( 'propose', { id: String( S.m.m10 ), user: String( S.t[ 13 ].users.captain ), slots: '2027-05-01 10:00,2027-05-08 10:00,2027-05-05 10:00', course: String( S.seed.course ) } );
+	expect( early.code ).toBe( 'cgc_round_not_open' );
+	await clock( '2027-04-26 08:00:00' );
 	const first = await probe( 'sweep' );
 	// The sweep is site-wide: other specs' published groups may open too, so at least this group's 8 open fixtures.
 	expect( first.rounds ).toBeGreaterThanOrEqual( 8 );
@@ -255,10 +260,16 @@ test( 'engagement before the deadline: proposals for the forfeit cases and a sus
 	const accepted = await probe( 'svc', { call: 'accept', id: String( S.m.m9 ), user: users( 12 ), proposal: String( open.id ), slot: '0' } );
 	expect( accepted.code ).toBe( 'ok' );
 	expect( ( await state( S.m.m9 ) ).match.scheduled_at ).toBe( '2027-05-08 10:00:00' );
+	// Play cannot be suspended before the tee time.
+	const tooEarly = await probe( 'svc', { call: 'suspend', id: String( S.m.m9 ), user: users( 11 ), hole: '12', score: 'A 1 up' } );
+	expect( tooEarly.code ).toBe( 'cgc_not_started' );
 	await clock( '2027-05-08 14:00:00' );
 	const suspended = await probe( 'svc', { call: 'suspend', id: String( S.m.m9 ), user: users( 11 ), hole: '12', score: 'A 1 up' } );
 	expect( suspended.result.resume_by ).toBe( '2027-05-15 14:00:00' );
 	expect( ( await state( S.m.m9 ) ).match.status ).toBe( 'suspended' );
+
+	// M10: t13 proposed nothing and then left the championship; t14 must not lose a walkover to it, or draw a double forfeit.
+	await probe( 'withdraw', { team: String( S.t[ 13 ].team ) } );
 } );
 
 test( 'the deadline reminders go out at 14 days, 72 hours and 24 hours, once each', async () => {
@@ -344,8 +355,10 @@ test( 'the deadline applies the forfeit policy: walkover, double forfeit, and a 
 	expect( m5.match.result_method ).toBe( 'walkover' );
 	expect( m5.match.winner_team_id ).toBe( String( S.t[ 7 ].team ) );
 
-	// Nobody engaged although both were reminded and escalated: double forfeit.
-	expect( ( await state( S.m.m10 ) ).match.result_method ).toBe( 'double_forfeit' );
+	// One team left before the deadline: the other moves on by walkover, even though nobody engaged.
+	const m10 = await state( S.m.m10 );
+	expect( m10.match.result_method ).toBe( 'walkover' );
+	expect( m10.match.winner_team_id ).toBe( String( S.t[ 14 ].team ) );
 
 	// Running the sweep again changes nothing.
 	const again = await probe( 'sweep' );

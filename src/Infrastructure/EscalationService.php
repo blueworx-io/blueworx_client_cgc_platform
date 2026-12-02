@@ -55,14 +55,14 @@ final class EscalationService {
 			$result = MatchTransaction::run(
 				$tenant_id,
 				static function () use ( $id, $round, $tenant_id ): bool|WP_Error {
-					$match = MatchRepository::get( (int) $id, $tenant_id );
-					if ( null === $match || MatchRepository::OPEN !== $match['status'] || array() !== MatchRepository::events( (int) $id, 'activated', $tenant_id ) ) {
+					$fixture = MatchRepository::get( (int) $id, $tenant_id );
+					if ( null === $fixture || MatchRepository::OPEN !== $fixture['status'] || array() !== MatchRepository::events( (int) $id, 'activated', $tenant_id ) ) {
 						return false;
 					}
 					if ( false === MatchRepository::add_event( (int) $id, 'activated', 0, 0, array( 'at' => (string) $round['opens_at'] ), $tenant_id ) ) {
 						return MatchTransaction::db_error();
 					}
-					foreach ( array( (int) $match['team_a_id'], (int) $match['team_b_id'] ) as $team ) {
+					foreach ( array( (int) $fixture['team_a_id'], (int) $fixture['team_b_id'] ) as $team ) {
 						NotificationService::team(
 							$team,
 							'match.round_open',
@@ -70,9 +70,9 @@ final class EscalationService {
 							sprintf(
 								/* translators: 1: match code, 2: opponent, 3: deadline (UTC). */
 								__( 'Match %1$s against %2$s must be played by %3$s UTC. Propose at least 3 dates, 2 on separate weekends.', 'cgc' ),
-								(string) $match['code'],
-								MatchRepository::team_name( MatchRepository::opponent( $match, $team ) ),
-								(string) $match['deadline_at']
+								(string) $fixture['code'],
+								MatchRepository::team_name( MatchRepository::opponent( $fixture, $team ) ),
+								(string) $fixture['deadline_at']
 							),
 							(int) $id,
 							array(),
@@ -108,8 +108,8 @@ final class EscalationService {
 		$ran = MatchTransaction::run(
 			$tenant_id,
 			static function () use ( $match_id, $tenant_id ): array|WP_Error {
-				$match = MatchRepository::get( $match_id, $tenant_id );
-				if ( null === $match || ! in_array( (string) $match['status'], array( MatchRepository::OPEN, MatchRepository::PROPOSING ), true ) || empty( $match['team_a_id'] ) || empty( $match['team_b_id'] ) ) {
+				$fixture = MatchRepository::get( $match_id, $tenant_id );
+				if ( null === $fixture || ! in_array( (string) $fixture['status'], array( MatchRepository::OPEN, MatchRepository::PROPOSING ), true ) || empty( $fixture['team_a_id'] ) || empty( $fixture['team_b_id'] ) ) {
 					return array();
 				}
 				$base = self::base( $match_id, $tenant_id );
@@ -138,7 +138,7 @@ final class EscalationService {
 					) ) {
 						return MatchTransaction::db_error();
 					}
-					self::notify_step( $match, $step, $tenant_id );
+					self::notify_step( $fixture, $step, $tenant_id );
 					if ( Escalation::STEP_ADMIN === $step ) {
 						AuditLogger::log( 'match.escalated', 'match', $match_id, 'No answer after three escalation steps: flagged for the organiser.', null, array( 'base' => $key ), $tenant_id );
 					}
@@ -159,8 +159,8 @@ final class EscalationService {
 	 * @param int $tenant_id Tenant.
 	 */
 	public static function next_step_due( int $match_id, int $tenant_id = 1 ): ?\DateTimeImmutable {
-		$match = MatchRepository::get( $match_id, $tenant_id );
-		$base  = null === $match || ! in_array( (string) $match['status'], array( MatchRepository::OPEN, MatchRepository::PROPOSING ), true ) ? null : self::base( $match_id, $tenant_id );
+		$fixture = MatchRepository::get( $match_id, $tenant_id );
+		$base    = null === $fixture || ! in_array( (string) $fixture['status'], array( MatchRepository::OPEN, MatchRepository::PROPOSING ), true ) ? null : self::base( $match_id, $tenant_id );
 		if ( null === $base ) {
 			return null;
 		}
@@ -188,9 +188,9 @@ final class EscalationService {
 		$sent = MatchTransaction::run(
 			$tenant_id,
 			static function () use ( $match_id, $tenant_id ): array|WP_Error {
-				$match    = MatchRepository::get( $match_id, $tenant_id );
-				$deadline = null === $match ? null : MatchRepository::time( (string) $match['deadline_at'] );
-				if ( null === $match || null === $deadline || ! in_array( (string) $match['status'], MatchRepository::ARRANGING, true ) || empty( $match['team_a_id'] ) || empty( $match['team_b_id'] ) ) {
+				$fixture  = MatchRepository::get( $match_id, $tenant_id );
+				$deadline = null === $fixture ? null : MatchRepository::time( (string) $fixture['deadline_at'] );
+				if ( null === $fixture || null === $deadline || ! in_array( (string) $fixture['status'], MatchRepository::ARRANGING, true ) || empty( $fixture['team_a_id'] ) || empty( $fixture['team_b_id'] ) ) {
 					return array();
 				}
 				$already = array();
@@ -207,7 +207,7 @@ final class EscalationService {
 						'72h' => __( '72 hours', 'cgc' ),
 						'24h' => __( '24 hours', 'cgc' ),
 					);
-					foreach ( array( (int) $match['team_a_id'], (int) $match['team_b_id'] ) as $team ) {
+					foreach ( array( (int) $fixture['team_a_id'], (int) $fixture['team_b_id'] ) as $team ) {
 						NotificationService::team(
 							$team,
 							'match.reminder',
@@ -215,9 +215,9 @@ final class EscalationService {
 							sprintf(
 								/* translators: 1: match code, 2: time left, 3: deadline (UTC). */
 								__( 'Match %1$s has %2$s left. It must be played by %3$s UTC or it can be forfeited.', 'cgc' ),
-								(string) $match['code'],
+								(string) $fixture['code'],
 								$text[ $offset ] ?? $offset,
-								(string) $match['deadline_at']
+								(string) $fixture['deadline_at']
 							),
 							$match_id,
 							array(),
@@ -239,9 +239,9 @@ final class EscalationService {
 	 * @return array<int, string>
 	 */
 	private static function reminders_pending( int $match_id, int $tenant_id ): array {
-		$match    = MatchRepository::get( $match_id, $tenant_id );
-		$deadline = null === $match ? null : MatchRepository::time( (string) $match['deadline_at'] );
-		if ( null === $match || null === $deadline || ! in_array( (string) $match['status'], MatchRepository::ARRANGING, true ) ) {
+		$fixture  = MatchRepository::get( $match_id, $tenant_id );
+		$deadline = null === $fixture ? null : MatchRepository::time( (string) $fixture['deadline_at'] );
+		if ( null === $fixture || null === $deadline || ! in_array( (string) $fixture['status'], MatchRepository::ARRANGING, true ) ) {
 			return array();
 		}
 		$already = array();
@@ -257,7 +257,7 @@ final class EscalationService {
 	 * @param int $match_id  Match.
 	 * @param int $tenant_id Tenant.
 	 */
-	private static function base( int $match_id, int $tenant_id ): ?\DateTimeImmutable {
+	public static function base( int $match_id, int $tenant_id = 1 ): ?\DateTimeImmutable {
 		$base = null;
 		foreach ( MatchRepository::events( $match_id, 'activated', $tenant_id ) as $event ) {
 			$at   = MatchRepository::time( (string) ( $event['payload']['at'] ?? '' ) );
@@ -273,27 +273,27 @@ final class EscalationService {
 	/**
 	 * Sends one escalation step to the team that has to answer (both teams when nobody proposed yet).
 	 *
-	 * @param array<string, mixed> $match     Match row.
+	 * @param array<string, mixed> $fixture     Match row.
 	 * @param int                  $step      1 to 3.
 	 * @param int                  $tenant_id Tenant.
 	 */
-	private static function notify_step( array $match, int $step, int $tenant_id ): void {
+	private static function notify_step( array $fixture, int $step, int $tenant_id ): void {
 		global $wpdb;
 
-		$waiting = array( (int) $match['team_a_id'], (int) $match['team_b_id'] );
+		$waiting = array( (int) $fixture['team_a_id'], (int) $fixture['team_b_id'] );
 		$table   = Schema::table( 'match_proposals' );
-		$open    = $wpdb->get_var( $wpdb->prepare( "SELECT team_id FROM {$table} WHERE match_id = %d AND tenant_id = %d AND status = 'open' ORDER BY id DESC LIMIT 1", (int) $match['id'], $tenant_id ) );
+		$open    = $wpdb->get_var( $wpdb->prepare( "SELECT team_id FROM {$table} WHERE match_id = %d AND tenant_id = %d AND status = 'open' ORDER BY id DESC LIMIT 1", (int) $fixture['id'], $tenant_id ) );
 		if ( null !== $open ) {
-			$waiting = array( MatchRepository::opponent( $match, (int) $open ) );
+			$waiting = array( MatchRepository::opponent( $fixture, (int) $open ) );
 		}
 		foreach ( $waiting as $team ) {
-			$other = MatchRepository::opponent( $match, $team );
+			$other = MatchRepository::opponent( $fixture, $team );
 			if ( Escalation::STEP_REMINDER === $step ) {
 				$subject = __( 'Your opponent is waiting to hear from you', 'cgc' );
 				$message = sprintf(
 					/* translators: 1: match code, 2: opponent. */
 					__( 'Match %1$s against %2$s still has no agreed date. Reply in the match chat or propose dates.', 'cgc' ),
-					(string) $match['code'],
+					(string) $fixture['code'],
 					MatchRepository::team_name( $other )
 				);
 			} elseif ( Escalation::STEP_CALL === $step ) {
@@ -301,7 +301,7 @@ final class EscalationService {
 				$message = sprintf(
 					/* translators: 1: match code, 2: opponent, 3: their contact. */
 					__( 'Match %1$s still has no agreed date. Please call or text %2$s: %3$s', 'cgc' ),
-					(string) $match['code'],
+					(string) $fixture['code'],
 					MatchRepository::team_name( $other ),
 					self::contact( $other, $tenant_id )
 				);
@@ -310,10 +310,10 @@ final class EscalationService {
 				$message = sprintf(
 					/* translators: %s: match code. */
 					__( 'Match %s still has no agreed date after three reminders. The organiser has been told and may step in. A match nobody arranges can be forfeited.', 'cgc' ),
-					(string) $match['code']
+					(string) $fixture['code']
 				);
 			}
-			NotificationService::team( $team, 'match.escalation_' . $step, $subject, $message, (int) $match['id'], array( 'step' => $step ), $tenant_id );
+			NotificationService::team( $team, 'match.escalation_' . $step, $subject, $message, (int) $fixture['id'], array( 'step' => $step ), $tenant_id );
 		}
 	}
 

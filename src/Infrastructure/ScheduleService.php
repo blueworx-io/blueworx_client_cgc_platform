@@ -40,12 +40,12 @@ final class ScheduleService {
 			static function () use ( $match_id, $user_id, $reason, $emergency, $tenant_id ): array|WP_Error {
 				global $wpdb;
 
-				$match = self::match_for( $match_id, $user_id, $tenant_id, array( MatchRepository::AGREED ) );
-				if ( is_wp_error( $match ) ) {
-					return $match;
+				$fixture = self::match_for( $match_id, $user_id, $tenant_id, array( MatchRepository::AGREED ) );
+				if ( is_wp_error( $fixture ) ) {
+					return $fixture;
 				}
-				$team = (int) $match['acting_team'];
-				$tee  = MatchRepository::time( (string) $match['scheduled_at'] );
+				$team = (int) $fixture['acting_team'];
+				$tee  = MatchRepository::time( (string) $fixture['scheduled_at'] );
 				if ( null === $tee || $tee <= Clock::now() ) {
 					return new WP_Error( 'cgc_past_tee_time', __( 'The tee time has passed. Tell the organiser if the match was not played.', 'cgc' ) );
 				}
@@ -67,23 +67,23 @@ final class ScheduleService {
 					'reason'    => $reason,
 					'emergency' => $emergency,
 					'late'      => $late,
-					'tee_time'  => (string) $match['scheduled_at'],
+					'tee_time'  => (string) $fixture['scheduled_at'],
 				);
 				if ( false === $ok
 					|| false === MatchRepository::add_event( $match_id, 'cancelled', $team, $user_id, $payload, $tenant_id )
 					|| ( $late && false === MatchRepository::add_event( $match_id, 'late_cancel', $team, $user_id, $payload, $tenant_id ) )
-					|| false === AuditLogger::log( $late ? 'match.late_cancel' : 'match.cancel', 'match', $match_id, $reason, array( 'scheduled_at' => $match['scheduled_at'] ), $payload, $tenant_id ) ) {
+					|| false === AuditLogger::log( $late ? 'match.late_cancel' : 'match.cancel', 'match', $match_id, $reason, array( 'scheduled_at' => $fixture['scheduled_at'] ), $payload, $tenant_id ) ) {
 					return MatchTransaction::db_error();
 				}
 				NotificationService::team(
-					MatchRepository::opponent( $match, $team ),
+					MatchRepository::opponent( $fixture, $team ),
 					'match.cancelled',
 					__( 'Your match was cancelled', 'cgc' ),
 					sprintf(
 						/* translators: 1: team name, 2: match code, 3: reason. */
 						__( '%1$s cancelled the arranged date for match %2$s: %3$s. Propose new dates.', 'cgc' ),
 						MatchRepository::team_name( $team ),
-						(string) $match['code'],
+						(string) $fixture['code'],
 						$reason
 					),
 					$match_id,
@@ -116,12 +116,16 @@ final class ScheduleService {
 			static function () use ( $match_id, $user_id, $hole, $score, $tenant_id ): array|WP_Error {
 				global $wpdb;
 
-				$match = self::match_for( $match_id, $user_id, $tenant_id, array( MatchRepository::AGREED ) );
-				if ( is_wp_error( $match ) ) {
-					return $match;
+				$fixture = self::match_for( $match_id, $user_id, $tenant_id, array( MatchRepository::AGREED ) );
+				if ( is_wp_error( $fixture ) ) {
+					return $fixture;
 				}
-				$now       = Clock::now();
-				$resume_by = CancellationRules::resume_by( $now, MatchRepository::time( (string) $match['deadline_at'] ) );
+				$now      = Clock::now();
+				$tee_time = MatchRepository::time( (string) $fixture['scheduled_at'] );
+				if ( null === $tee_time || $tee_time > $now ) {
+					return new WP_Error( 'cgc_not_started', __( 'Play can only be suspended once the tee time has arrived. Cancel the date instead if you cannot play.', 'cgc' ) );
+				}
+				$resume_by = CancellationRules::resume_by( $now, MatchRepository::time( (string) $fixture['deadline_at'] ) );
 				$ok        = $wpdb->update(
 					Schema::table( 'matches' ),
 					array(
@@ -139,12 +143,12 @@ final class ScheduleService {
 					'resume_by' => $resume_by->format( 'Y-m-d H:i:s' ),
 				);
 				if ( false === $ok
-					|| false === MatchRepository::add_event( $match_id, 'suspended', (int) $match['acting_team'], $user_id, $payload, $tenant_id )
+					|| false === MatchRepository::add_event( $match_id, 'suspended', (int) $fixture['acting_team'], $user_id, $payload, $tenant_id )
 					|| false === AuditLogger::log( 'match.suspend', 'match', $match_id, 'Play suspended on hole ' . $hole . ': ' . $score, array( 'status' => MatchRepository::AGREED ), $payload, $tenant_id ) ) {
 					return MatchTransaction::db_error();
 				}
 				NotificationService::team(
-					MatchRepository::opponent( $match, (int) $match['acting_team'] ),
+					MatchRepository::opponent( $fixture, (int) $fixture['acting_team'] ),
 					'match.suspended',
 					__( 'Your match was suspended', 'cgc' ),
 					sprintf(
@@ -178,9 +182,9 @@ final class ScheduleService {
 			static function () use ( $match_id, $user_id, $tenant_id ): bool|WP_Error {
 				global $wpdb;
 
-				$match = self::match_for( $match_id, $user_id, $tenant_id, array( MatchRepository::SUSPENDED ) );
-				if ( is_wp_error( $match ) ) {
-					return $match;
+				$fixture = self::match_for( $match_id, $user_id, $tenant_id, array( MatchRepository::SUSPENDED ) );
+				if ( is_wp_error( $fixture ) ) {
+					return $fixture;
 				}
 				$last = null;
 				foreach ( MatchRepository::events( $match_id, 'suspended', $tenant_id ) as $event ) {
@@ -201,7 +205,7 @@ final class ScheduleService {
 						'tenant_id' => $tenant_id,
 					)
 				);
-				if ( false === $ok || false === MatchRepository::add_event( $match_id, 'resumed', (int) $match['acting_team'], $user_id, array(), $tenant_id ) ) {
+				if ( false === $ok || false === MatchRepository::add_event( $match_id, 'resumed', (int) $fixture['acting_team'], $user_id, array(), $tenant_id ) ) {
 					return MatchTransaction::db_error();
 				}
 				do_action( 'cgc_match_changed', $match_id, $tenant_id );
@@ -223,11 +227,11 @@ final class ScheduleService {
 		return MatchTransaction::run(
 			$tenant_id,
 			static function () use ( $match_id, $user_id, $player_ids, $tenant_id ): bool|WP_Error {
-				$match = self::match_for( $match_id, $user_id, $tenant_id, MatchRepository::ARRANGING );
-				if ( is_wp_error( $match ) ) {
-					return $match;
+				$fixture = self::match_for( $match_id, $user_id, $tenant_id, MatchRepository::ARRANGING );
+				if ( is_wp_error( $fixture ) ) {
+					return $fixture;
 				}
-				$team       = (int) $match['acting_team'];
+				$team       = (int) $fixture['acting_team'];
 				$roles      = self::roles( $team, $tenant_id );
 				$tournament = TeamRepository::get( $team, $tenant_id );
 				$tournament = null === $tournament ? null : TournamentRepository::get( (int) $tournament['tournament_id'], $tenant_id );
@@ -301,18 +305,18 @@ final class ScheduleService {
 	 * @return array<string, mixed>|WP_Error The match row plus "acting_team".
 	 */
 	private static function match_for( int $match_id, int $user_id, int $tenant_id, array $statuses ): array|WP_Error {
-		$match = MatchRepository::get( $match_id, $tenant_id );
-		if ( null === $match || empty( $match['team_a_id'] ) || empty( $match['team_b_id'] ) ) {
+		$fixture = MatchRepository::get( $match_id, $tenant_id );
+		if ( null === $fixture || empty( $fixture['team_a_id'] ) || empty( $fixture['team_b_id'] ) ) {
 			return new WP_Error( 'cgc_no_match', __( 'That match does not exist yet.', 'cgc' ) );
 		}
-		$team = MatchRepository::team_of_user( $match, $user_id, true, $tenant_id );
+		$team = MatchRepository::team_of_user( $fixture, $user_id, true, $tenant_id );
 		if ( $team <= 0 ) {
 			return new WP_Error( 'cgc_not_your_match', __( 'Only the captain or the second player of one of the two teams can do that.', 'cgc' ) );
 		}
-		if ( ! in_array( (string) $match['status'], $statuses, true ) ) {
+		if ( ! in_array( (string) $fixture['status'], $statuses, true ) ) {
 			return new WP_Error( 'cgc_wrong_status', __( 'That is not possible at this stage of the match.', 'cgc' ) );
 		}
-		$match['acting_team'] = $team;
-		return $match;
+		$fixture['acting_team'] = $team;
+		return $fixture;
 	}
 }

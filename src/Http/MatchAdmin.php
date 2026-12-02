@@ -10,15 +10,13 @@ declare(strict_types=1);
 namespace CGC\Championship\Http;
 
 use CGC\Championship\Infrastructure\ChatService;
+use CGC\Championship\Infrastructure\CourseRepository;
 use CGC\Championship\Infrastructure\DeadlineService;
+use CGC\Championship\Infrastructure\MatchQueries;
 use CGC\Championship\Infrastructure\MatchRepository;
 use CGC\Championship\Infrastructure\ProposalService;
-use CGC\Championship\Infrastructure\Schema;
 use CGC\Championship\Settings;
 use WP_Error;
-
-// Table names come from Schema::table(), never from input.
-// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
 /**
  * The organiser's match screens, built from the shared blueworx-admin-design system. Every action posts to
@@ -57,8 +55,6 @@ final class MatchAdmin {
 		if ( ! current_user_can( 'cgc_manage_tournament' ) ) {
 			wp_die( esc_html__( 'You do not have permission to see this page.', 'cgc' ), '', array( 'response' => 403 ) );
 		}
-		global $wpdb;
-
 		Admin::open( __( 'Matches', 'cgc' ), __( 'Matches that need an organiser, and where every match stands.', 'cgc' ) );
 		$queue = DeadlineService::queue();
 
@@ -67,14 +63,14 @@ final class MatchAdmin {
 			Admin::empty_state( __( 'Nothing waiting', 'cgc' ), __( 'Coin tosses, late cancellations and overdue suspended matches appear here.', 'cgc' ) );
 		} else {
 			echo '<div class="bw-tablescroll"><table class="bw-table" data-cgc-queue><thead><tr><th>' . esc_html__( 'Match', 'cgc' ) . '</th><th>' . esc_html__( 'Why', 'cgc' ) . '</th><th>' . esc_html__( 'Decision', 'cgc' ) . '</th></tr></thead><tbody>';
-			foreach ( $queue as $match ) {
-				echo '<tr data-match="' . esc_attr( (string) $match['id'] ) . '"><td><strong>' . esc_html( (string) $match['code'] ) . '</strong><span class="bw-table__sub">' . esc_html( (string) $match['team_a_name'] . ' v ' . (string) $match['team_b_name'] ) . '</span></td><td>';
-				foreach ( $match['reasons'] as $text ) {
+			foreach ( $queue as $fixture ) {
+				echo '<tr data-match="' . esc_attr( (string) $fixture['id'] ) . '"><td><strong>' . esc_html( (string) $fixture['code'] ) . '</strong><span class="bw-table__sub">' . esc_html( (string) $fixture['team_a_name'] . ' v ' . (string) $fixture['team_b_name'] ) . '</span></td><td>';
+				foreach ( $fixture['reasons'] as $text ) {
 					echo '<p>' . esc_html( (string) $text ) . '</p>';
 				}
 				echo '</td><td>';
-				foreach ( array_keys( $match['reasons'] ) as $code ) {
-					self::decision_form( (int) $match['id'], (string) $code );
+				foreach ( array_keys( $fixture['reasons'] ) as $code ) {
+					self::decision_form( (int) $fixture['id'], (string) $code, (int) ( $fixture['late_event_id'] ?? 0 ) );
 				}
 				echo '</td></tr>';
 			}
@@ -94,8 +90,7 @@ final class MatchAdmin {
 		echo '</select></span></div></div><p><button type="submit" class="bw-btn bw-btn--primary">' . esc_html__( 'Save', 'cgc' ) . '</button></p></form>';
 		echo '</div></section>';
 
-		$table = Schema::table( 'matches' );
-		$rows  = $wpdb->get_results( "SELECT * FROM {$table} WHERE team_a_id IS NOT NULL AND team_b_id IS NOT NULL AND status NOT IN ( 'draft', 'bye' ) ORDER BY deadline_at ASC, id ASC LIMIT 200", ARRAY_A );
+		$rows = MatchQueries::for_admin( 200 );
 		echo '<section class="bw-card bw-card--flush"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'All matches', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
 		if ( ! is_array( $rows ) || array() === $rows ) {
 			Admin::empty_state( __( 'No matches yet', 'cgc' ), __( 'Matches appear here when a draw is published and both teams are known.', 'cgc' ) );
@@ -106,8 +101,8 @@ final class MatchAdmin {
 			}
 			echo '</tr></thead><tbody>';
 			foreach ( $rows as $row ) {
-				$match = MatchRepository::with_names( $row );
-				echo '<tr><td>' . esc_html( (string) $match['code'] ) . '</td><td>' . esc_html( (string) $match['team_a_name'] . ' v ' . (string) $match['team_b_name'] ) . '</td><td><span class="bw-badge bw-badge--neutral">' . esc_html( self::status_label( $match ) ) . '</span></td><td>' . esc_html( empty( $match['scheduled_at'] ) ? '-' : Admin::date( (string) $match['scheduled_at'] ) ) . '</td><td>' . esc_html( empty( $match['deadline_at'] ) ? '-' : Admin::date( (string) $match['deadline_at'] ) ) . '</td><td>' . esc_html( (string) count( ProposalService::history( (int) $match['id'] ) ) ) . '</td></tr>';
+				$fixture = MatchRepository::with_names( $row );
+				echo '<tr><td>' . esc_html( (string) $fixture['code'] ) . '</td><td>' . esc_html( (string) $fixture['team_a_name'] . ' v ' . (string) $fixture['team_b_name'] ) . '</td><td><span class="bw-badge bw-badge--neutral">' . esc_html( self::status_label( $fixture ) ) . '</span></td><td>' . esc_html( empty( $fixture['scheduled_at'] ) ? '-' : Admin::date( (string) $fixture['scheduled_at'] ) ) . '</td><td>' . esc_html( empty( $fixture['deadline_at'] ) ? '-' : Admin::date( (string) $fixture['deadline_at'] ) ) . '</td><td>' . esc_html( (string) count( ProposalService::history( (int) $fixture['id'] ) ) ) . '</td></tr>';
 			}
 			echo '</tbody></table></div>';
 		}
@@ -154,7 +149,7 @@ final class MatchAdmin {
 	public static function handle_coin_toss(): void {
 		self::guard( 'cgc_match_coin_toss', 'cgc_override_results' );
 		$play_on = self::post_text( 'play_on' );
-		$result  = DeadlineService::coin_toss( self::post_int( 'match_id' ), '', null, '' === $play_on ? '' : str_replace( 'T', ' ', $play_on ) . ':00' );
+		$result  = DeadlineService::coin_toss( self::post_int( 'match_id' ), '', null, '' === $play_on ? '' : str_replace( 'T', ' ', $play_on ) . ':00', self::post_int( 'course_id' ) );
 		Admin::back(
 			self::MATCHES,
 			is_wp_error( $result ) ? $result : true,
@@ -171,7 +166,7 @@ final class MatchAdmin {
 	 */
 	public static function handle_late_decide(): void {
 		self::guard( 'cgc_match_late_decide', 'cgc_override_results' );
-		$result = DeadlineService::decide_late_cancel( self::post_int( 'match_id' ), self::post_text( 'decision' ), self::post_text( 'reason' ) );
+		$result = DeadlineService::decide_late_cancel( self::post_int( 'match_id' ), self::post_int( 'event_id' ), self::post_text( 'decision' ), self::post_text( 'reason' ) );
 		Admin::back( self::MATCHES, $result, __( 'Decision saved.', 'cgc' ) );
 	}
 
@@ -207,8 +202,9 @@ final class MatchAdmin {
 	 *
 	 * @param int    $match_id Match.
 	 * @param string $code     Reason code from DeadlineService::open_flags().
+	 * @param int    $event_id The late cancellation being decided (late_cancel only).
 	 */
-	private static function decision_form( int $match_id, string $code ): void {
+	private static function decision_form( int $match_id, string $code, int $event_id = 0 ): void {
 		$buttons = array(
 			'coin_toss'   => array( 'cgc_match_coin_toss', array( '' => __( 'Toss the coin', 'cgc' ) ), false ),
 			'late_cancel' => array(
@@ -238,6 +234,17 @@ final class MatchAdmin {
 		if ( 'coin_toss' === $code ) {
 			echo '<label class="screen-reader-text" for="cgc-play-on-' . esc_attr( (string) $match_id ) . '">' . esc_html__( 'Play on (only if no proposed date is still ahead)', 'cgc' ) . '</label><input type="datetime-local" class="bw-input bw-input--sm" id="cgc-play-on-' . esc_attr( (string) $match_id ) . '" name="play_on" title="' . esc_attr__( 'Play on (only used when the toss decides the date and no proposed date is still ahead)', 'cgc' ) . '"> ';
 		}
+		if ( 'coin_toss' === $code ) {
+			// Only used when the toss decides the date and the teams never chose a course.
+			echo '<span class="bw-select"><select class="bw-select__el" name="course_id" aria-label="' . esc_attr__( 'Course (only if the teams have not chosen one)', 'cgc' ) . '"><option value="">' . esc_html__( 'Course, if none chosen', 'cgc' ) . '</option>';
+			foreach ( CourseRepository::list_courses( 1, 1, 200 ) as $course ) {
+				echo '<option value="' . esc_attr( (string) $course['id'] ) . '">' . esc_html( (string) $course['name'] ) . '</option>';
+			}
+			echo '</select></span> ';
+		}
+		if ( 'late_cancel' === $code ) {
+			echo '<input type="hidden" name="event_id" value="' . esc_attr( (string) $event_id ) . '">';
+		}
 		if ( $needs_reason ) {
 			echo '<label class="screen-reader-text" for="cgc-reason-' . esc_attr( $code . $match_id ) . '">' . esc_html__( 'Reason', 'cgc' ) . '</label><input type="text" class="bw-input bw-input--sm" id="cgc-reason-' . esc_attr( $code . $match_id ) . '" name="reason" placeholder="' . esc_attr__( 'Reason', 'cgc' ) . '" required maxlength="500"> ';
 		}
@@ -250,9 +257,9 @@ final class MatchAdmin {
 	/**
 	 * Plain label for a match status.
 	 *
-	 * @param array<string, mixed> $match Match row.
+	 * @param array<string, mixed> $fixture Match row.
 	 */
-	public static function status_label( array $match ): string {
+	public static function status_label( array $fixture ): string {
 		$labels = array(
 			'open'           => __( 'Open: no dates yet', 'cgc' ),
 			'proposing'      => __( 'Dates being agreed', 'cgc' ),
@@ -261,7 +268,7 @@ final class MatchAdmin {
 			'awaiting_admin' => __( 'Waiting for the organiser', 'cgc' ),
 			'completed'      => __( 'Finished', 'cgc' ),
 		);
-		return $labels[ (string) $match['status'] ] ?? (string) $match['status'];
+		return $labels[ (string) $fixture['status'] ] ?? (string) $fixture['status'];
 	}
 
 	/**

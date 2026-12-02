@@ -836,6 +836,10 @@ add_action( 'init', function () {
 		}
 	} elseif ( 'proposal_id' === $mode ) {
 		$out = array( 'id' => (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}match_proposals WHERE match_id = %d AND status = 'open' ORDER BY id DESC LIMIT 1", absint( $_GET['id'] ?? 0 ) ) ) );
+	} elseif ( 'withdraw' === $mode ) {
+		// A team that left (a refund) after proposing dates: the deadline must not reward it.
+		\CGC\Championship\Infrastructure\TeamRepository::withdraw( absint( $_GET['team'] ?? 0 ) );
+		$out = array( 'withdrawn' => true );
 	} elseif ( 'escalate' === $mode ) {
 		$out = array( 'steps' => \CGC\Championship\Infrastructure\EscalationService::escalate( absint( $_GET['id'] ?? 0 ) ) );
 	} elseif ( 'remind' === $mode ) {

@@ -111,28 +111,21 @@ final class PortalMatches {
 	}
 
 	/**
-	 * Chat poll (every 30 seconds from the page): returns the HTML of the messages after the last one the page has.
+	 * Chat poll (every 30 seconds from the page): returns the HTML of the whole chat as it is now, so a message
+	 * an organiser has hidden or a player has flagged changes on screen too, not only new messages.
 	 */
 	public static function poll(): void {
 		check_ajax_referer( 'cgc_chat_poll', 'nonce' );
 		$match_id = isset( $_GET['match'] ) ? absint( $_GET['match'] ) : 0;
-		$after    = isset( $_GET['after'] ) ? absint( $_GET['after'] ) : 0;
-		$messages = ChatService::messages( $match_id, get_current_user_id(), $after );
+		$messages = ChatService::messages( $match_id, get_current_user_id() );
 		if ( is_wp_error( $messages ) ) {
 			wp_send_json_error( array( 'message' => $messages->get_error_message() ), 403 );
 		}
-		$last = $after;
 		$html = '';
 		foreach ( $messages as $message ) {
-			$last  = max( $last, $message['id'] );
 			$html .= self::message_html( $message, $match_id );
 		}
-		wp_send_json_success(
-			array(
-				'html' => $html,
-				'last' => $last,
-			)
-		);
+		wp_send_json_success( array( 'html' => $html ) );
 	}
 
 	/**
@@ -153,11 +146,11 @@ final class PortalMatches {
 			echo '<p class="cgc-portal__help">' . esc_html__( 'Your matches appear here once the draw is published.', 'cgc' ) . '</p>';
 		}
 		echo '<ul class="cgc-portal__members" data-cgc-matches>';
-		foreach ( $matches as $match ) {
-			$url = Portal::url( array( 'cgc_match' => (string) $match['id'] ) ) . '#cgc-match';
-			echo '<li><a href="' . esc_url( $url ) . '">' . esc_html( (string) $match['code'] ) . '</a> ' . esc_html( (string) $match['team_a_name'] . ' v ' . (string) $match['team_b_name'] ) . ' <span class="cgc-portal__badge">' . esc_html( MatchAdmin::status_label( $match ) ) . '</span> <span class="cgc-portal__help">' . esc_html(
+		foreach ( $matches as $fixture ) {
+			$url = Portal::url( array( 'cgc_match' => (string) $fixture['id'] ) ) . '#cgc-match';
+			echo '<li><a href="' . esc_url( $url ) . '">' . esc_html( (string) $fixture['code'] ) . '</a> ' . esc_html( (string) $fixture['team_a_name'] . ' v ' . (string) $fixture['team_b_name'] ) . ' <span class="cgc-portal__badge">' . esc_html( MatchAdmin::status_label( $fixture ) ) . '</span> <span class="cgc-portal__help">' . esc_html(
 				/* translators: %s: deadline date. */
-				sprintf( __( 'Play by %s', 'cgc' ), empty( $match['deadline_at'] ) ? '-' : Admin::date( (string) $match['deadline_at'] ) )
+				sprintf( __( 'Play by %s', 'cgc' ), empty( $fixture['deadline_at'] ) ? '-' : Admin::date_long( (string) $fixture['deadline_at'] ) )
 			) . '</span></li>';
 		}
 		echo '</ul>';
@@ -191,46 +184,46 @@ final class PortalMatches {
 	 * @param int $player_id The signed-in player.
 	 */
 	private static function detail( int $match_id, int $player_id ): void {
-		$match = MatchRepository::get( $match_id );
-		$user  = get_current_user_id();
-		if ( null === $match || ! ChatService::can_use( $match, $user ) ) {
+		$fixture = MatchRepository::get( $match_id );
+		$user    = get_current_user_id();
+		if ( null === $fixture || ! ChatService::can_use( $fixture, $user ) ) {
 			echo '<p class="cgc-portal__notice cgc-portal__notice--error" role="alert">' . esc_html__( 'You are not on either team in that match.', 'cgc' ) . '</p>';
 			return;
 		}
-		$match  = MatchRepository::with_names( $match );
-		$core   = MatchRepository::team_of_user( $match, $user, true );
-		$member = MatchRepository::team_of_user( $match, $user, false );
-		$status = (string) $match['status'];
-		echo '<div id="cgc-match" data-match="' . esc_attr( (string) $match_id ) . '"><h4>' . esc_html( (string) $match['code'] ) . '</h4>';
-		echo '<p class="cgc-portal__meta">' . esc_html( (string) $match['team_a_name'] . ' v ' . (string) $match['team_b_name'] ) . ' &middot; <span data-cgc-status="' . esc_attr( $status ) . '">' . esc_html( MatchAdmin::status_label( $match ) ) . '</span></p>';
-		if ( ! empty( $match['scheduled_at'] ) ) {
+		$fixture = MatchRepository::with_names( $fixture );
+		$core    = MatchRepository::team_of_user( $fixture, $user, true );
+		$member  = MatchRepository::team_of_user( $fixture, $user, false );
+		$status  = (string) $fixture['status'];
+		echo '<div id="cgc-match" data-match="' . esc_attr( (string) $match_id ) . '"><h4>' . esc_html( (string) $fixture['code'] ) . '</h4>';
+		echo '<p class="cgc-portal__meta">' . esc_html( (string) $fixture['team_a_name'] . ' v ' . (string) $fixture['team_b_name'] ) . ' &middot; <span data-cgc-status="' . esc_attr( $status ) . '">' . esc_html( MatchAdmin::status_label( $fixture ) ) . '</span></p>';
+		if ( ! empty( $fixture['scheduled_at'] ) ) {
 			echo '<p>' . esc_html(
-				/* translators: 1: date and time (UTC), 2: course. */
-				sprintf( __( 'Played on %1$s UTC at %2$s.', 'cgc' ), Admin::date( (string) $match['scheduled_at'] ), '' === $match['course_name'] ? __( 'a course to be confirmed', 'cgc' ) : (string) $match['course_name'] )
+				/* translators: 1: date and time, 2: course. */
+				sprintf( __( 'Played on %1$s at %2$s.', 'cgc' ), Admin::date_long( (string) $fixture['scheduled_at'] ), '' === $fixture['course_name'] ? __( 'a course to be confirmed', 'cgc' ) : (string) $fixture['course_name'] )
 			) . '</p>';
 		}
 		echo '<p class="cgc-portal__help">' . esc_html(
-			/* translators: %s: deadline date and time (UTC). */
-			sprintf( __( 'The match must be played by %s UTC.', 'cgc' ), Admin::date( (string) $match['deadline_at'] ) )
+			/* translators: %s: deadline date and time. */
+			sprintf( __( 'The match must be played by %s.', 'cgc' ), Admin::date_long( (string) $fixture['deadline_at'] ) )
 		) . '</p>';
 
 		if ( $core > 0 ) {
 			if ( in_array( $status, array( MatchRepository::OPEN, MatchRepository::PROPOSING ), true ) ) {
-				self::proposal_forms( $match, $core );
+				self::proposal_forms( $fixture, $core );
 			}
 			if ( MatchRepository::AGREED === $status ) {
-				self::agreed_forms( $match );
+				self::agreed_forms( $fixture );
 			}
 			if ( MatchRepository::SUSPENDED === $status ) {
-				self::suspended_view( $match );
+				self::suspended_view( $fixture );
 			}
 			if ( in_array( $status, MatchRepository::ARRANGING, true ) ) {
-				self::lineup_form( $match, $core );
+				self::lineup_form( $fixture, $core );
 			}
 		}
 		if ( $member > 0 ) {
 			self::history( $match_id );
-			self::chat( $match, $user );
+			self::chat( $fixture, $user );
 		}
 		unset( $player_id );
 		echo '</div>';
@@ -239,13 +232,13 @@ final class PortalMatches {
 	/**
 	 * The proposal forms: respond to an open proposal, and propose dates.
 	 *
-	 * @param array<string, mixed> $match Match row with names.
+	 * @param array<string, mixed> $fixture Match row with names.
 	 * @param int                  $team  The signed-in person's team.
 	 */
-	private static function proposal_forms( array $match, int $team ): void {
-		$is_home = MatchRepository::home_team( $match ) === $team;
+	private static function proposal_forms( array $fixture, int $team ): void {
+		$is_home = MatchRepository::home_team( $fixture ) === $team;
 		$courses = CourseRepository::list_courses( 1, 1, 200 );
-		foreach ( ProposalService::history( (int) $match['id'] ) as $proposal ) {
+		foreach ( ProposalService::history( (int) $fixture['id'] ) as $proposal ) {
 			if ( ProposalService::OPEN !== $proposal['status'] || (int) $proposal['team_id'] === $team ) {
 				continue;
 			}
@@ -253,10 +246,10 @@ final class PortalMatches {
 				/* translators: %s: team name. */
 				sprintf( __( '%s proposed these dates:', 'cgc' ), (string) $proposal['team_name'] )
 			) . '</p>';
-			self::form_open( 'cgc_match_accept', (int) $match['id'] );
+			self::form_open( 'cgc_match_accept', (int) $fixture['id'] );
 			echo '<input type="hidden" name="proposal_id" value="' . esc_attr( (string) $proposal['id'] ) . '">';
 			foreach ( $proposal['slots'] as $i => $slot ) {
-				echo '<p><label><input type="radio" name="slot" value="' . esc_attr( (string) $i ) . '"' . ( 0 === $i ? ' checked' : '' ) . '> ' . esc_html( Admin::date( (string) $slot ) . ' UTC' ) . '</label></p>';
+				echo '<p><label><input type="radio" name="slot" value="' . esc_attr( (string) $i ) . '"' . ( 0 === $i ? ' checked' : '' ) . '> ' . esc_html( Admin::date_long( (string) $slot ) ) . '</label></p>';
 			}
 			if ( empty( $proposal['course_id'] ) ) {
 				if ( $is_home ) {
@@ -270,13 +263,13 @@ final class PortalMatches {
 				) . '</p>';
 			}
 			echo '<button type="submit" class="cgc-portal__button">' . esc_html__( 'Accept this date', 'cgc' ) . '</button></form>';
-			self::form_open( 'cgc_match_decline', (int) $match['id'] );
+			self::form_open( 'cgc_match_decline', (int) $fixture['id'] );
 			echo '<input type="hidden" name="proposal_id" value="' . esc_attr( (string) $proposal['id'] ) . '"><label>' . esc_html__( 'Why do these dates not work?', 'cgc' ) . ' <input type="text" name="reason" required maxlength="500"></label> <button type="submit" class="cgc-portal__button cgc-portal__button--secondary">' . esc_html__( 'Decline', 'cgc' ) . '</button></form></div>';
 		}
 
 		echo '<h5>' . esc_html__( 'Propose dates', 'cgc' ) . '</h5>';
 		echo '<p class="cgc-portal__help">' . esc_html__( 'Propose at least 3 dates, 2 of them on separate weekends (a Saturday or Sunday). If the other team has proposed dates, this counters them.', 'cgc' ) . '</p>';
-		self::form_open( 'cgc_match_propose', (int) $match['id'] );
+		self::form_open( 'cgc_match_propose', (int) $fixture['id'] );
 		for ( $i = 1; $i <= 4; $i++ ) {
 			echo '<p><label>' . esc_html(
 				/* translators: %d: date number. */
@@ -306,47 +299,47 @@ final class PortalMatches {
 	/**
 	 * Cancel and suspend forms for an arranged match.
 	 *
-	 * @param array<string, mixed> $match Match row.
+	 * @param array<string, mixed> $fixture Match row.
 	 */
-	private static function agreed_forms( array $match ): void {
+	private static function agreed_forms( array $fixture ): void {
 		echo '<h5>' . esc_html__( 'Cancel or suspend', 'cgc' ) . '</h5>';
 		echo '<p class="cgc-portal__help">' . esc_html__( 'Cancelling with less than 24 hours notice, without a valid emergency, may forfeit the match. The organiser decides.', 'cgc' ) . '</p>';
-		self::form_open( 'cgc_match_cancel', (int) $match['id'] );
+		self::form_open( 'cgc_match_cancel', (int) $fixture['id'] );
 		echo '<label>' . esc_html__( 'Reason', 'cgc' ) . ' <input type="text" name="reason" required maxlength="500"></label> <label><input type="checkbox" name="emergency" value="1"> ' . esc_html__( 'It is an emergency', 'cgc' ) . '</label> <button type="submit" class="cgc-portal__button cgc-portal__button--secondary">' . esc_html__( 'Cancel the match date', 'cgc' ) . '</button></form>';
-		self::form_open( 'cgc_match_suspend', (int) $match['id'] );
+		self::form_open( 'cgc_match_suspend', (int) $fixture['id'] );
 		echo '<label>' . esc_html__( 'Hole play stopped on', 'cgc' ) . ' <input type="number" name="hole" min="1" max="18" required></label> <label>' . esc_html__( 'Score at that point', 'cgc' ) . ' <input type="text" name="score" required maxlength="100"></label> <button type="submit" class="cgc-portal__button cgc-portal__button--secondary">' . esc_html__( 'Suspend play', 'cgc' ) . '</button></form>';
 	}
 
 	/**
 	 * A suspended match: where it stopped, and the resume button.
 	 *
-	 * @param array<string, mixed> $match Match row.
+	 * @param array<string, mixed> $fixture Match row.
 	 */
-	private static function suspended_view( array $match ): void {
+	private static function suspended_view( array $fixture ): void {
 		$last = null;
-		foreach ( MatchRepository::events( (int) $match['id'], 'suspended' ) as $event ) {
+		foreach ( MatchRepository::events( (int) $fixture['id'], 'suspended' ) as $event ) {
 			$last = $event;
 		}
 		if ( null !== $last ) {
 			echo '<p>' . esc_html(
-				/* translators: 1: hole, 2: score, 3: resume deadline (UTC). */
-				sprintf( __( 'Play stopped on hole %1$d (%2$s). Resume from there by %3$s UTC.', 'cgc' ), (int) ( $last['payload']['hole'] ?? 0 ), (string) ( $last['payload']['score'] ?? '' ), Admin::date( (string) ( $last['payload']['resume_by'] ?? '' ) ) )
+				/* translators: 1: hole, 2: score, 3: resume deadline. */
+				sprintf( __( 'Play stopped on hole %1$d (%2$s). Resume from there by %3$s.', 'cgc' ), (int) ( $last['payload']['hole'] ?? 0 ), (string) ( $last['payload']['score'] ?? '' ), Admin::date_long( (string) ( $last['payload']['resume_by'] ?? '' ) ) )
 			) . '</p>';
 		}
-		self::form_open( 'cgc_match_resume', (int) $match['id'] );
+		self::form_open( 'cgc_match_resume', (int) $fixture['id'] );
 		echo '<button type="submit" class="cgc-portal__button">' . esc_html__( 'Resume the match', 'cgc' ) . '</button></form>';
 	}
 
 	/**
 	 * Choose who plays. The captain or the second player must play.
 	 *
-	 * @param array<string, mixed> $match Match row.
+	 * @param array<string, mixed> $fixture Match row.
 	 * @param int                  $team  The signed-in person's team.
 	 */
-	private static function lineup_form( array $match, int $team ): void {
-		$chosen = ScheduleService::lineup( (int) $match['id'], $team );
+	private static function lineup_form( array $fixture, int $team ): void {
+		$chosen = ScheduleService::lineup( (int) $fixture['id'], $team );
 		echo '<h5>' . esc_html__( 'Lineup', 'cgc' ) . '</h5><p class="cgc-portal__help">' . esc_html__( 'The captain or the second player must play every match. Reserves can step in for the other place.', 'cgc' ) . '</p>';
-		self::form_open( 'cgc_match_lineup', (int) $match['id'] );
+		self::form_open( 'cgc_match_lineup', (int) $fixture['id'] );
 		foreach ( TeamRepository::members( $team, true ) as $member ) {
 			echo '<p><label><input type="checkbox" name="players[]" value="' . esc_attr( (string) $member['player_id'] ) . '"' . ( in_array( (int) $member['player_id'], $chosen, true ) ? ' checked' : '' ) . '> ' . esc_html( (string) $member['display_name'] ) . ' <span class="cgc-portal__badge">' . esc_html( (string) $member['role'] ) . '</span></label></p>';
 		}
@@ -365,7 +358,7 @@ final class PortalMatches {
 		}
 		echo '<h5>' . esc_html__( 'Proposal history', 'cgc' ) . '</h5><ul class="cgc-portal__members" data-cgc-history>';
 		foreach ( $history as $proposal ) {
-			$dates = implode( ', ', array_map( static fn( $slot ): string => Admin::date( (string) $slot ), $proposal['slots'] ) );
+			$dates = implode( ', ', array_map( static fn( $slot ): string => Admin::date_long( (string) $slot ), $proposal['slots'] ) );
 			echo '<li>' . esc_html( (string) $proposal['team_name'] ) . ': ' . esc_html( $dates ) . ' <span class="cgc-portal__badge">' . esc_html( (string) $proposal['status'] ) . '</span></li>';
 		}
 		echo '</ul>';
@@ -374,11 +367,11 @@ final class PortalMatches {
 	/**
 	 * The match chat.
 	 *
-	 * @param array<string, mixed> $match Match row.
+	 * @param array<string, mixed> $fixture Match row.
 	 * @param int                  $user  Signed-in user.
 	 */
-	private static function chat( array $match, int $user ): void {
-		$match_id = (int) $match['id'];
+	private static function chat( array $fixture, int $user ): void {
+		$match_id = (int) $fixture['id'];
 		$messages = ChatService::messages( $match_id, $user );
 		$messages = is_wp_error( $messages ) ? array() : $messages;
 		$last     = 0;
@@ -402,7 +395,7 @@ final class PortalMatches {
 	 */
 	private static function message_html( array $message, int $match_id ): string {
 		$html  = '<div class="cgc-chat__message' . ( $message['mine'] ? ' cgc-chat__message--mine' : '' ) . '" data-message="' . esc_attr( (string) $message['id'] ) . '">';
-		$html .= '<strong>' . esc_html( $message['author'] ) . '</strong> <span class="cgc-portal__help">' . esc_html( Admin::date( $message['created_at'] ) ) . '</span>';
+		$html .= '<strong>' . esc_html( $message['author'] ) . '</strong> <span class="cgc-portal__help">' . esc_html( Admin::date_long( $message['created_at'] ) ) . '</span>';
 		$html .= '<p>' . esc_html( $message['body'] ) . '</p>';
 		if ( $message['hidden'] ) {
 			return $html . '</div>';

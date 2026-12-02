@@ -13,11 +13,8 @@ use CGC\Championship\Clock;
 use CGC\Championship\Domain\Scheduling\Escalation;
 use CGC\Championship\Infrastructure\DeadlineService;
 use CGC\Championship\Infrastructure\EscalationService;
+use CGC\Championship\Infrastructure\MatchQueries;
 use CGC\Championship\Infrastructure\MatchRepository;
-use CGC\Championship\Infrastructure\Schema;
-
-// Table names come from Schema::table(), never from input.
-// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
 /**
  * BUILD_BRIEF section 5, background jobs. Every hook is idempotent. The 15-minute sweeper catches anything a
@@ -34,7 +31,7 @@ final class MatchJobs {
 	public static function register(): void {
 		add_action( 'cgc_round_open', array( self::class, 'round_open' ) );
 		add_action( 'cgc_proposal_escalate', array( self::class, 'proposal_escalate' ) );
-		add_action( 'cgc_round_reminder', array( self::class, 'round_reminder' ) );
+		add_action( 'cgc_round_reminder', array( self::class, 'round_reminder' ), 10, 2 );
 		add_action( 'cgc_match_deadline', array( self::class, 'match_deadline' ) );
 		add_action( 'cgc_sweeper', array( self::class, 'run_sweeper' ) );
 		add_action( 'cgc_match_changed', array( self::class, 'schedule_match' ), 10, 2 );
@@ -72,9 +69,11 @@ final class MatchJobs {
 	/**
 	 * Hook cgc_round_reminder.
 	 *
-	 * @param int $match_id Match.
+	 * @param int    $match_id Match.
+	 * @param string $offset   Which reminder this job is for (14d, 72h or 24h).
 	 */
-	public static function round_reminder( $match_id ): void {
+	public static function round_reminder( $match_id, $offset = '' ): void {
+		unset( $offset ); // Only tells the three jobs apart; remind() sends whichever reminders are due.
 		EscalationService::remind( (int) $match_id );
 	}
 
@@ -101,13 +100,8 @@ final class MatchJobs {
 	 * @return array{rounds: int, escalated: int, reminded: int, deadlines: int}
 	 */
 	public static function sweep( $tenant_id = 1 ): array {
-		global $wpdb;
-
 		$tenant_id = (int) $tenant_id > 0 ? (int) $tenant_id : 1;
 		$now       = Clock::mysql();
-		$matches   = Schema::table( 'matches' );
-		$rounds    = Schema::table( 'rounds' );
-		$events    = Schema::table( 'match_events' );
 		$out       = array(
 			'rounds'    => 0,
 			'escalated' => 0,
@@ -115,52 +109,18 @@ final class MatchJobs {
 			'deadlines' => 0,
 		);
 
-		$round_ids = $wpdb->get_col(
-			$wpdb->prepare(
-				"SELECT DISTINCT r.id FROM {$rounds} r JOIN {$matches} m ON m.group_id = r.group_id AND m.bracket = r.bracket AND m.round_no = r.round_no
-				WHERE r.tenant_id = %d AND r.opens_at <= %s AND m.status = 'open' AND m.team_a_id IS NOT NULL AND m.team_b_id IS NOT NULL
-				AND NOT EXISTS ( SELECT 1 FROM {$events} e WHERE e.match_id = m.id AND e.kind = 'activated' )",
-				$tenant_id,
-				$now
-			)
-		);
-		foreach ( is_array( $round_ids ) ? $round_ids : array() as $id ) {
-			$out['rounds'] += EscalationService::open_round( (int) $id, $tenant_id );
+		foreach ( MatchQueries::rounds_to_open( $now, $tenant_id ) as $id ) {
+			$out['rounds'] += EscalationService::open_round( $id, $tenant_id );
 		}
-
-		$waiting = $wpdb->get_col(
-			$wpdb->prepare(
-				"SELECT DISTINCT m.id FROM {$matches} m JOIN {$events} e ON e.match_id = m.id AND e.kind = 'activated'
-				WHERE m.tenant_id = %d AND m.status IN ( 'open', 'proposing' ) ORDER BY m.id ASC LIMIT 500",
-				$tenant_id
-			)
-		);
-		foreach ( is_array( $waiting ) ? $waiting : array() as $id ) {
-			$out['escalated'] += count( EscalationService::escalate( (int) $id, $tenant_id ) );
+		foreach ( MatchQueries::waiting_ids( $tenant_id ) as $id ) {
+			$out['escalated'] += count( EscalationService::escalate( $id, $tenant_id ) );
 		}
-
 		$soon = Clock::now()->modify( '+14 days' )->format( 'Y-m-d H:i:s' );
-		$near = $wpdb->get_col(
-			$wpdb->prepare(
-				"SELECT id FROM {$matches} WHERE tenant_id = %d AND status IN ( 'open', 'proposing', 'agreed', 'suspended' ) AND deadline_at > %s AND deadline_at <= %s ORDER BY id ASC LIMIT 500",
-				$tenant_id,
-				$now,
-				$soon
-			)
-		);
-		foreach ( is_array( $near ) ? $near : array() as $id ) {
-			$out['reminded'] += count( EscalationService::remind( (int) $id, $tenant_id ) );
+		foreach ( MatchQueries::due_between( $now, $soon, $tenant_id ) as $id ) {
+			$out['reminded'] += count( EscalationService::remind( $id, $tenant_id ) );
 		}
-
-		$late = $wpdb->get_col(
-			$wpdb->prepare(
-				"SELECT id FROM {$matches} WHERE tenant_id = %d AND status IN ( 'open', 'proposing', 'agreed', 'suspended' ) AND deadline_at <= %s ORDER BY deadline_at ASC, id ASC LIMIT 500",
-				$tenant_id,
-				$now
-			)
-		);
-		foreach ( is_array( $late ) ? $late : array() as $id ) {
-			if ( '' !== DeadlineService::apply( (int) $id, $tenant_id ) ) {
+		foreach ( MatchQueries::overdue_ids( $now, $tenant_id ) as $id ) {
+			if ( '' !== DeadlineService::apply( $id, $tenant_id ) ) {
 				++$out['deadlines'];
 			}
 		}
@@ -178,17 +138,18 @@ final class MatchJobs {
 		if ( ! function_exists( 'as_schedule_single_action' ) ) {
 			return;
 		}
-		$match    = MatchRepository::get( (int) $match_id, (int) $tenant_id );
-		$deadline = null === $match ? null : MatchRepository::time( (string) $match['deadline_at'] );
-		if ( null === $match || null === $deadline || empty( $match['team_a_id'] ) || empty( $match['team_b_id'] ) || ! in_array( (string) $match['status'], MatchRepository::ARRANGING, true ) ) {
+		$fixture  = MatchRepository::get( (int) $match_id, (int) $tenant_id );
+		$deadline = null === $fixture ? null : MatchRepository::time( (string) $fixture['deadline_at'] );
+		if ( null === $fixture || null === $deadline || empty( $fixture['team_a_id'] ) || empty( $fixture['team_b_id'] ) || ! in_array( (string) $fixture['status'], MatchRepository::ARRANGING, true ) ) {
 			return;
 		}
 		$args = array( (int) $match_id );
 		as_schedule_single_action( $deadline->getTimestamp(), 'cgc_match_deadline', $args, self::GROUP, true );
-		foreach ( Escalation::reminder_offsets() as $interval ) {
+		foreach ( Escalation::reminder_offsets() as $offset => $interval ) {
 			$when = $deadline->sub( new \DateInterval( $interval ) );
 			if ( $when > Clock::now() ) {
-				as_schedule_single_action( $when->getTimestamp(), 'cgc_round_reminder', $args, self::GROUP, true );
+				// The offset is part of the arguments, so the three reminders are three different jobs.
+				as_schedule_single_action( $when->getTimestamp(), 'cgc_round_reminder', array( (int) $match_id, $offset ), self::GROUP, true );
 			}
 		}
 		$next = EscalationService::next_step_due( (int) $match_id, (int) $tenant_id );
@@ -204,23 +165,17 @@ final class MatchJobs {
 	 * @param int $tenant_id Tenant.
 	 */
 	public static function schedule_group( $group_id, $tenant_id = 1 ): void {
-		global $wpdb;
-
 		if ( ! function_exists( 'as_schedule_single_action' ) ) {
 			return;
 		}
-		$rounds = Schema::table( 'rounds' );
-		$rows   = $wpdb->get_results( $wpdb->prepare( "SELECT id, opens_at FROM {$rounds} WHERE group_id = %d AND tenant_id = %d", (int) $group_id, (int) $tenant_id ), ARRAY_A );
-		foreach ( is_array( $rows ) ? $rows : array() as $row ) {
+		foreach ( MatchQueries::group_rounds( (int) $group_id, (int) $tenant_id ) as $row ) {
 			$opens = MatchRepository::time( (string) $row['opens_at'] );
 			if ( null !== $opens ) {
 				as_schedule_single_action( $opens->getTimestamp(), 'cgc_round_open', array( (int) $row['id'] ), self::GROUP, true );
 			}
 		}
-		$matches = Schema::table( 'matches' );
-		$ids     = $wpdb->get_col( $wpdb->prepare( "SELECT id FROM {$matches} WHERE group_id = %d AND tenant_id = %d", (int) $group_id, (int) $tenant_id ) );
-		foreach ( is_array( $ids ) ? $ids : array() as $id ) {
-			self::schedule_match( (int) $id, (int) $tenant_id );
+		foreach ( MatchQueries::group_match_ids( (int) $group_id, (int) $tenant_id ) as $id ) {
+			self::schedule_match( $id, (int) $tenant_id );
 		}
 	}
 }

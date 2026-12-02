@@ -56,20 +56,20 @@ final class MatchRepository {
 	/**
 	 * Opening and closing time of the round a match belongs to.
 	 *
-	 * @param array<string, mixed> $match     Match row.
+	 * @param array<string, mixed> $fixture     Match row.
 	 * @param int                  $tenant_id Tenant.
 	 * @return array{opens_at: ?string, closes_at: ?string}
 	 */
-	public static function window( array $match, int $tenant_id = 1 ): array {
+	public static function window( array $fixture, int $tenant_id = 1 ): array {
 		global $wpdb;
 
 		$table = Schema::table( 'rounds' );
 		$row   = $wpdb->get_row(
 			$wpdb->prepare(
 				"SELECT opens_at, closes_at FROM {$table} WHERE group_id = %d AND bracket = %s AND round_no = %d AND tenant_id = %d ORDER BY id ASC LIMIT 1",
-				(int) $match['group_id'],
-				(string) $match['bracket'],
-				(int) $match['round_no'],
+				(int) $fixture['group_id'],
+				(string) $fixture['bracket'],
+				(int) $fixture['round_no'],
 				$tenant_id
 			),
 			ARRAY_A
@@ -109,15 +109,15 @@ final class MatchRepository {
 	/**
 	 * A match row with the team and course names added.
 	 *
-	 * @param array<string, mixed> $match Match row.
+	 * @param array<string, mixed> $fixture Match row.
 	 * @return array<string, mixed>
 	 */
-	public static function with_names( array $match ): array {
-		$match['team_a_name'] = self::team_name( (int) $match['team_a_id'] );
-		$match['team_b_name'] = self::team_name( (int) $match['team_b_id'] );
-		$course               = empty( $match['course_id'] ) ? null : CourseRepository::get_course( (int) $match['course_id'] );
-		$match['course_name'] = null === $course ? '' : (string) $course['name'];
-		return $match;
+	public static function with_names( array $fixture ): array {
+		$fixture['team_a_name'] = self::team_name( (int) $fixture['team_a_id'] );
+		$fixture['team_b_name'] = self::team_name( (int) $fixture['team_b_id'] );
+		$course                 = empty( $fixture['course_id'] ) ? null : CourseRepository::get_course( (int) $fixture['course_id'] );
+		$fixture['course_name'] = null === $course ? '' : (string) $course['name'];
+		return $fixture;
 	}
 
 	/**
@@ -200,12 +200,12 @@ final class MatchRepository {
 	/**
 	 * Which team of the match a user belongs to. 0 when the user is on neither team.
 	 *
-	 * @param array<string, mixed> $match     Match row.
+	 * @param array<string, mixed> $fixture     Match row.
 	 * @param int                  $user_id   WordPress user.
 	 * @param bool                 $core_only Only the captain and the second player count.
 	 * @param int                  $tenant_id Tenant.
 	 */
-	public static function team_of_user( array $match, int $user_id, bool $core_only, int $tenant_id = 1 ): int {
+	public static function team_of_user( array $fixture, int $user_id, bool $core_only, int $tenant_id = 1 ): int {
 		global $wpdb;
 
 		$player = $user_id > 0 ? PlayerRepository::get_by_user( $user_id, $tenant_id ) : null;
@@ -215,27 +215,27 @@ final class MatchRepository {
 		$members = Schema::table( 'team_members' );
 		$sql     = "SELECT team_id FROM {$members} WHERE player_id = %d AND team_id IN ( %d, %d ) AND tenant_id = %d AND left_at IS NULL AND invite_status = %s"
 			. ( $core_only ? " AND role IN ( 'captain', 'player2' )" : '' ) . ' LIMIT 1';
-		$team    = $wpdb->get_var( $wpdb->prepare( $sql, (int) $player['id'], (int) $match['team_a_id'], (int) $match['team_b_id'], $tenant_id, TeamRepository::ACCEPTED ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Built from fixed text above.
+		$team    = $wpdb->get_var( $wpdb->prepare( $sql, (int) $player['id'], (int) $fixture['team_a_id'], (int) $fixture['team_b_id'], $tenant_id, TeamRepository::ACCEPTED ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Built from fixed text above.
 		return null === $team ? 0 : (int) $team;
 	}
 
 	/**
 	 * The team that is home in a match (team A when none was set).
 	 *
-	 * @param array<string, mixed> $match Match row.
+	 * @param array<string, mixed> $fixture Match row.
 	 */
-	public static function home_team( array $match ): int {
-		return (int) ( $match['home_team_id'] ?? 0 ) > 0 ? (int) $match['home_team_id'] : (int) $match['team_a_id'];
+	public static function home_team( array $fixture ): int {
+		return (int) ( $fixture['home_team_id'] ?? 0 ) > 0 ? (int) $fixture['home_team_id'] : (int) $fixture['team_a_id'];
 	}
 
 	/**
 	 * The other team in a match.
 	 *
-	 * @param array<string, mixed> $match   Match row.
+	 * @param array<string, mixed> $fixture   Match row.
 	 * @param int                  $team_id One of the two teams.
 	 */
-	public static function opponent( array $match, int $team_id ): int {
-		return (int) $match['team_a_id'] === $team_id ? (int) $match['team_b_id'] : (int) $match['team_a_id'];
+	public static function opponent( array $fixture, int $team_id ): int {
+		return (int) $fixture['team_a_id'] === $team_id ? (int) $fixture['team_b_id'] : (int) $fixture['team_a_id'];
 	}
 
 	/**
