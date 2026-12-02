@@ -68,7 +68,7 @@ final class ChatService {
 			return MatchTransaction::db_error();
 		}
 		// A draw swap between the check above and the thread lookup would give the thread of the new teams to a player of the old ones.
-		if ( ! self::same_teams( $fixture, $match_id, $user_id, $tenant_id ) ) {
+		if ( ! self::same_teams( $fixture, $match_id, $user_id, $tenant_id, $thread ) ) {
 			return new WP_Error( 'cgc_chat_forbidden', __( 'Only the two teams and the organisers can use this chat.', 'cgc' ) );
 		}
 		$ok = $wpdb->insert(
@@ -113,7 +113,7 @@ final class ChatService {
 			$wpdb->prepare( "SELECT * FROM (SELECT * FROM {$table} WHERE thread_id = %d AND tenant_id = %d AND id > %d ORDER BY id DESC LIMIT 200) newest ORDER BY id ASC", $thread, $tenant_id, $after_id ),
 			ARRAY_A
 		);
-		if ( ! self::same_teams( $fixture, $match_id, $user_id, $tenant_id ) ) {
+		if ( ! self::same_teams( $fixture, $match_id, $user_id, $tenant_id, $thread ) ) {
 			return new WP_Error( 'cgc_chat_forbidden', __( 'Only the two teams and the organisers can use this chat.', 'cgc' ) );
 		}
 		return self::present( is_array( $rows ) ? $rows : array(), $user_id, user_can( $user_id, 'cgc_moderate_chat' ), $tenant_id );
@@ -126,10 +126,12 @@ final class ChatService {
 	 * @param int                  $match_id  Match.
 	 * @param int                  $user_id   User.
 	 * @param int                  $tenant_id Tenant.
+	 * @param int                  $thread    The thread that was read. It must still be the match's current thread: a swap and a swap back leave the same teams but archive it.
 	 */
-	private static function same_teams( array $before, int $match_id, int $user_id, int $tenant_id ): bool {
+	private static function same_teams( array $before, int $match_id, int $user_id, int $tenant_id, int $thread ): bool {
 		$now = MatchRepository::get( $match_id, $tenant_id );
 		return null !== $now
+			&& self::thread( $match_id, $tenant_id, false ) === $thread
 			&& (int) $now['team_a_id'] === (int) $before['team_a_id']
 			&& (int) $now['team_b_id'] === (int) $before['team_b_id']
 			&& self::can_use( $now, $user_id, $tenant_id );

@@ -118,21 +118,42 @@ final class DeadlineService {
 		if ( ! current_user_can( 'cgc_override_results' ) ) {
 			return new WP_Error( 'cgc_forbidden', __( 'Only an organiser can toss the coin.', 'cgc' ) );
 		}
+		return self::run_toss( $match_id, $mode, $roll, $play_on, $course_id, $tenant_id, false );
+	}
+
+	/**
+	 * The toss itself, under the lock. The ordinary toss is only for a match waiting for it; a suspended match that
+	 * ran out of time is flipped through decide_suspended() (which asks for a reason), never through the ordinary toss.
+	 *
+	 * @param int      $match_id       Match.
+	 * @param string   $mode           winner or date.
+	 * @param int|null $roll           0 for team A, 1 for team B, null for random.
+	 * @param string   $play_on        Date mode: when to play.
+	 * @param int      $course_id      Date mode: the course the organiser chose.
+	 * @param int      $tenant_id      Tenant.
+	 * @param bool     $via_suspension Whether this is the organiser's decision on a suspended match.
+	 * @return array{winner_team_id: int, mode: string}|WP_Error
+	 */
+	private static function run_toss( int $match_id, string $mode, ?int $roll, string $play_on, int $course_id, int $tenant_id, bool $via_suspension ): array|WP_Error {
 		return MatchTransaction::run(
 			$tenant_id,
-			static function () use ( $match_id, $mode, $roll, $play_on, $course_id, $tenant_id ): array|WP_Error {
+			static function () use ( $match_id, $mode, $roll, $play_on, $course_id, $tenant_id, $via_suspension ): array|WP_Error {
 				global $wpdb;
 
 				$fixture = MatchRepository::get( $match_id, $tenant_id );
-				if ( null === $fixture || ! in_array( (string) $fixture['status'], array( MatchRepository::AWAITING_ADMIN, MatchRepository::SUSPENDED ), true ) ) {
+				$allowed = $via_suspension ? array( MatchRepository::AWAITING_ADMIN, MatchRepository::SUSPENDED ) : array( MatchRepository::AWAITING_ADMIN );
+				if ( null === $fixture || ! in_array( (string) $fixture['status'], $allowed, true ) ) {
 					return new WP_Error( 'cgc_not_in_queue', __( 'This match is not waiting for a coin toss.', 'cgc' ) );
+				}
+				if ( ! $via_suspension && isset( self::open_flags( $fixture, $tenant_id )['suspended'] ) ) {
+					return new WP_Error( 'cgc_use_suspension_decision', __( 'This match was suspended and not resumed in time. Use the suspended match decision (replay or coin flip) instead.', 'cgc' ) );
 				}
 				// A team that left cannot win a toss: its opponent moves on instead.
 				$left = self::finish_if_left( $fixture, 'Coin toss not needed', $tenant_id );
 				if ( null !== $left ) {
 					return true === $left['done'] ? array(
 						'winner_team_id' => $left['winner'],
-						'mode'           => 'walkover',
+						'mode'           => 0 === $left['winner'] ? 'double_forfeit' : 'walkover',
 					) : $left['done'];
 				}
 				if ( null !== self::unresolved_late_cancel( $fixture, $tenant_id ) ) {
@@ -173,8 +194,8 @@ final class DeadlineService {
 						return new WP_Error( 'cgc_no_date_left', __( 'None of the winning team\'s dates is still ahead. Enter the date the match will be played on (in the future), or toss for the winner instead.', 'cgc' ) );
 					}
 				}
-				// The teams' choice first (newest proposal), then the match's own, then the organiser's; a course that was deleted is skipped.
-				$candidates = array_merge( array_reverse( array_map( 'intval', array_filter( array_column( ProposalService::history( $match_id, $tenant_id ), 'course_id' ) ) ) ), array( (int) ( $fixture['course_id'] ?? 0 ), $course_id ) );
+				// The organiser's choice first, then the teams' (newest proposal first), then the match's own; a course that was deleted is skipped.
+				$candidates = array_merge( array( $course_id ), array_reverse( array_map( 'intval', array_filter( array_column( ProposalService::history( $match_id, $tenant_id ), 'course_id' ) ) ) ), array( (int) ( $fixture['course_id'] ?? 0 ) ) );
 				$course     = 0;
 				foreach ( $candidates as $candidate ) {
 					if ( $candidate > 0 && null !== CourseRepository::get_course( $candidate, $tenant_id ) ) {
@@ -326,6 +347,7 @@ final class DeadlineService {
 			$by = null === $last || 'suspended' !== $last['kind'] ? null : MatchRepository::time( (string) ( $last['payload']['resume_by'] ?? '' ) );
 			if ( null !== $by && $by < Clock::now() ) {
 				$flags['suspended'] = __( 'A suspended match was not resumed in time: replay it or flip a coin.', 'cgc' );
+				unset( $flags['coin_toss'] );
 			}
 		}
 		return $flags;
@@ -432,7 +454,7 @@ final class DeadlineService {
 			if ( null === $fixture || ! isset( self::open_flags( $fixture, $tenant_id )['suspended'] ) ) {
 				return new WP_Error( 'cgc_no_flag', __( 'This suspended match is still inside its resume window, or was already decided.', 'cgc' ) );
 			}
-			$done = self::coin_toss( $match_id, 'winner', $roll, '', 0, $tenant_id );
+			$done = self::run_toss( $match_id, 'winner', $roll, '', 0, $tenant_id, true );
 			return is_wp_error( $done ) ? $done : true;
 		}
 		return MatchTransaction::run(
@@ -509,7 +531,12 @@ final class DeadlineService {
 	 * @param int $tenant_id Tenant.
 	 */
 	private static function team_gone( int $team_id, int $tenant_id ): bool {
-		$team = TeamRepository::get( $team_id, $tenant_id );
-		return null !== $team && in_array( (string) $team['status'], array( 'withdrawn', 'dq' ), true );
+		global $wpdb;
+
+		// A locking read (where the database has one): a refund that withdraws the team waits until this result is saved,
+		// so a team cannot be given a win after it has left.
+		$teams  = Schema::table( 'teams' );
+		$status = $wpdb->get_var( $wpdb->prepare( "SELECT status FROM {$teams} WHERE id = %d AND tenant_id = %d" . ( Db::is_sqlite() ? '' : ' FOR UPDATE' ), $team_id, $tenant_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name from Schema.
+		return null !== $status && in_array( (string) $status, array( 'withdrawn', 'dq' ), true );
 	}
 }

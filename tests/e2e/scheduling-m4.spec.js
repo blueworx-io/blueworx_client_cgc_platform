@@ -101,8 +101,9 @@ test( 'the round opening job activates every open fixture once and tells both te
 	const eager = await probe( 'propose', { id: String( S.m.m7 ), user: String( S.t[ 9 ].users.captain ), slots: '2027-05-01 10:00,2027-05-08 10:00,2027-05-05 10:00', course: String( S.seed.course ) } );
 	expect( eager.code ).toBe( 'ok' );
 	const first = await probe( 'sweep' );
-	// The sweep is site-wide: other specs' published groups may open too, so at least this group's 8 open fixtures.
-	expect( first.rounds ).toBeGreaterThanOrEqual( 8 );
+	// The sweep is site-wide: other specs' published groups may open too. This group has 8 open fixtures and the early
+	// proposal above already activated one of them, so the sweep opens at least the other 7.
+	expect( first.rounds ).toBeGreaterThanOrEqual( 7 );
 	const second = await probe( 'sweep' );
 	expect( second.rounds ).toBe( 0 );
 	const m7 = await state( S.m.m7 );
@@ -322,6 +323,8 @@ test( 'a suspended match that cannot resume in 7 days goes to the organiser, who
 	// Resume window ended 15 May 14:00; the clock is 15 May 20:00.
 	const late = await probe( 'svc', { call: 'resume', id: String( id ), user: String( S.t[ 11 ].users.captain ) } );
 	expect( late.code ).toBe( 'cgc_resume_late' );
+	// The ordinary coin toss is not the way out of a suspension: that needs the suspended-match decision (and a reason).
+	expect( ( await probe( 'toss', { id: String( id ), roll: '0' } ) ).code ).toBe( 'cgc_not_in_queue' );
 	await S.admin.goto( '/wp-admin/admin.php?page=cgc-matches' );
 	const row = S.admin.locator( '[data-cgc-queue] tr[data-match="' + id + '"]' );
 	await expect( row ).toContainText( 'suspended match was not resumed in time' );

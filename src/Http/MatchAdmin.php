@@ -150,15 +150,25 @@ final class MatchAdmin {
 		self::guard( 'cgc_match_coin_toss', 'cgc_override_results' );
 		$play_on = self::post_text( 'play_on' );
 		$result  = DeadlineService::coin_toss( self::post_int( 'match_id' ), '', null, '' === $play_on ? '' : str_replace( 'T', ' ', $play_on ) . ':00', self::post_int( 'course_id' ) );
-		Admin::back(
-			self::MATCHES,
-			is_wp_error( $result ) ? $result : true,
-			is_wp_error( $result ) ? '' : sprintf(
-				/* translators: %s: team name. */
-				__( 'Coin tossed: %s won.', 'cgc' ),
-				MatchRepository::team_name( $result['winner_team_id'] )
-			)
-		);
+		$text    = '';
+		if ( ! is_wp_error( $result ) ) {
+			if ( 'double_forfeit' === $result['mode'] ) {
+				$text = __( 'No toss was needed: both teams have left, so the match is a double forfeit.', 'cgc' );
+			} elseif ( 'walkover' === $result['mode'] ) {
+				$text = sprintf(
+					/* translators: %s: team name. */
+					__( 'No toss was needed: the other team has left, so %s won by walkover.', 'cgc' ),
+					MatchRepository::team_name( $result['winner_team_id'] )
+				);
+			} else {
+				$text = sprintf(
+					/* translators: %s: team name. */
+					__( 'Coin tossed: %s won.', 'cgc' ),
+					MatchRepository::team_name( $result['winner_team_id'] )
+				);
+			}
+		}
+		Admin::back( self::MATCHES, is_wp_error( $result ) ? $result : true, $text );
 	}
 
 	/**
