@@ -193,7 +193,7 @@ add_action(
 				}
 				return $team;
 			};
-			$add       = static function ( $code, $slot, $a, $b, $status, $scheduled, $next = null, $next_slot = null ) use ( $wpdb, $p, $base, $gid, $stage, $course ) {
+			$add       = static function ( $code, $slot, $a, $b, $status, $scheduled, $next = null, $next_slot = null, $deadline = '2027-05-23 23:59:00' ) use ( $wpdb, $p, $base, $gid, $stage, $course ) {
 				$wpdb->insert(
 					$p . 'matches',
 					$base + array(
@@ -207,7 +207,7 @@ add_action(
 						'team_b_id'     => $b,
 						'home_team_id'  => $a,
 						'status'        => $status,
-						'deadline_at'   => '2027-05-23 23:59:00',
+						'deadline_at'   => $deadline,
 						'scheduled_at'  => $scheduled,
 						'course_id'     => $a ? $course : null,
 						'next_match_id' => $next,
@@ -222,7 +222,7 @@ add_action(
 			foreach ( array( 'UI A', 'UI B', 'UI C', 'UI D' ) as $i => $name ) {
 				$t[ 'ui' . ( $i + 1 ) ] = $make_team( 'M5 ' . $name, true );
 			}
-			for ( $i = 1; $i <= 16; $i++ ) {
+			for ( $i = 1; $i <= 26; $i++ ) {
 				$t[ $i ] = $make_team( 'M5 t' . $i, false );
 			}
 			$day = '2027-05-10 10:00:00';
@@ -241,6 +241,11 @@ add_action(
 				'late'    => $add( 'M5-LATE', 8, $t[11]['team'], $t[12]['team'], 'agreed', '2027-05-08 10:00:00' ),
 				'sim'     => $add( 'M5-SIM', 9, $t[13]['team'], $t[14]['team'], 'agreed', $day ),
 				'sim2'    => $add( 'M5-SIM2', 10, $t[15]['team'], $t[16]['team'], 'agreed', $day ),
+				'wtie'    => $add( 'M5-WTIE', 11, $t[17]['team'], $t[18]['team'], 'agreed', $day ),
+				'win'     => $add( 'M5-WIN', 12, $t[19]['team'], $t[20]['team'], 'agreed', $day ),
+				'future'  => $add( 'M5-FUTURE', 13, $t[21]['team'], $t[22]['team'], 'agreed', '2027-05-20 10:00:00' ),
+				'susp'    => $add( 'M5-SUSP', 14, $t[23]['team'], $t[24]['team'], 'suspended', '2027-05-08 10:00:00' ),
+				'dl'      => $add( 'M5-DL', 15, $t[25]['team'], $t[26]['team'], 'agreed', '2027-05-23 20:00:00' ),
 			);
 			$out = array(
 				'group'   => $gid,
@@ -309,6 +314,9 @@ add_action(
 					break;
 				case 'dispute':
 					$res = ResultService::dispute( $id, $user, sanitize_text_field( wp_unslash( $_GET['reason'] ?? '' ) ) );
+					break;
+				case 'resolve':
+					$res = \CGC\Championship\Infrastructure\DisputeService::resolve( absint( $_GET['dispute'] ?? 0 ), sanitize_text_field( wp_unslash( $_GET['choice'] ?? '' ) ), absint( $_GET['winner'] ?? 0 ), 'Ruled in a test.' );
 					break;
 				default:
 					$res = null;

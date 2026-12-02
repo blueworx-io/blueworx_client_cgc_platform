@@ -203,4 +203,47 @@ final class ScorecardEngineTest extends TestCase {
 		$this->assertSame( 9, $out['holes_played'] );
 		$this->assertSame( '1 UP thru 9', $out['state_text'] );
 	}
+
+	public function test_a_blank_score_is_refused_but_an_explicit_pick_up_is_scored(): void {
+		list( $a, $b ) = $this->sides();
+		$gross         = $this->gross(
+			array(),
+			array(
+				1 => 1,
+				2 => 1,
+				3 => 1,
+			)
+		);
+		unset( $gross[2][5] );
+
+		try {
+			ScorecardEngine::compute( Fixtures::tee(), $a, $b, $gross );
+			$this->fail( 'A blank score on a hole that counts must be refused.' );
+		} catch ( InvalidArgumentException $e ) {
+			$this->assertStringContainsString( 'hole 5', $e->getMessage() );
+		}
+
+		$gross[2][5] = null;
+		$out         = ScorecardEngine::compute( Fixtures::tee(), $a, $b, $gross );
+		// Hole 5: the pick-up cannot win it, so side A takes it as well and the match ends sooner.
+		$this->assertSame( 'a', $out['holes'][4]['result'] );
+		$this->assertSame( ScorecardEngine::FINAL, $out['state'] );
+	}
+
+	public function test_blank_scores_on_holes_after_the_match_was_decided_are_ignored(): void {
+		list( $a, $b ) = $this->sides();
+		$gross         = $this->gross(
+			array(),
+			array(
+				1 => 1,
+				2 => 1,
+				3 => 1,
+			)
+		);
+		unset( $gross[1][17], $gross[2][17], $gross[1][18], $gross[2][18] );
+
+		$out = ScorecardEngine::compute( Fixtures::tee(), $a, $b, $gross );
+
+		$this->assertSame( '3&2', $out['margin_text'] );
+	}
 }

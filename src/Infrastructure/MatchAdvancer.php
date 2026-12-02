@@ -111,7 +111,8 @@ final class MatchAdvancer {
 			if ( $target <= 0 ) {
 				continue;
 			}
-			if ( null !== $team && $team > 0 && ! self::place( $target, $slot, $team, $tenant_id ) ) {
+			// A team that has since left (a refund, a disqualification) is not placed; settle() then treats its place as empty.
+			if ( null !== $team && $team > 0 && ! self::team_gone( $team, $tenant_id ) && ! self::place( $target, $slot, $team, $tenant_id ) ) {
 				return MatchTransaction::db_error();
 			}
 			$settled = self::settle( $target, $tenant_id );
@@ -293,7 +294,7 @@ final class MatchAdvancer {
 		foreach ( array( $a, $b ) as $team ) {
 			$when[ $team ] = (string) $wpdb->get_var(
 				$wpdb->prepare(
-					"SELECT MAX(completed_at) FROM {$table} WHERE group_id = %d AND tenant_id = %d AND status IN ( 'completed', 'bye' ) AND ( winner_team_id = %d OR loser_team_id = %d )",
+					"SELECT MAX(COALESCE(played_at, completed_at)) FROM {$table} WHERE group_id = %d AND tenant_id = %d AND status IN ( 'completed', 'bye' ) AND ( winner_team_id = %d OR loser_team_id = %d )",
 					(int) $row['group_id'],
 					$tenant_id,
 					$team,

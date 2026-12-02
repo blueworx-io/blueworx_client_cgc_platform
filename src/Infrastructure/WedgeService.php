@@ -32,6 +32,11 @@ final class WedgeService {
 	public const MAX_BODY      = 262144;
 
 	/**
+	 * Seconds after which an event that was saved but never finished is processed again when Wedge repeats it.
+	 */
+	public const CLAIM_SECONDS = 60;
+
+	/**
 	 * The shared secret. A constant in wp-config.php wins; otherwise one is made on first use and kept in an option.
 	 */
 	public static function secret(): string {
@@ -75,8 +80,10 @@ final class WedgeService {
 		if ( null === $event ) {
 			return self::reply( 500, 'cgc_db_error', 'The event could not be saved.' );
 		}
-		// An event that failed earlier (it has an error and was never processed) may be tried again; every other repeat is only acknowledged.
-		$failed_before = ! $event['new'] && empty( $event['row']['processed_at'] ) && '' !== (string) ( $event['row']['error'] ?? '' );
+		// An event that failed earlier (an error, never processed) or was cut off part way (saved over a minute ago, no outcome) may be tried again; every other repeat is only acknowledged. Processing is safe to repeat: it runs under the match lock and only acts on a match that is still open.
+		$received      = MatchRepository::time( (string) ( $event['row']['received_at'] ?? '' ) );
+		$stale         = null !== $received && Clock::now() >= $received->modify( '+' . self::CLAIM_SECONDS . ' seconds' );
+		$failed_before = ! $event['new'] && empty( $event['row']['processed_at'] ) && ( '' !== (string) ( $event['row']['error'] ?? '' ) || $stale );
 		if ( ! $event['new'] && ! $failed_before ) {
 			return array(
 				'status' => 200,
@@ -235,13 +242,18 @@ final class WedgeService {
 		if ( is_wp_error( $computed ) ) {
 			return new WP_Error( $computed->get_error_code(), $computed->get_error_message(), array( 'status' => 422 ) );
 		}
-		$problem = ResultService::unfinished( $computed );
+		// A card that recomputes as level is not an answer: when Wedge still names a winner, the card and the claim go to an organiser.
+		$level   = ScorecardEngine::TIED === $computed['state'];
+		$problem = $level ? null : ResultService::unfinished( $computed );
 		if ( null !== $problem ) {
 			return new WP_Error( $problem->get_error_code(), $problem->get_error_message(), array( 'status' => 422 ) );
 		}
 
 		$mismatches = self::mismatches( $payload, $computed, $sides );
-		$signed     = array();
+		if ( $level ) {
+			array_unshift( $mismatches, sprintf( 'The scores leave the match level after %d holes, so no winner can be worked out.', (int) $computed['holes_played'] ) );
+		}
+		$signed = array();
 		foreach ( $payload['signed_off'] as $player_id ) {
 			foreach ( array( 'a', 'b' ) as $key ) {
 				foreach ( $sides[ $key ] as $player ) {
@@ -270,14 +282,30 @@ final class WedgeService {
 				if ( null === $current || ! in_array( (string) $current['status'], MatchRepository::ARRANGING, true ) ) {
 					return new WP_Error( 'cgc_match_not_open', __( 'That match already has a result or is not ready for one.', 'cgc' ), array( 'status' => 409 ) );
 				}
+				$played = $sent_at ?? ResultService::played_at( $current );
 				$more   = array(
-					'played_at'    => $sent_at ?? ResultService::played_at( $current ),
+					'played_at'    => $played,
 					'holes_played' => $computed['holes_played'],
 					'source'       => 'wedge',
 				);
 				$status = array() !== $mismatches ? ResultService::DISPUTED : ResultService::SUBMITTED;
 				$gross  = $payload['gross'];
-				$result = ResultService::insert( $current, 0, 0, $gross, $computed, $sides, $status, 'wedge', Clock::mysql(), $tenant_id, array( 'wedge' => $claim ) );
+				$result = ResultService::insert(
+					$current,
+					0,
+					0,
+					$gross,
+					$computed,
+					$sides,
+					$status,
+					'wedge',
+					Clock::mysql(),
+					$tenant_id,
+					array(
+						'wedge'     => $claim,
+						'played_at' => $played,
+					)
+				);
 				if ( is_wp_error( $result ) ) {
 					return $result;
 				}

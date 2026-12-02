@@ -84,6 +84,15 @@ final class ScorecardEngine {
 		$holes  = MatchplayScorer::holes_from_gross( $tee, $players['a'], $players['b'] );
 		$scored = MatchplayScorer::score( $holes, false );
 
+		// Every player needs a score (or P for a pick-up) on every hole that counts. A blank is never read as a pick-up.
+		foreach ( array_merge( $side_a, $side_b ) as $player ) {
+			for ( $hole = 1; $hole <= $scored['holes_played']; $hole++ ) {
+				if ( ! array_key_exists( $hole, $gross[ $player['player_id'] ] ?? array() ) ) {
+					throw new InvalidArgumentException( "Enter a score, or P for a pick-up, for every player on hole $hole." );
+				}
+			}
+		}
+
 		$state  = self::INCOMPLETE;
 		$method = null;
 		$winner = null;

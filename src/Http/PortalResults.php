@@ -22,6 +22,11 @@ use WP_Error;
  */
 final class PortalResults {
 
+	/**
+	 * The last hole the scorecard has a box for: 18 holes and 18 sudden-death holes.
+	 */
+	public const LAST_HOLE = 36;
+
 	public const ACTIONS = array( 'cgc_result_submit', 'cgc_result_confirm', 'cgc_result_dispute' );
 
 	/**
@@ -159,10 +164,22 @@ final class PortalResults {
 		}
 		unset( $fixture );
 		if ( is_array( $computed['holes'] ?? null ) && array() !== $computed['holes'] ) {
-			echo '<p class="cgc-portal__help">' . esc_html__( 'Hole by hole (better net score of each team):', 'cgc' ) . '</p><div class="cgc-portal__scroll"><table class="cgc-portal__scorecard" data-cgc-holes><thead><tr><th>' . esc_html__( 'Hole', 'cgc' ) . '</th><th>' . esc_html__( 'Team A net', 'cgc' ) . '</th><th>' . esc_html__( 'Team B net', 'cgc' ) . '</th><th>' . esc_html__( 'Match', 'cgc' ) . '</th></tr></thead><tbody>';
+			// The saved scores of every player (P is a pick-up), so the other team can check them before confirming.
+			$players = (array) ( $computed['players'] ?? array() );
+			echo '<p class="cgc-portal__help">' . esc_html__( 'The scorecard, hole by hole: what each player scored (P is a pick-up), the better net score of each team, and the match.', 'cgc' ) . '</p><div class="cgc-portal__scroll"><table class="cgc-portal__scorecard" data-cgc-holes><thead><tr><th>' . esc_html__( 'Hole', 'cgc' ) . '</th>';
+			foreach ( $players as $info ) {
+				echo '<th>' . esc_html( (string) $info['name'] ) . '</th>';
+			}
+			echo '<th>' . esc_html__( 'Team A net', 'cgc' ) . '</th><th>' . esc_html__( 'Team B net', 'cgc' ) . '</th><th>' . esc_html__( 'Match', 'cgc' ) . '</th></tr></thead><tbody>';
 			foreach ( $computed['holes'] as $hole ) {
 				$state = 0 === (int) $hole['lead'] ? 'AS' : abs( (int) $hole['lead'] ) . ' UP ' . ( (int) $hole['lead'] > 0 ? 'A' : 'B' );
-				echo '<tr><td>' . esc_html( (string) $hole['hole'] ) . '</td><td>' . esc_html( null === $hole['net_a'] ? '-' : (string) $hole['net_a'] ) . '</td><td>' . esc_html( null === $hole['net_b'] ? '-' : (string) $hole['net_b'] ) . '</td><td>' . esc_html( $state ) . '</td></tr>';
+				echo '<tr><td>' . esc_html( (string) $hole['hole'] ) . '</td>';
+				foreach ( array_keys( $players ) as $player_id ) {
+					$mine  = (array) ( $result['scores'][ $player_id ] ?? array() );
+					$score = $mine[ (int) $hole['hole'] ] ?? null;
+					echo '<td>' . esc_html( null === $score ? 'P' : (string) $score ) . '</td>';
+				}
+				echo '<td>' . esc_html( null === $hole['net_a'] ? '-' : (string) $hole['net_a'] ) . '</td><td>' . esc_html( null === $hole['net_b'] ? '-' : (string) $hole['net_b'] ) . '</td><td>' . esc_html( $state ) . '</td></tr>';
 			}
 			echo '</tbody></table></div>';
 		}
@@ -205,7 +222,7 @@ final class PortalResults {
 			foreach ( $players as $player ) {
 				$by_hole[ $player['player_id'] ] = ScorecardEngine::strokes_by_hole( $sides['tee'], $player['strokes'] );
 			}
-			for ( $number = 1; $number <= 22; $number++ ) {
+			for ( $number = 1; $number <= self::LAST_HOLE; $number++ ) {
 				$hole = $sides['tee']->hole( $number );
 				if ( null === $hole ) {
 					continue;
@@ -221,7 +238,7 @@ final class PortalResults {
 				echo '</tr>';
 			}
 			echo '</tbody></table></div>';
-			echo '<p class="cgc-portal__help">' . esc_html__( 'Holes 19 and on are only for a match that is level after 18 and is settled by sudden death. Leave them empty otherwise.', 'cgc' ) . '</p>';
+			echo '<p class="cgc-portal__help">' . esc_html__( 'Holes 19 to 36 are only for a match that is level after 18 and is settled by sudden death. Leave them empty otherwise.', 'cgc' ) . '</p>';
 			echo '<fieldset class="cgc-portal__putt"><legend>' . esc_html__( 'Putt-off (only if the match is level and the course does not allow sudden death)', 'cgc' ) . '</legend><p class="cgc-portal__help">' . esc_html__( 'Every player holes one putt from 7 ft. The team that holes most wins. If still level, repeat from 8, 9 and 10 ft (Rule 5.11).', 'cgc' ) . '</p>';
 			echo '<label>' . esc_html__( 'Putt-off winner', 'cgc' ) . ' <select name="putt_off_winner"><option value="">' . esc_html__( 'No putt-off', 'cgc' ) . '</option><option value="a">' . esc_html( (string) $fixture['team_a_name'] ) . '</option><option value="b">' . esc_html( (string) $fixture['team_b_name'] ) . '</option></select></label> ';
 			echo '<label>' . esc_html__( 'What happened', 'cgc' ) . ' <input type="text" name="putt_off_detail" maxlength="500" placeholder="' . esc_attr__( '7 ft: 2 holed against 1', 'cgc' ) . '"></label></fieldset>';

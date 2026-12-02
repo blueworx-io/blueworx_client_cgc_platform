@@ -164,6 +164,23 @@ final class ResultService {
 		if ( ! in_array( (string) $fixture['status'], MatchRepository::ARRANGING, true ) ) {
 			return new WP_Error( 'cgc_wrong_status', __( 'A result cannot be submitted at this stage of the match.', 'cgc' ) );
 		}
+		$early = self::not_started( $fixture );
+		if ( null !== $early ) {
+			return $early;
+		}
+		// A card that does not score is refused before anything is stored, so a rejected try never freezes a lineup or course.
+		$preview = MatchHandicaps::for_match( $fixture, false, $tenant_id );
+		if ( is_wp_error( $preview ) ) {
+			return $preview;
+		}
+		$checked = self::compute( $fixture, $preview, $gross, $putt_off );
+		if ( is_wp_error( $checked ) ) {
+			return $checked;
+		}
+		$problem = self::unfinished( $checked );
+		if ( null !== $problem ) {
+			return $problem;
+		}
 		// Strokes are stored before the transaction: snapshots use a transaction of their own.
 		$sides = MatchHandicaps::for_match( $fixture, true, $tenant_id );
 		if ( is_wp_error( $sides ) ) {
@@ -182,6 +199,10 @@ final class ResultService {
 				}
 				if ( ! in_array( (string) $fixture['status'], MatchRepository::ARRANGING, true ) ) {
 					return new WP_Error( 'cgc_wrong_status', __( 'A result cannot be submitted at this stage of the match.', 'cgc' ) );
+				}
+				$early = self::not_started( $fixture );
+				if ( null !== $early ) {
+					return $early;
 				}
 				$computed = self::compute( $fixture, $sides, $gross, $putt_off );
 				if ( is_wp_error( $computed ) ) {
@@ -303,6 +324,18 @@ final class ResultService {
 			if ( MatchRepository::team_of_user( $fixture, $user_id, true, $tenant_id ) <= 0 || MatchRepository::SUBMITTED !== (string) $fixture['status'] ) {
 				return new WP_Error( 'cgc_not_your_match', __( 'Only the captain or the second player of the team that did not submit the result can dispute it.', 'cgc' ) );
 			}
+			$preview = MatchHandicaps::for_match( $fixture, false, $tenant_id );
+			if ( is_wp_error( $preview ) ) {
+				return $preview;
+			}
+			$checked = self::compute( $fixture, $preview, $gross, $putt_off );
+			if ( is_wp_error( $checked ) ) {
+				return $checked;
+			}
+			$problem = self::unfinished( $checked );
+			if ( null !== $problem ) {
+				return $problem;
+			}
 			$sides = MatchHandicaps::for_match( $fixture, true, $tenant_id );
 			if ( is_wp_error( $sides ) ) {
 				return $sides;
@@ -317,6 +350,10 @@ final class ResultService {
 				}
 				$fixture = $pending['fixture'];
 				$team    = $pending['team'];
+				// Decided under the same lock as the dispute itself, so a late background job cannot stretch the window.
+				if ( self::due( $pending['result'] ) ) {
+					return new WP_Error( 'cgc_window_closed', __( 'The time to dispute this result has passed, so it stands.', 'cgc' ) );
+				}
 				if ( array() !== $gross && is_array( $sides ) ) {
 					$computed = self::compute( $fixture, $sides, $gross, $putt_off );
 					if ( is_wp_error( $computed ) ) {
@@ -394,7 +431,7 @@ final class ResultService {
 		$late    = Clock::now()->modify( '-' . self::SUBMISSION_HOURS . ' hours' )->format( 'Y-m-d H:i:s' );
 		$ids     = $wpdb->get_col(
 			$wpdb->prepare(
-				"SELECT m.id FROM {$matches} m WHERE m.tenant_id = %d AND m.status IN ( 'agreed', 'suspended' ) AND m.scheduled_at IS NOT NULL AND m.scheduled_at <= %s
+				"SELECT m.id FROM {$matches} m WHERE m.tenant_id = %d AND m.status IN ( 'agreed' ) AND m.scheduled_at IS NOT NULL AND m.scheduled_at <= %s
 				AND NOT EXISTS ( SELECT 1 FROM {$events} e WHERE e.match_id = m.id AND e.kind = 'result_overdue' ) ORDER BY m.id ASC LIMIT 200",
 				$tenant_id,
 				$late
@@ -411,7 +448,8 @@ final class ResultService {
 
 	/**
 	 * The 48 hour submission check (Rule 5.10): 48 hours after the agreed date with no scorecard, the match is
-	 * flagged to the organisers as one that may be forfeited. Nothing is forfeited automatically. Runs once.
+	 * flagged to the organisers as one that may be forfeited. Nothing is forfeited automatically. Runs once. A suspended
+	 * match is not flagged: play has not finished, and the suspension rules (resume, replay or coin flip) apply to it.
 	 *
 	 * @param int $match_id  Match.
 	 * @param int $tenant_id Tenant.
@@ -420,14 +458,14 @@ final class ResultService {
 	public static function submission_check( int $match_id, int $tenant_id = 1 ): bool {
 		$fixture = MatchRepository::get( $match_id, $tenant_id );
 		$due     = null === $fixture ? null : MatchRepository::time( (string) $fixture['scheduled_at'] );
-		if ( null === $fixture || null === $due || ! in_array( (string) $fixture['status'], array( MatchRepository::AGREED, MatchRepository::SUSPENDED ), true ) || Clock::now() < $due->modify( '+' . self::SUBMISSION_HOURS . ' hours' ) ) {
+		if ( null === $fixture || null === $due || ! in_array( (string) $fixture['status'], array( MatchRepository::AGREED ), true ) || Clock::now() < $due->modify( '+' . self::SUBMISSION_HOURS . ' hours' ) ) {
 			return false;
 		}
 		$done = MatchTransaction::run(
 			$tenant_id,
 			static function () use ( $match_id, $tenant_id ): bool|WP_Error {
 				$fixture = MatchRepository::get( $match_id, $tenant_id );
-				if ( null === $fixture || array() !== MatchRepository::events( $match_id, 'result_overdue', $tenant_id ) || ! in_array( (string) $fixture['status'], array( MatchRepository::AGREED, MatchRepository::SUSPENDED ), true ) ) {
+				if ( null === $fixture || array() !== MatchRepository::events( $match_id, 'result_overdue', $tenant_id ) || ! in_array( (string) $fixture['status'], array( MatchRepository::AGREED ), true ) ) {
 					return false;
 				}
 				if ( false === MatchRepository::add_event( $match_id, 'result_overdue', 0, 0, array( 'scheduled_at' => (string) $fixture['scheduled_at'] ), $tenant_id ) ) {
@@ -467,7 +505,7 @@ final class ResultService {
 		$events  = Schema::table( 'match_events' );
 		$rows    = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT m.* FROM {$matches} m WHERE m.tenant_id = %d AND m.status IN ( 'agreed', 'suspended' )
+				"SELECT m.* FROM {$matches} m WHERE m.tenant_id = %d AND m.status IN ( 'agreed' )
 				AND EXISTS ( SELECT 1 FROM {$events} e WHERE e.match_id = m.id AND e.kind = 'result_overdue' ) ORDER BY m.scheduled_at ASC LIMIT 200",
 				$tenant_id
 			),
@@ -641,9 +679,9 @@ final class ResultService {
 	 * @param string               $status    New status.
 	 * @param array<string, mixed> $more      More columns.
 	 * @param int                  $tenant_id Tenant.
-	 * @return true|WP_Error
+	 * @return bool|WP_Error
 	 */
-	public static function set_match_status( int $match_id, string $status, array $more, int $tenant_id = 1 ): true|WP_Error {
+	public static function set_match_status( int $match_id, string $status, array $more, int $tenant_id = 1 ): bool|WP_Error {
 		global $wpdb;
 
 		$done = $wpdb->update(
@@ -693,6 +731,26 @@ final class ResultService {
 			);
 		}
 		return null;
+	}
+
+	/**
+	 * The error for a match that has not started yet (its agreed tee time is still ahead), or null.
+	 *
+	 * @param array<string, mixed> $fixture Match row.
+	 */
+	private static function not_started( array $fixture ): ?WP_Error {
+		$start = MatchRepository::time( (string) ( $fixture['scheduled_at'] ?? '' ) );
+		if ( null === $start || $start <= Clock::now() ) {
+			return null;
+		}
+		return new WP_Error(
+			'cgc_not_started',
+			sprintf(
+				/* translators: %s: date and time. */
+				__( 'This match is not due to start until %s, so a scorecard cannot be submitted yet.', 'cgc' ),
+				wp_date( 'j M Y H:i T', $start->getTimestamp() )
+			)
+		);
 	}
 
 	/**

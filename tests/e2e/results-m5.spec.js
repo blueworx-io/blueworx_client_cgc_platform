@@ -187,6 +187,8 @@ test( 'a match with no scorecard 48 hours after its date is flagged once as one 
 	const row = S.admin.locator( '[data-cgc-overdue] tr[data-match="' + S.m.late + '"]' );
 	await expect( row ).toContainText( 'M5-LATE' );
 	await expect( row ).toContainText( 'May forfeit' );
+	// A suspended match is not flagged: play has not finished.
+	expect( ( await state( S.m.susp ) ).events ).not.toContain( 'result_overdue' );
 	// The other matches were played on 10 May and are not yet due.
 	expect( ( await state( S.m.ui1 ) ).events ).not.toContain( 'result_overdue' );
 } );
@@ -307,7 +309,7 @@ test( 'a captain enters the scorecard in the portal and the engine works out the
 	await expect( form ).toBeVisible();
 	// The strokes each player gets are shown beside the score boxes.
 	await expect( form.locator( '.cgc-portal__stroke' ).first() ).toBeVisible();
-	await expect( form.locator( 'input[name^="gross["]' ) ).toHaveCount( 4 * 22 );
+	await expect( form.locator( 'input[name^="gross["]' ) ).toHaveCount( 4 * 36 );
 	// There is no box to type a winner or a margin.
 	await expect( form.locator( 'input[name*="margin"], input[name*="winner"], select[name="winner"]' ) ).toHaveCount( 0 );
 	await fillScorecard( form, a3and2( sides ) );
@@ -475,4 +477,71 @@ test( '"Simulate Wedge result" signs a realistic payload and sends it to the rea
 	const bad = await state( S.m.sim2 );
 	expect( bad.match.status ).toBe( 'disputed' );
 	await expect( S.admin.locator( '[data-cgc-disputes]' ) ).toContainText( 'M5-SIM2' );
+} );
+
+test( 'a scorecard with a blank score, or for a match that has not started, is refused and stores nothing', async () => {
+	await clock( '2027-05-10 18:00:00' );
+	const sides = await sidesOf( S.m.win );
+	const gross = a3and2( sides );
+	delete gross[ sides.b[ 1 ].player_id ][ 5 ];
+	const blank = await probe( 'svc', { call: 'submit', id: String( S.m.win ), user: String( S.t[ 19 ].users.captain ), gross: JSON.stringify( gross ) } );
+	expect( blank.code ).toBe( 'cgc_bad_scorecard' );
+	expect( blank.message ).toContain( 'hole 5' );
+	expect( ( await state( S.m.win ) ).results ).toHaveLength( 0 );
+
+	// The agreed tee time of this match is 20 May.
+	const early = await probe( 'svc', { call: 'submit', id: String( S.m.future ), user: String( S.t[ 21 ].users.captain ), gross: JSON.stringify( a3and2( await sidesOf( S.m.future ) ) ) } );
+	expect( early.code ).toBe( 'cgc_not_started' );
+	expect( ( await state( S.m.future ) ).results ).toHaveLength( 0 );
+} );
+
+test( 'the other team cannot dispute once the 48 hours have passed, even before the background job has run', async () => {
+	const id = S.m.win;
+	const sides = await sidesOf( id );
+	await clock( '2027-05-10 18:00:00' );
+	const sent = await probe( 'svc', { call: 'submit', id: String( id ), user: String( S.t[ 19 ].users.captain ), gross: JSON.stringify( a3and2( sides ) ) } );
+	expect( sent.code ).toBe( 'ok' );
+	await clock( '2027-05-12 18:30:00' );
+	const late = await probe( 'svc', { call: 'dispute', id: String( id ), user: String( S.t[ 20 ].users.captain ), reason: 'Too late.' } );
+	expect( late.code ).toBe( 'cgc_window_closed' );
+	expect( ( await state( id ) ).disputes ).toHaveLength( 0 );
+	expect( ( await sweep() ).confirmed ).toBeGreaterThanOrEqual( 1 );
+	expect( ( await state( id ) ).results[ 0 ].status ).toBe( 'auto_confirmed' );
+	await clock( '2027-05-10 18:00:00' );
+} );
+
+test( 'a Wedge winner that the scores recompute as level goes to the dispute queue, and a level card cannot be accepted as the result', async () => {
+	const id = S.m.wtie;
+	const sides = await sidesOf( id );
+	const teams = { a: S.t[ 17 ].team, b: S.t[ 18 ].team };
+	const captains = [ { cgc_player_id: S.t[ 17 ].players.captain }, { cgc_player_id: S.t[ 18 ].players.captain } ];
+	const body = JSON.stringify( payload( null, sides, teams, scorecard( sides, 18 ), { event_id: 'evt_m5_tie', code: 'M5-WTIE', signed: captains, margin: '1 UP' } ) );
+	const response = await postWedge( body );
+	expect( response.status() ).toBe( 200 );
+	expect( ( await response.json() ).status ).toBe( 'disputed' );
+	const made = await state( id );
+	expect( made.match.status ).toBe( 'disputed' );
+	expect( made.disputes[ 0 ].reason ).toContain( 'level' );
+
+	const accept = await probe( 'svc', { call: 'resolve', dispute: String( made.disputes[ 0 ].id ), choice: 'result:' + made.results[ 0 ].id } );
+	expect( accept.code ).toBe( 'cgc_no_winner' );
+	const ruled = await probe( 'svc', { call: 'resolve', dispute: String( made.disputes[ 0 ].id ), choice: 'rule', winner: String( teams.b ) } );
+	expect( ruled.code ).toBe( 'ok' );
+	const done = await state( id );
+	expect( done.match.status ).toBe( 'completed' );
+	expect( Number( done.match.winner_team_id ) ).toBe( teams.b );
+	expect( done.match.result_method ).toBe( 'admin_override' );
+} );
+
+test( 'a match played on the last day still has 48 hours for its scorecard before the deadline policy runs', async () => {
+	const id = S.m.dl;
+	const sides = await sidesOf( id );
+	// Played 23 May 20:00, deadline 23:59. At 24 May 10:00 the deadline has passed but the 48 hours have not.
+	await clock( '2027-05-24 10:00:00' );
+	await sweep();
+	expect( ( await state( id ) ).match.status ).toBe( 'agreed' );
+	const sent = await probe( 'svc', { call: 'submit', id: String( id ), user: String( S.t[ 25 ].users.captain ), gross: JSON.stringify( a3and2( sides ) ) } );
+	expect( sent.code ).toBe( 'ok' );
+	expect( ( await state( id ) ).match.status ).toBe( 'result_submitted' );
+	await clock( '2027-05-10 18:00:00' );
 } );

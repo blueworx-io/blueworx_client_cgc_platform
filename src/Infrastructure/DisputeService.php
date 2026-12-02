@@ -314,6 +314,9 @@ final class DisputeService {
 						$result = null;
 					}
 				}
+				if ( null !== $result && 'rule' !== $choice && (int) ( $result['winner_team_id'] ?? 0 ) <= 0 ) {
+					return new WP_Error( 'cgc_no_winner', __( 'That scorecard leaves the match level, so it does not decide it. Rule a winner instead.', 'cgc' ) );
+				}
 				if ( null === $result ) {
 					return new WP_Error( 'cgc_bad_choice', __( 'Choose a scorecard to accept, or rule a winner.', 'cgc' ) );
 				}

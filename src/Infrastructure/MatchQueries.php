@@ -149,4 +149,26 @@ final class MatchQueries {
 		);
 		return is_array( $rows ) ? array_values( $rows ) : array();
 	}
+
+	/**
+	 * Drawn matches that can still take a result: both teams known, being arranged, with a course. For the Wedge simulator.
+	 *
+	 * @param int $limit     Rows.
+	 * @param int $tenant_id Tenant.
+	 * @return list<array<string, mixed>>
+	 */
+	public static function ready_for_result( int $limit, int $tenant_id = 1 ): array {
+		global $wpdb;
+
+		$matches = Schema::table( 'matches' );
+		$rows    = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT * FROM {$matches} WHERE tenant_id = %d AND team_a_id IS NOT NULL AND team_b_id IS NOT NULL AND course_id IS NOT NULL AND status IN ( 'open', 'proposing', 'agreed', 'suspended' ) ORDER BY deadline_at ASC, id ASC LIMIT %d",
+				$tenant_id,
+				$limit
+			),
+			ARRAY_A
+		);
+		return is_array( $rows ) ? array_values( $rows ) : array();
+	}
 }

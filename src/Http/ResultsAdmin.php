@@ -111,7 +111,7 @@ final class ResultsAdmin {
 		} else {
 			$from = MatchRepository::team_name( $team );
 		}
-		echo '<div class="bw-stack-gap" data-result="' . esc_attr( (string) $result['id'] ) . '"><p><strong>' . esc_html(
+		echo '<div data-result="' . esc_attr( (string) $result['id'] ) . '"><p><strong>' . esc_html(
 			/* translators: %s: who sent the scorecard. */
 			sprintf( __( 'Scorecard from %s', 'cgc' ), $from )
 		) . '</strong></p><p>' . esc_html(
@@ -222,10 +222,7 @@ final class ResultsAdmin {
 			sprintf( __( 'Wedge sends signed results to %s. Each request is checked (signature and a timestamp within 5 minutes), each event id is kept once, and the result is worked out again from the scores.', 'cgc' ), rest_url( 'cgc/v1/wedge/webhook' ) )
 		) . '</p>';
 		if ( DemoMode::enabled() && current_user_can( 'cgc_manage_platform' ) ) {
-			$open = array_filter(
-				MatchQueries::for_admin( 200 ),
-				static fn( array $row ): bool => in_array( (string) $row['status'], MatchRepository::ARRANGING, true )
-			);
+			$open = MatchQueries::ready_for_result( 200 );
 			if ( array() === $open ) {
 				echo '<p>' . esc_html__( 'No match is ready for a simulated result.', 'cgc' ) . '</p>';
 			} else {
