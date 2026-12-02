@@ -121,6 +121,7 @@ final class DrawServiceTest extends TestCase {
 		// Every team has a verified captain and second player unless a test scripted its roster first.
 		$this->db
 			->when( '/FROM wp_cgc_team_members m\s+LEFT JOIN/', $this->roster( 2 ) )
+			->when( '/SELECT id FROM wp_cgc_teams WHERE group_id/', array_map( static fn( array $t ): array => array( 'id' => $t['id'] ), array_slice( $teams, 0, $still_entered ) ) )
 			->when( '/FROM wp_cgc_teams t/', array_slice( $teams, 0, $still_entered ) )
 			->when( '/FROM wp_cgc_matches WHERE group_id/', $rows );
 	}
@@ -452,7 +453,7 @@ final class DrawServiceTest extends TestCase {
 		$this->four_team_draw( 'draft' );
 		$this->assertIsArray( DrawService::publish( self::GROUP, DrawService::fixtures_revision( $this->fixture_rows, 'abc123', 'late_entry' ) ) );
 
-		$lock = $this->db->position( '/FROM wp_cgc_team_members m.*wp_cgc_players.*FOR UPDATE/s' );
+		$lock = $this->db->position( '/SELECT m\.id, p\.id AS player .*FOR UPDATE/s' );
 		$this->assertNotNull( $lock, 'The members and players are locked until the draw is saved.' );
 		$this->assertLessThan( $this->db->position( '/^UPDATE wp_cgc_groups SET draw_published_at/' ), $lock );
 	}
@@ -682,8 +683,32 @@ final class DrawServiceTest extends TestCase {
 		$this->four_team_draw( 'draft' );
 		$this->assertIsArray( DrawService::publish( self::GROUP, DrawService::fixtures_revision( $this->fixture_rows, 'abc123', 'late_entry' ) ) );
 
-		$lock = $this->db->position( '/FROM wp_cgc_team_members m.*wp_cgc_players.*FOR UPDATE/s' );
+		$lock = $this->db->position( '/SELECT m\.id, p\.id AS player .*FOR UPDATE/s' );
 		$this->assertLessThan( $this->db->position( '/FROM wp_cgc_matches WHERE group_id/' ), $lock, 'The snapshot of a plain read must start after the lock.' );
+	}
+
+	public function test_no_plain_read_of_the_roster_comes_before_the_roster_lock_in_a_publish(): void {
+		// The team list has a combined-index subquery over members and players: a FOR UPDATE on the outer query does not lock it, so it is a plain read.
+		$row = array(
+			'id'                => self::GROUP,
+			'stage_id'          => 2,
+			'region_id'         => 3,
+			'name'              => 'South West 1',
+			'seeding_method'    => 'random',
+			'bye_policy'        => 'late_entry',
+			'draw_seed'         => 'abc123',
+			'draw_published_at' => null,
+		);
+		$this->db->when( '/FROM wp_cgc_groups WHERE id = ' . self::GROUP . ' /', $row );
+		$this->four_team_draw( 'draft' );
+		$this->assertIsArray( DrawService::publish( self::GROUP, DrawService::fixtures_revision( $this->fixture_rows, 'abc123', 'late_entry' ) ) );
+
+		$ids  = $this->db->position( '/SELECT id FROM wp_cgc_teams WHERE group_id.*FOR UPDATE/s' );
+		$lock = $this->db->position( '/SELECT m\\.id, p\\.id AS player .*FOR UPDATE/s' );
+		$list = $this->db->position( '/FROM wp_cgc_teams t/' );
+		$this->assertNotNull( $ids );
+		$this->assertLessThan( $lock, $ids, 'The team ids are read with a locking read that has no subquery.' );
+		$this->assertLessThan( $list, $lock, 'The members and players are locked before the team list (with its subquery) is read.' );
 	}
 
 	public function test_the_team_that_arrived_first_is_home_when_the_waiting_team_finished_later(): void {

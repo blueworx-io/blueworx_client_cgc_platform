@@ -242,12 +242,14 @@ final class DrawService {
 					return new WP_Error( 'cgc_already_published', __( 'This draw is already published.', 'cgc' ) );
 				}
 				// Locked: a team cannot be refunded or withdrawn until the draw is published and the transaction ends.
-				$teams = GroupService::teams( $group_id, $tenant_id, true );
+				// The ids come first, from a locking read with no subquery (the team list below has a plain-read subquery over members and players).
+				$team_ids = GroupService::locked_team_ids( $group_id, $tenant_id );
 				// The members and players the entry rules read are locked too, before any plain read starts this transaction's snapshot.
-				if ( ! TeamRepository::lock_roster( array_map( 'intval', array_column( $teams, 'id' ) ), $tenant_id ) ) {
+				if ( null === $team_ids || ! TeamRepository::lock_roster( $team_ids, $tenant_id ) ) {
 					return StructureTransaction::db_error();
 				}
-				$rows = self::match_rows( $group_id, $tenant_id );
+				$teams = GroupService::teams( $group_id, $tenant_id, true );
+				$rows  = self::match_rows( $group_id, $tenant_id );
 				if ( array() === $rows || count( $teams ) < 2 ) {
 					return new WP_Error( 'cgc_no_draw', __( 'Draw the group and check the preview before publishing.', 'cgc' ) );
 				}

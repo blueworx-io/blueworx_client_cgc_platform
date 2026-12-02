@@ -124,6 +124,26 @@ final class GroupService {
 	}
 
 	/**
+	 * Ids of a group's entered teams, read with a locking read that has no subquery, so nothing else is read
+	 * (and no transaction snapshot is started) before the caller locks the rest of what it needs.
+	 *
+	 * @param int $group_id  Group id.
+	 * @param int $tenant_id Tenant.
+	 * @return array<int, int>|null Team ids, or null when the read failed.
+	 */
+	public static function locked_team_ids( int $group_id, int $tenant_id = 1 ): ?array {
+		global $wpdb;
+
+		$table    = Schema::table( 'teams' );
+		$statuses = "'" . implode( "','", self::ENTERED ) . "'";
+		$rows     = $wpdb->get_results( $wpdb->prepare( "SELECT id FROM {$table} WHERE group_id = %d AND tenant_id = %d AND status IN ({$statuses}) ORDER BY id ASC FOR UPDATE", $group_id, $tenant_id ), ARRAY_A );
+		if ( ! is_array( $rows ) || Db::last_query_failed() ) {
+			return null;
+		}
+		return array_map( static fn( array $row ): int => (int) $row['id'], $rows );
+	}
+
+	/**
 	 * Entered teams that are in no group.
 	 *
 	 * @param int $tournament_id Tournament id.

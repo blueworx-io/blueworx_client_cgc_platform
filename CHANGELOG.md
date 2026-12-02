@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.4
+
+- Review round 3 fix. Publishing now reads the team ids with a locking read that has no subquery and locks the roster before the team list (whose combined-index subquery is a plain read), so the entry check cannot use a snapshot older than the lock. Plugin version 0.4.4.
+
 ## 0.4.3
 
 - Review round 2 fixes. An empty place nobody can still reach (a bye or a played match whose winner left, or a 2nd Chance place whose Main loser never arrives) now counts as forfeited, so the opponent gets a walkover; publishing locks the roster before its first plain read; the earlier finisher is home after a walkover and only an exact tie is random; Update the draw reports a failed read and says when nothing needed changing. Plugin version 0.4.3.
