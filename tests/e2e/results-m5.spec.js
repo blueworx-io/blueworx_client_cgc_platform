@@ -644,3 +644,33 @@ test( 'a Wedge card for a match that is to be replayed is refused until a new da
 	expect( ( await response.json() ).code ).toBe( 'cgc_replay_not_arranged' );
 	expect( ( await state( id ) ).results ).toHaveLength( 0 );
 } );
+
+test( 'a saved Wedge card is not overtaken by the deadline forfeit, and a replay card must be sent after the replay started', async () => {
+	// The deadline (5 June) has passed and so has the scorecard window; the card arrived a few seconds ago and is not processed yet.
+	await clock( '2027-06-06 10:00:00' );
+	const id = S.m.pend;
+	const sides = await sidesOf( id );
+	const teams = { a: S.t[ 38 ].team, b: S.t[ 39 ].team };
+	const captains = [ { cgc_player_id: S.t[ 38 ].players.captain }, { cgc_player_id: S.t[ 39 ].players.captain } ];
+	const body = JSON.stringify( payload( null, sides, teams, a3and2( sides ), { event_id: 'evt_m5_pend', code: 'M5-PEND', signed: captains } ) );
+	await S.admin.request.post( '/wp-admin/?cgc_test_m5=stuck&event_id=evt_m5_pend', { form: { body } } );
+	await sweep();
+	expect( ( await state( id ) ).match.status ).toBe( 'agreed' );
+	await clock( '2027-06-06 10:02:00' );
+	await sweep();
+	const done = await state( id );
+	expect( done.match.status ).toBe( 'completed' );
+	expect( done.match.source ).toBe( 'wedge' );
+	expect( done.match.result_method ).toBe( 'regulation' );
+
+	// A replay with a new date: a card sent before that date (the original match) is refused.
+	const replay = S.m.replay2;
+	const replay_sides = await sidesOf( replay );
+	const replay_teams = { a: S.t[ 40 ].team, b: S.t[ 41 ].team };
+	const late = JSON.stringify( payload( null, replay_sides, replay_teams, a3and2( replay_sides ), { event_id: 'evt_m5_replay2', code: 'M5-REPLAY2' } ) );
+	const refused = await postWedge( late );
+	expect( refused.status() ).toBe( 409 );
+	expect( ( await refused.json() ).code ).toBe( 'cgc_replay_not_started' );
+	expect( ( await state( replay ) ).results ).toHaveLength( 0 );
+	await clock( '2027-05-10 18:00:00' );
+} );

@@ -383,7 +383,9 @@ final class ResultService {
 					if ( null !== $problem ) {
 						return $problem;
 					}
-					$counter = self::insert( $fixture, $user_id, $team, $gross, $computed, $sides, self::DISPUTED, 'manual', Clock::mysql(), $tenant_id );
+					// The same match was played, so the counter card keeps the finish time of the card it disputes (it decides who is home next).
+					$finish  = (string) ( $pending['result']['computed']['played_at'] ?? Clock::mysql() );
+					$counter = self::insert( $fixture, $user_id, $team, $gross, $computed, $sides, self::DISPUTED, 'manual', Clock::mysql(), $tenant_id, array( 'played_at' => $finish ) );
 					if ( is_wp_error( $counter ) ) {
 						return $counter;
 					}
@@ -452,7 +454,7 @@ final class ResultService {
 		$ids     = $wpdb->get_col(
 			$wpdb->prepare(
 				"SELECT m.id FROM {$matches} m WHERE m.tenant_id = %d AND m.status IN ( 'agreed' ) AND m.scheduled_at IS NOT NULL AND m.scheduled_at <= %s
-				AND NOT EXISTS ( SELECT 1 FROM {$events} e WHERE e.match_id = m.id AND e.kind = 'result_overdue' AND NOT EXISTS ( SELECT 1 FROM {$events} r WHERE r.match_id = m.id AND r.kind = 'resumed' AND r.id > e.id ) ) ORDER BY m.id ASC LIMIT 200",
+				AND NOT EXISTS ( SELECT 1 FROM {$events} e WHERE e.match_id = m.id AND e.kind = 'result_overdue' AND NOT EXISTS ( SELECT 1 FROM {$events} r WHERE r.match_id = m.id AND r.kind IN ( 'resumed', 'replay', 'accepted', 'cancelled' ) AND r.id > e.id ) ) ORDER BY m.id ASC LIMIT 200",
 				$tenant_id,
 				$late
 			)
@@ -527,7 +529,7 @@ final class ResultService {
 		$rows    = $wpdb->get_results(
 			$wpdb->prepare(
 				"SELECT m.* FROM {$matches} m WHERE m.tenant_id = %d AND m.status IN ( 'agreed' )
-				AND EXISTS ( SELECT 1 FROM {$events} e WHERE e.match_id = m.id AND e.kind = 'result_overdue' AND NOT EXISTS ( SELECT 1 FROM {$events} r WHERE r.match_id = m.id AND r.kind = 'resumed' AND r.id > e.id ) ) ORDER BY m.scheduled_at ASC LIMIT 200",
+				AND EXISTS ( SELECT 1 FROM {$events} e WHERE e.match_id = m.id AND e.kind = 'result_overdue' AND NOT EXISTS ( SELECT 1 FROM {$events} r WHERE r.match_id = m.id AND r.kind IN ( 'resumed', 'replay', 'accepted', 'cancelled' ) AND r.id > e.id ) ) ORDER BY m.scheduled_at ASC LIMIT 200",
 				$tenant_id
 			),
 			ARRAY_A
@@ -786,8 +788,8 @@ final class ResultService {
 	}
 
 	/**
-	 * Whether the match has a missing-scorecard flag that still stands. A flag raised before a suspended match resumed is stale:
-	 * play is on again.
+	 * Whether the match has a missing-scorecard flag that still stands. A flag raised before the match resumed, was replayed or
+	 * was given a new date is stale.
 	 *
 	 * @param int $match_id  Match.
 	 * @param int $tenant_id Tenant.
@@ -797,7 +799,8 @@ final class ResultService {
 		foreach ( MatchRepository::events( $match_id, '', $tenant_id ) as $event ) {
 			if ( 'result_overdue' === $event['kind'] ) {
 				$active = true;
-			} elseif ( 'resumed' === $event['kind'] ) {
+			} elseif ( in_array( $event['kind'], array( 'resumed', 'replay', 'accepted', 'cancelled' ), true ) ) {
+				// Play resumed, a replay was ordered, or a new date was agreed or the date cancelled: an older flag no longer stands.
 				$active = false;
 			}
 		}

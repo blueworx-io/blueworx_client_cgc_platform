@@ -47,6 +47,10 @@ final class DeadlineService {
 				if ( ! in_array( (string) $fixture['status'], MatchRepository::ARRANGING, true ) ) {
 					return '';
 				}
+				// A Wedge card that is saved but not yet processed may be this match's result: wait for it before any forfeit.
+				if ( WedgeService::has_pending( (string) $fixture['code'], $tenant_id ) ) {
+					return '';
+				}
 				// A match played on or before the last day has 48 hours after its tee time to get its scorecard in (Rule 5.10) before the forfeit policy decides.
 				$played = ResultService::play_anchor( $fixture, $tenant_id );
 				$due    = ResultService::submission_due( $fixture, $tenant_id );

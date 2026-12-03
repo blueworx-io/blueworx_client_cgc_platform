@@ -234,8 +234,8 @@ final class MatchJobs {
 			}
 		}
 		$played = MatchRepository::time( (string) ( $fixture['scheduled_at'] ?? '' ) );
-		if ( null !== $played && MatchRepository::AGREED === (string) $fixture['status'] ) {
-			$due = $played->modify( '+' . ResultService::SUBMISSION_HOURS . ' hours' );
+		$due    = ResultService::submission_due( $fixture, (int) $tenant_id );
+		if ( null !== $played && null !== $due && MatchRepository::AGREED === (string) $fixture['status'] ) {
 			if ( $due > Clock::now() ) {
 				as_schedule_single_action( $due->getTimestamp(), 'cgc_result_submission_due', $args, self::GROUP, true );
 			}

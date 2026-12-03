@@ -133,6 +133,13 @@ final class WedgeService {
 			return $outcome;
 		}
 		if ( is_wp_error( $outcome ) ) {
+			// An overlapping attempt may have saved this very card a moment ago: then it is a success, not a failure.
+			$fixture  = MatchRepository::by_code( (string) $payload['match_code'], $tenant_id );
+			$recorded = null === $fixture ? null : self::recorded( $fixture, $payload, $tenant_id );
+			if ( null !== $recorded ) {
+				$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET processed_at = %s, error = '', updated_at = %s WHERE id = %d", $now, $now, $row_id ) );
+				return $recorded;
+			}
 			$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET error = %s, updated_at = %s WHERE id = %d AND processed_at IS NULL", mb_substr( $outcome->get_error_message(), 0, 1000 ), $now, $row_id ) );
 		} else {
 			$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET processed_at = %s, error = '', updated_at = %s WHERE id = %d", $now, $now, $row_id ) );
@@ -240,6 +247,10 @@ final class WedgeService {
 			return array( 'status' => 'recorded' );
 		}
 		$fixture = MatchRepository::by_code( (string) $payload['match_code'], $tenant_id );
+		if ( null === $fixture && Db::last_query_failed() ) {
+			// The lookup itself failed: that says nothing about the match, so the card is tried again.
+			return new WP_Error( 'cgc_db_error', __( 'The database did not answer, so the card will be tried again.', 'cgc' ), array( 'status' => 503 ) );
+		}
 		if ( null === $fixture || empty( $fixture['team_a_id'] ) || empty( $fixture['team_b_id'] ) ) {
 			return new WP_Error( 'cgc_unknown_match', __( 'No match with that code has both teams yet.', 'cgc' ), array( 'status' => 404 ) );
 		}
@@ -251,19 +262,23 @@ final class WedgeService {
 			return new WP_Error( 'cgc_team_mismatch', __( 'The teams in the payload are not the teams of that match.', 'cgc' ), array( 'status' => 422 ) );
 		}
 		// A card of this very event that was saved before an interruption: nothing more to do.
-		foreach ( ResultService::for_match( (int) $fixture['id'], array(), $tenant_id ) as $existing ) {
-			if ( (string) ( $existing['computed']['wedge']['event_id'] ?? '' ) === (string) $payload['event_id'] ) {
-				return array(
-					'status'    => 'already_recorded',
-					'result_id' => (int) $existing['id'],
-				);
-			}
+		$recorded = self::recorded( $fixture, $payload, $tenant_id );
+		if ( null !== $recorded ) {
+			return $recorded;
 		}
 		if ( ! in_array( (string) $fixture['status'], MatchRepository::ARRANGING, true ) ) {
 			return new WP_Error( 'cgc_match_not_open', __( 'That match already has a result or is not ready for one.', 'cgc' ), array( 'status' => 409 ) );
 		}
 		if ( ResultService::awaiting_replay( $fixture, $tenant_id ) ) {
 			return new WP_Error( 'cgc_replay_not_arranged', __( 'That match is to be replayed and has no new date yet, so this card cannot be its result.', 'cgc' ), array( 'status' => 409 ) );
+		}
+		// A replay result must be played after the new tee time: a late card from the original match cannot decide the replay.
+		if ( array() !== MatchRepository::events( (int) $fixture['id'], 'replay', $tenant_id ) ) {
+			$start = MatchRepository::time( (string) ( $fixture['scheduled_at'] ?? '' ) );
+			$sent  = self::sent_at( (string) ( $payload['sent_at'] ?? '' ) );
+			if ( null === $start || null === $sent || $sent < $start->format( 'Y-m-d H:i:s' ) ) {
+				return new WP_Error( 'cgc_replay_not_started', __( 'That match is to be replayed, and this card was not sent after the replay started.', 'cgc' ), array( 'status' => 409 ) );
+			}
 		}
 		// Strokes are only worked out here. They are stored once the card has been read and scored, just before the result is saved.
 		$sides = MatchHandicaps::for_match( $fixture, false, $tenant_id );
@@ -293,20 +308,22 @@ final class WedgeService {
 			return new WP_Error( $problem->get_error_code(), $problem->get_error_message(), array( 'status' => 422 ) );
 		}
 
-		// The strokes are saved now, and the card is scored again with exactly what was saved, so the recorded winner always matches the saved handicaps.
+		// The card scores, so the strokes are saved now (a card that does not score saves nothing). The recorded winner must match what was saved: when a handicap changed since the preview, the card is scored again with what was saved.
 		$stored = MatchHandicaps::for_match( $fixture, true, $tenant_id );
 		if ( is_wp_error( $stored ) ) {
 			return new WP_Error( $stored->get_error_code(), $stored->get_error_message(), array( 'status' => 422 ) );
 		}
-		$sides    = $stored;
-		$computed = self::score_card( $fixture, $sides, $payload );
-		if ( is_wp_error( $computed ) ) {
-			return $computed;
-		}
-		$level   = ScorecardEngine::TIED === $computed['state'];
-		$problem = $level ? null : ResultService::unfinished( $computed );
-		if ( null !== $problem ) {
-			return new WP_Error( $problem->get_error_code(), $problem->get_error_message(), array( 'status' => 422 ) );
+		if ( self::strokes_of( $stored ) !== self::strokes_of( $sides ) ) {
+			$sides    = $stored;
+			$computed = self::score_card( $fixture, $sides, $payload );
+			if ( is_wp_error( $computed ) ) {
+				return $computed;
+			}
+			$level   = ScorecardEngine::TIED === $computed['state'];
+			$problem = $level ? null : ResultService::unfinished( $computed );
+			if ( null !== $problem ) {
+				return new WP_Error( $problem->get_error_code(), $problem->get_error_message(), array( 'status' => 422 ) );
+			}
 		}
 
 		$mismatches = self::mismatches( $payload, $computed, $sides );
@@ -443,6 +460,59 @@ final class WedgeService {
 				);
 			}
 		);
+	}
+
+	/**
+	 * Whether a saved Wedge card for this match code is still waiting to be processed (no outcome and no permanent error).
+	 * A deadline waits for it, so a card that has arrived is never overtaken by a forfeit.
+	 *
+	 * @param string $code      Match code.
+	 * @param int    $tenant_id Tenant.
+	 */
+	public static function has_pending( string $code, int $tenant_id = 1 ): bool {
+		global $wpdb;
+
+		$table = Schema::table( 'webhook_events' );
+		$like  = '%"' . $wpdb->esc_like( $code ) . '"%';
+		$found = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$table} WHERE tenant_id = %d AND processed_at IS NULL AND ( error IS NULL OR error = '' ) AND payload_json LIKE %s LIMIT 1", $tenant_id, $like ) );
+		return null !== $found && '' !== (string) $found;
+	}
+
+	/**
+	 * The outcome of a card of this event that was already saved as a result of the match, or null.
+	 *
+	 * @param array<string, mixed> $fixture   Match row.
+	 * @param array<string, mixed> $payload   Parsed payload.
+	 * @param int                  $tenant_id Tenant.
+	 * @return array<string, mixed>|null
+	 */
+	private static function recorded( array $fixture, array $payload, int $tenant_id ): ?array {
+		foreach ( ResultService::for_match( (int) $fixture['id'], array(), $tenant_id ) as $existing ) {
+			if ( (string) ( $existing['computed']['wedge']['event_id'] ?? '' ) === (string) $payload['event_id'] ) {
+				return array(
+					'status'    => 'already_recorded',
+					'result_id' => (int) $existing['id'],
+				);
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Every player's strokes, to tell whether two readings of the handicaps agree.
+	 *
+	 * @param array<string, mixed> $sides From MatchHandicaps::for_match().
+	 * @return array<int, int>
+	 */
+	private static function strokes_of( array $sides ): array {
+		$out = array();
+		foreach ( array( 'a', 'b' ) as $key ) {
+			foreach ( $sides[ $key ] as $player ) {
+				$out[ $player['player_id'] ] = $player['strokes'];
+			}
+		}
+		ksort( $out );
+		return $out;
 	}
 
 	/**
