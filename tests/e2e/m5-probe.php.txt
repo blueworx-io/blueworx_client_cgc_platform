@@ -12,6 +12,22 @@ use CGC\Championship\Infrastructure\MatchRepository;
 use CGC\Championship\Infrastructure\ResultService;
 use CGC\Championship\Infrastructure\WedgeService;
 
+// A test can make one database read fail inside a request: ?cgc_test_break=<text> turns the first query containing that
+// text into one that fails, the way a dropped connection would. Only in this test site.
+add_filter(
+	'query',
+	static function ( $sql ) {
+		static $done = false;
+		$text = isset( $_GET['cgc_test_break'] ) ? sanitize_text_field( wp_unslash( $_GET['cgc_test_break'] ) ) : '';
+		if ( $done || '' === $text || false === strpos( (string) $sql, $text ) ) {
+			return $sql;
+		}
+		$done = true;
+		$GLOBALS['wpdb']->suppress_errors( true );
+		return 'SELECT * FROM cgc_test_no_such_table';
+	}
+);
+
 add_action(
 	'init',
 	function () {
@@ -222,7 +238,7 @@ add_action(
 			foreach ( array( 'UI A', 'UI B', 'UI C', 'UI D' ) as $i => $name ) {
 				$t[ 'ui' . ( $i + 1 ) ] = $make_team( 'M5 ' . $name, true );
 			}
-			for ( $i = 1; $i <= 41; $i++ ) {
+			for ( $i = 1; $i <= 53; $i++ ) {
 				$t[ $i ] = $make_team( 'M5 t' . $i, false );
 			}
 			$day = '2027-05-10 10:00:00';
@@ -254,6 +270,12 @@ add_action(
 				'fin'     => $add( 'M5-FIN', 36, $t[36]['team'], $t[37]['team'], 'agreed', $day, null, null, '2027-06-30 23:59:00' ),
 				'pend'    => $add( 'M5-PEND', 37, $t[38]['team'], $t[39]['team'], 'agreed', $day, null, null, '2027-06-05 23:59:00' ),
 				'replay2' => $add( 'M5-REPLAY2', 38, $t[40]['team'], $t[41]['team'], 'agreed', '2027-05-20 10:00:00', null, null, '2027-06-30 23:59:00' ),
+				'long'    => $add( 'M5-LONG', 39, $t[42]['team'], $t[43]['team'], 'agreed', '2027-05-23 10:00:00' ),
+				'frz'     => $add( 'M5-FRZ', 40, $t[44]['team'], $t[45]['team'], 'agreed', $day ),
+				'pad'     => $add( 'M5-PAD', 41, $t[46]['team'], $t[47]['team'], 'proposing', null, null, null, '2027-06-20 23:59:00' ),
+				'rd'      => $add( 'M5-RD', 42, $t[48]['team'], $t[49]['team'], 'agreed', $day, null, null, '2027-06-30 23:59:00' ),
+				'nos'     => $add( 'M5-NOS', 43, $t[50]['team'], $t[51]['team'], 'agreed', $day, null, null, '2027-06-30 23:59:00' ),
+				'fut2'    => $add( 'M5-FUT2', 44, $t[52]['team'], $t[53]['team'], 'agreed', '2027-05-21 10:00:00', null, null, '2027-06-30 23:59:00' ),
 			);
 			$wpdb->update( $p . 'matches', array( 'loser_next_match_id' => $m['sct'], 'loser_next_slot' => 1 ), array( 'id' => $m['sc'] ) );
 			$wpdb->insert( $p . 'match_events', $base + array( 'match_id' => $m['replay'], 'kind' => 'replay', 'payload_json' => '{}' ) );
@@ -352,6 +374,63 @@ add_action(
 			// Saves a Wedge event the way the webhook does, but never processes it (the request stopped part way).
 			$wpdb->insert( $p . 'webhook_events', array( 'tenant_id' => 1, 'created_at' => Clock::mysql(), 'updated_at' => Clock::mysql(), 'is_demo' => 1, 'source' => 'wedge', 'event_id' => sanitize_text_field( wp_unslash( $_GET['event_id'] ?? '' ) ), 'signature_valid' => 1, 'payload_json' => (string) wp_unslash( $_POST['body'] ?? '' ), 'received_at' => Clock::mysql() ) );
 			$out = array( 'saved' => (bool) $wpdb->insert_id );
+		} elseif ( 'preview' === $mode ) {
+			// The strokes the match would be scored with now, without storing a snapshot.
+			$sides = MatchHandicaps::for_match( MatchRepository::get( absint( $_GET['id'] ?? 0 ) ), false );
+			$out   = is_wp_error( $sides ) ? array( 'code' => $sides->get_error_code() ) : array(
+				'a' => $sides['a'],
+				'b' => $sides['b'],
+			);
+		} elseif ( 'lineups' === $mode ) {
+			// The stored handicap snapshots of a match: player id => strokes, and the stroke index of each hole of the stored tee.
+			$rows = (array) $wpdb->get_results( $wpdb->prepare( "SELECT player_id, snapshot_json FROM {$p}match_lineups WHERE match_id = %d ORDER BY id ASC", absint( $_GET['id'] ?? 0 ) ), ARRAY_A );
+			$out  = array(
+				'strokes' => array(),
+				'si'      => array(),
+			);
+			foreach ( $rows as $row ) {
+				$snap                                       = json_decode( $row['snapshot_json'], true );
+				$out['strokes'][ (string) $row['player_id'] ] = (int) ( $snap['strokes'] ?? 0 );
+				$out['si']                                  = array_map( static fn( $hole ) => (int) $hole['si'], (array) ( $snap['tee']['holes'] ?? array() ) );
+			}
+		} elseif ( 'reindex' === $mode ) {
+			// The player changes their handicap index through the real profile save.
+			$player = absint( $_GET['player'] ?? 0 );
+			$row    = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$p}players WHERE id = %d", $player ), ARRAY_A );
+			$res    = \CGC\Championship\Infrastructure\HandicapService::save_profile(
+				$player,
+				array(
+					'gender'         => $row['gender'],
+					'dob'            => $row['dob'],
+					'is_pro'         => $row['is_pro'],
+					'handicap_index' => sanitize_text_field( wp_unslash( $_GET['index'] ?? '' ) ),
+					'rounds_12m'     => (string) $row['rounds_12m'],
+				)
+			);
+			$out    = is_wp_error( $res ) ? array( 'code' => $res->get_error_code() ) : array(
+				'code'  => 'ok',
+				'index' => (float) $res['handicap_index'],
+			);
+		} elseif ( 'jobs' === $mode ) {
+			// Schedules each listed match's jobs, as a change to the match does, and counts its waiting missing-card checks.
+			$out = array();
+			foreach ( array_map( 'absint', explode( ',', sanitize_text_field( wp_unslash( $_GET['ids'] ?? '' ) ) ) ) as $id ) {
+				do_action( 'cgc_match_changed', $id, 1 );
+			}
+			foreach ( array_map( 'absint', explode( ',', sanitize_text_field( wp_unslash( $_GET['ids'] ?? '' ) ) ) ) as $id ) {
+				$out[ (string) $id ] = count(
+					as_get_scheduled_actions(
+						array(
+							'hook'     => 'cgc_result_submission_due',
+							'args'     => array( $id ),
+							'group'    => 'cgc',
+							'status'   => 'pending',
+							'per_page' => 10,
+						),
+						'ids'
+					)
+				);
+			}
 		} elseif ( 'sweep' === $mode ) {
 			$out = \CGC\Championship\Jobs\MatchJobs::sweep();
 		}

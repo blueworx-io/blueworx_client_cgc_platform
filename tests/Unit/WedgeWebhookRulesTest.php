@@ -159,6 +159,16 @@ final class WedgeWebhookRulesTest extends TestCase {
 		$this->assertSame( 123, $read['result']['winner_team_id'] );
 		$this->assertSame( '3&2', $read['result']['margin'] );
 		$this->assertSame( array( 11, 21 ), $read['signed_off'] );
+		$this->assertSame( array( '2027-06-14T16:40:02Z', '2027-06-14T16:41:30Z' ), $read['signed_off_at'], 'The sign-off times show when the round was played, which a replay card is checked against.' );
+	}
+
+	public function test_a_sign_off_without_a_time_keeps_its_place_with_no_time(): void {
+		$data                     = $this->payload();
+		$data['signed_off_by'][0] = array( 'cgc_player_id' => 11 );
+		$read                     = WedgePayload::parse( $data );
+
+		$this->assertSame( array( 11, 21 ), $read['signed_off'] );
+		$this->assertSame( array( null, '2027-06-14T16:41:30Z' ), $read['signed_off_at'] );
 	}
 
 	public function test_an_event_other_than_completed_needs_only_its_name_and_id(): void {

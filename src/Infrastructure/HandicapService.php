@@ -145,6 +145,11 @@ final class HandicapService {
 			}
 		}
 
+		// A match that has already started keeps the handicap the player had at its start (Rule 2.4): freeze it before the change.
+		$frozen = MatchHandicaps::freeze_for_player( $player_id, $tenant_id );
+		if ( null !== $frozen ) {
+			return $frozen;
+		}
 		// Nothing is changed until every check has passed.
 		if ( $reset ) {
 			self::withdraw_pending( $player_id, $tenant_id );
@@ -336,6 +341,13 @@ final class HandicapService {
 			);
 		}
 
+		// An adjusted index must not reach a match that has already started: freeze those first (Rule 2.4).
+		if ( array() !== $update ) {
+			$frozen = MatchHandicaps::freeze_for_player( (int) $player['id'], $tenant_id );
+			if ( null !== $frozen ) {
+				return $frozen;
+			}
+		}
 		// Decide only a verification that is still waiting, so two admins cannot both act.
 		$now     = Clock::mysql();
 		$changed = $wpdb->update(

@@ -124,7 +124,7 @@ final class MatchJobs {
 		$result = ResultService::get( (int) $result_id, (int) $tenant_id );
 		$at     = null === $result ? null : MatchRepository::time( (string) $result['submitted_at'] );
 		if ( null !== $at ) {
-			as_schedule_single_action( $at->modify( '+' . ResultService::confirm_hours() . ' hours' )->getTimestamp(), 'cgc_result_autoconfirm', array( (int) $result_id ), self::GROUP, true );
+			self::schedule_once( $at->modify( '+' . ResultService::confirm_hours() . ' hours' )->getTimestamp(), 'cgc_result_autoconfirm', array( (int) $result_id ) );
 		}
 	}
 
@@ -209,6 +209,38 @@ final class MatchJobs {
 	}
 
 	/**
+	 * Schedules one action unless the same action (hook and arguments) is already waiting for the same moment. Action
+	 * Scheduler's own "unique" flag cannot be used: it compares only the hook and the group, so one match's pending job
+	 * would stop every other match from getting its own. An action for an older moment (a date that has since moved) does
+	 * not block the new one, and does nothing when it runs.
+	 *
+	 * @param int               $when Unix time.
+	 * @param string            $hook Hook.
+	 * @param array<int, mixed> $args Arguments.
+	 */
+	public static function schedule_once( int $when, string $hook, array $args ): void {
+		if ( ! function_exists( 'as_schedule_single_action' ) || ! function_exists( 'as_get_scheduled_actions' ) ) {
+			return;
+		}
+		$waiting = as_get_scheduled_actions(
+			array(
+				'hook'         => $hook,
+				'args'         => $args,
+				'group'        => self::GROUP,
+				'status'       => 'pending',
+				'date'         => $when,
+				'date_compare' => '=',
+				'per_page'     => 1,
+			),
+			'ids'
+		);
+		if ( is_array( $waiting ) && array() !== $waiting ) {
+			return;
+		}
+		as_schedule_single_action( $when, $hook, $args, self::GROUP );
+	}
+
+	/**
 	 * Schedules the single actions of a match: its deadline, its reminders and the next escalation step.
 	 * Already scheduled actions are skipped, and a stale one does nothing when it runs.
 	 *
@@ -225,24 +257,24 @@ final class MatchJobs {
 			return;
 		}
 		$args = array( (int) $match_id );
-		as_schedule_single_action( $deadline->getTimestamp(), 'cgc_match_deadline', $args, self::GROUP, true );
+		self::schedule_once( $deadline->getTimestamp(), 'cgc_match_deadline', $args );
 		foreach ( Escalation::reminder_offsets() as $offset => $interval ) {
 			$when = $deadline->sub( new \DateInterval( $interval ) );
 			if ( $when > Clock::now() ) {
 				// The offset is part of the arguments, so the three reminders are three different jobs.
-				as_schedule_single_action( $when->getTimestamp(), 'cgc_round_reminder', array( (int) $match_id, $offset ), self::GROUP, true );
+				self::schedule_once( $when->getTimestamp(), 'cgc_round_reminder', array( (int) $match_id, $offset ) );
 			}
 		}
 		$played = MatchRepository::time( (string) ( $fixture['scheduled_at'] ?? '' ) );
 		$due    = ResultService::submission_due( $fixture, (int) $tenant_id );
 		if ( null !== $played && null !== $due && MatchRepository::AGREED === (string) $fixture['status'] ) {
 			if ( $due > Clock::now() ) {
-				as_schedule_single_action( $due->getTimestamp(), 'cgc_result_submission_due', $args, self::GROUP, true );
+				self::schedule_once( $due->getTimestamp(), 'cgc_result_submission_due', $args );
 			}
 		}
 		$next = EscalationService::next_step_due( (int) $match_id, (int) $tenant_id );
 		if ( null !== $next ) {
-			as_schedule_single_action( $next->getTimestamp(), 'cgc_proposal_escalate', $args, self::GROUP, true );
+			self::schedule_once( $next->getTimestamp(), 'cgc_proposal_escalate', $args );
 		}
 	}
 
@@ -259,7 +291,7 @@ final class MatchJobs {
 		foreach ( MatchQueries::group_rounds( (int) $group_id, (int) $tenant_id ) as $row ) {
 			$opens = MatchRepository::time( (string) $row['opens_at'] );
 			if ( null !== $opens ) {
-				as_schedule_single_action( $opens->getTimestamp(), 'cgc_round_open', array( (int) $row['id'] ), self::GROUP, true );
+				self::schedule_once( $opens->getTimestamp(), 'cgc_round_open', array( (int) $row['id'] ) );
 			}
 		}
 	}

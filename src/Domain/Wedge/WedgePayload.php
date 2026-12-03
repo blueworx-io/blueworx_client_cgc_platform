@@ -40,7 +40,8 @@ final class WedgePayload {
 	 *     teams: list<array{team_id: int, players: list<array{player_id: int, strokes: int|null}>}>,
 	 *     gross: array<int, array<int, int|null>>,
 	 *     result: array{winner_team_id: int|null, margin: string, holes_played: int, tiebreak: string|null},
-	 *     signed_off: list<int>
+	 *     signed_off: list<int>,
+	 *     signed_off_at: list<string|null>
 	 * }
 	 * @throws InvalidArgumentException When the payload is not one CGC can read.
 	 */
@@ -57,19 +58,20 @@ final class WedgePayload {
 			throw new InvalidArgumentException( 'The event_id has characters that are not allowed.' );
 		}
 		$out = array(
-			'event'      => $event,
-			'event_id'   => $event_id,
-			'sent_at'    => isset( $data['sent_at'] ) && is_string( $data['sent_at'] ) ? mb_substr( $data['sent_at'], 0, 40 ) : null,
-			'match_code' => '',
-			'teams'      => array(),
-			'gross'      => array(),
-			'result'     => array(
+			'event'         => $event,
+			'event_id'      => $event_id,
+			'sent_at'       => isset( $data['sent_at'] ) && is_string( $data['sent_at'] ) ? mb_substr( $data['sent_at'], 0, 40 ) : null,
+			'match_code'    => '',
+			'teams'         => array(),
+			'gross'         => array(),
+			'result'        => array(
 				'winner_team_id' => null,
 				'margin'         => '',
 				'holes_played'   => 0,
 				'tiebreak'       => null,
 			),
-			'signed_off' => array(),
+			'signed_off'    => array(),
+			'signed_off_at' => array(),
 		);
 		if ( self::COMPLETED !== $event ) {
 			$out['match_code'] = isset( $data['cgc_match_id'] ) && is_string( $data['cgc_match_id'] ) ? mb_substr( $data['cgc_match_id'], 0, 100 ) : '';
@@ -101,6 +103,8 @@ final class WedgePayload {
 		foreach ( is_array( $data['signed_off_by'] ?? null ) ? $data['signed_off_by'] : array() as $sign ) {
 			if ( is_array( $sign ) && isset( $sign['cgc_player_id'] ) && self::is_whole( $sign['cgc_player_id'] ) ) {
 				$out['signed_off'][] = (int) $sign['cgc_player_id'];
+				// When the player signed off (the end of their round), as sent. Null when Wedge gave no time.
+				$out['signed_off_at'][] = isset( $sign['at'] ) && is_string( $sign['at'] ) ? mb_substr( $sign['at'], 0, 40 ) : null;
 			}
 		}
 		return $out;

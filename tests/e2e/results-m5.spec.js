@@ -79,7 +79,7 @@ function payload( fixture, sides, teams, gross, extra = {} ) {
 	return {
 		event: 'match.completed',
 		event_id: extra.event_id,
-		sent_at: '2027-05-10T17:55:00Z',
+		sent_at: extra.sent_at ?? '2027-05-10T17:55:00Z',
 		cgc_match_id: extra.code,
 		wedge_round_id: 'rnd_test',
 		teams: [
@@ -673,4 +673,131 @@ test( 'a saved Wedge card is not overtaken by the deadline forfeit, and a replay
 	expect( ( await refused.json() ).code ).toBe( 'cgc_replay_not_started' );
 	expect( ( await state( replay ) ).results ).toHaveLength( 0 );
 	await clock( '2027-05-10 18:00:00' );
+} );
+
+test( 'a match played on its last day is never closed by the deadline on a clock: it waits for its card, however long the round took', async () => {
+	// Teed off 23 May 10:00, deadline 23:59. Three days later there is still no card: the organisers are told, nothing is forfeited.
+	const id = S.m.long;
+	const sides = await sidesOf( id );
+	await clock( '2027-05-26 12:00:00' );
+	await sweep();
+	const waiting = await state( id );
+	expect( waiting.match.status ).toBe( 'agreed' );
+	expect( waiting.match.result_method ).toBeNull();
+	expect( waiting.events ).toContain( 'result_overdue' );
+	const sent = await probe( 'svc', { call: 'submit', id: String( id ), user: String( S.t[ 42 ].users.captain ), gross: JSON.stringify( a3and2( sides ) ) } );
+	expect( sent.code ).toBe( 'ok' );
+	expect( ( await state( id ) ).match.status ).toBe( 'result_submitted' );
+	await clock( '2027-05-10 18:00:00' );
+} );
+
+test( 'a handicap change after tee-off does not reach the match: it keeps the handicaps from its start', async () => {
+	await clock( '2027-05-10 18:00:00' );
+	const id = S.m.frz;
+	const captain = S.t[ 44 ].players.captain;
+	const before = await probe( 'preview', { id: String( id ) } );
+	const strokes = Object.fromEntries( [ ...before.a, ...before.b ].map( ( p ) => [ String( p.player_id ), p.strokes ] ) );
+	expect( Object.keys( ( await probe( 'lineups', { id: String( id ) } ) ).strokes ) ).toHaveLength( 0 );
+	// The captain's index goes from 10 to 20 after the tee time: live, that would give the captain strokes.
+	const changed = await probe( 'reindex', { player: String( captain ), index: '20.0' } );
+	expect( changed.code ).toBe( 'ok' );
+	expect( changed.index ).toBe( 20 );
+	expect( ( await probe( 'lineups', { id: String( id ) } ) ).strokes ).toEqual( strokes );
+	const sides = await probe( 'preview', { id: String( id ) } );
+	expect( sides.a.find( ( p ) => p.player_id === captain ).strokes ).toBe( strokes[ String( captain ) ] );
+	const sent = await probe( 'svc', { call: 'submit', id: String( id ), user: String( S.t[ 44 ].users.captain ), gross: JSON.stringify( a3and2( sides ) ) } );
+	expect( sent.code ).toBe( 'ok' );
+	expect( ( await state( id ) ).results[ 0 ].computed.players[ captain ].strokes ).toBe( strokes[ String( captain ) ] );
+} );
+
+test( 'a saved Wedge card whose match code has spaces around it still holds off the deadline', async () => {
+	await clock( '2027-06-21 10:00:00' );
+	const id = S.m.pad;
+	const sides = await sidesOf( id );
+	const teams = { a: S.t[ 46 ].team, b: S.t[ 47 ].team };
+	const captains = [ { cgc_player_id: S.t[ 46 ].players.captain }, { cgc_player_id: S.t[ 47 ].players.captain } ];
+	const body = JSON.stringify( payload( null, sides, teams, a3and2( sides ), { event_id: 'evt_m5_pad', code: '  M5-PAD  ', signed: captains, sent_at: '2027-06-21T09:59:00Z' } ) );
+	await S.admin.request.post( '/wp-admin/?cgc_test_m5=stuck&event_id=evt_m5_pad', { form: { body } } );
+	// Nobody proposed dates, so without the card the deadline would be a double forfeit.
+	await sweep();
+	expect( ( await state( id ) ).match.status ).toBe( 'proposing' );
+	await clock( '2027-06-21 10:02:00' );
+	await sweep();
+	const done = await state( id );
+	expect( done.match.status ).toBe( 'completed' );
+	expect( done.match.source ).toBe( 'wedge' );
+	await clock( '2027-05-10 18:00:00' );
+} );
+
+test( 'a replay card counts only when its players signed off after the replay tee time', async () => {
+	await clock( '2027-05-20 18:00:00' );
+	const id = S.m.replay2;
+	const sides = await sidesOf( id );
+	const teams = { a: S.t[ 40 ].team, b: S.t[ 41 ].team };
+	const signedAt = ( at ) => [ { cgc_player_id: S.t[ 40 ].players.captain, at }, { cgc_player_id: S.t[ 41 ].players.captain, at } ];
+	// The original round's card, sent late: sent after the new tee time, but signed off ten days before it.
+	const old = JSON.stringify( payload( null, sides, teams, a3and2( sides ), { event_id: 'evt_m5_rp_old', code: 'M5-REPLAY2', signed: signedAt( '2027-05-10T15:00:00Z' ), sent_at: '2027-05-20T17:00:00Z' } ) );
+	const refused = await postWedge( old );
+	expect( refused.status() ).toBe( 409 );
+	expect( ( await refused.json() ).code ).toBe( 'cgc_replay_not_started' );
+	expect( ( await state( id ) ).results ).toHaveLength( 0 );
+	const fresh = JSON.stringify( payload( null, sides, teams, a3and2( sides ), { event_id: 'evt_m5_rp_new', code: 'M5-REPLAY2', signed: signedAt( '2027-05-20T16:00:00Z' ), sent_at: '2027-05-20T17:00:00Z' } ) );
+	const accepted = await postWedge( fresh );
+	expect( accepted.status() ).toBe( 200 );
+	expect( ( await accepted.json() ).status ).toBe( 'confirmed' );
+	await clock( '2027-05-10 18:00:00' );
+} );
+
+test( 'a Wedge card whose match could not be read at the final save is tried again, not rejected', async () => {
+	await clock( '2027-05-10 18:00:00' );
+	const id = S.m.rd;
+	const sides = await sidesOf( id );
+	const teams = { a: S.t[ 48 ].team, b: S.t[ 49 ].team };
+	const captains = [ { cgc_player_id: S.t[ 48 ].players.captain }, { cgc_player_id: S.t[ 49 ].players.captain } ];
+	const body = JSON.stringify( payload( null, sides, teams, a3and2( sides ), { event_id: 'evt_m5_rd', code: 'M5-RD', signed: captains } ) );
+	const signed = await sign( body );
+	// The read of the match under the lock fails once, as a dropped database connection would.
+	const res = await S.anon.post( HOOK + '?cgc_test_break=' + encodeURIComponent( 'cgc_matches WHERE id = ' + id + ' AND' ), {
+		headers: { 'content-type': 'application/json', 'x-cgc-timestamp': signed.timestamp, 'x-cgc-signature': signed.signature },
+		data: body,
+	} );
+	expect( res.status() ).toBe( 503 );
+	const row = ( await probe( 'events', { prefix: 'evt_m5_rd' } ) ).rows[ 0 ];
+	expect( row.error || '' ).toBe( '' );
+	expect( row.processed_at ).toBeNull();
+	expect( ( await state( id ) ).match.status ).toBe( 'agreed' );
+	await clock( '2027-05-10 18:02:00' );
+	await sweep();
+	expect( ( await state( id ) ).match.status ).toBe( 'completed' );
+	await clock( '2027-05-10 18:00:00' );
+} );
+
+test( 'a Wedge card that does not finish the match is refused and stores no handicaps; the card that does stores the strokes it used', async () => {
+	await clock( '2027-05-10 18:00:00' );
+	const id = S.m.nos;
+	const sides = await probe( 'preview', { id: String( id ) } );
+	const teams = { a: S.t[ 50 ].team, b: S.t[ 51 ].team };
+	// One up after ten holes: not finished.
+	const short = scorecard( sides, 10, { b_behind: [ 1 ] } );
+	const refused = await postWedge( JSON.stringify( payload( null, sides, teams, short, { event_id: 'evt_m5_nos', code: 'M5-NOS', margin: '1 UP' } ) ) );
+	expect( refused.status() ).toBe( 422 );
+	expect( Object.keys( ( await probe( 'lineups', { id: String( id ) } ) ).strokes ) ).toHaveLength( 0 );
+	const accepted = await postWedge( JSON.stringify( payload( null, sides, teams, a3and2( sides ), { event_id: 'evt_m5_nos2', code: 'M5-NOS' } ) ) );
+	expect( accepted.status() ).toBe( 200 );
+	const kept = await probe( 'lineups', { id: String( id ) } );
+	for ( const player of [ ...sides.a, ...sides.b ] ) {
+		expect( kept.strokes[ String( player.player_id ) ] ).toBe( player.strokes );
+	}
+	expect( kept.si ).toEqual( SIS );
+} );
+
+test( 'each match gets its own missing-card check, even while another match has one waiting', async () => {
+	await clock( '2027-05-10 18:00:00' );
+	const ids = [ S.m.future, S.m.fut2 ].join( ',' );
+	const counts = await probe( 'jobs', { ids } );
+	// Both matches have a check waiting: the first one's job does not stop the second from getting its own.
+	expect( counts[ String( S.m.future ) ] ).toBeGreaterThanOrEqual( 1 );
+	expect( counts[ String( S.m.fut2 ) ] ).toBe( 1 );
+	// Scheduling again adds nothing.
+	expect( await probe( 'jobs', { ids } ) ).toEqual( counts );
 } );

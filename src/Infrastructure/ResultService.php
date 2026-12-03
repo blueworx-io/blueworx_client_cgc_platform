@@ -188,7 +188,7 @@ final class ResultService {
 		if ( is_wp_error( $finished ) ) {
 			return $finished;
 		}
-		// A card that does not score is refused before anything is stored, so a rejected try never freezes a lineup or course.
+		// A card that does not score is refused before the lock is taken. Nothing is stored here.
 		$preview = MatchHandicaps::for_match( $fixture, false, $tenant_id );
 		if ( is_wp_error( $preview ) ) {
 			return $preview;
@@ -201,14 +201,9 @@ final class ResultService {
 		if ( null !== $problem ) {
 			return $problem;
 		}
-		// Strokes are stored before the transaction: snapshots use a transaction of their own.
-		$sides = MatchHandicaps::for_match( $fixture, true, $tenant_id );
-		if ( is_wp_error( $sides ) ) {
-			return $sides;
-		}
 		return MatchTransaction::run(
 			$tenant_id,
-			static function () use ( $match_id, $user_id, $gross, $putt_off, $tenant_id, $sides, $finished ): array|WP_Error {
+			static function () use ( $match_id, $user_id, $gross, $putt_off, $tenant_id, $finished ): array|WP_Error {
 				$fixture = MatchRepository::get( $match_id, $tenant_id );
 				if ( null === $fixture ) {
 					return new WP_Error( 'cgc_no_match', __( 'That match does not exist yet.', 'cgc' ) );
@@ -224,6 +219,12 @@ final class ResultService {
 				if ( null !== $early ) {
 					return $early;
 				}
+				// The strokes are read once, under the lock, and the card is scored with exactly those. When the match has no
+				// snapshot yet they are stored with the result, so a refused card stores nothing (MatchHandicaps::keep).
+				$sides = MatchHandicaps::for_match( $fixture, false, $tenant_id );
+				if ( is_wp_error( $sides ) ) {
+					return $sides;
+				}
 				$computed = self::compute( $fixture, $sides, $gross, $putt_off );
 				if ( is_wp_error( $computed ) ) {
 					return $computed;
@@ -231,6 +232,10 @@ final class ResultService {
 				$problem = self::unfinished( $computed );
 				if ( null !== $problem ) {
 					return $problem;
+				}
+				$kept = MatchHandicaps::keep( $fixture, $sides, $tenant_id );
+				if ( is_wp_error( $kept ) ) {
+					return $kept;
 				}
 				$result_id = self::insert( $fixture, $user_id, $team, $gross, $computed, $sides, self::SUBMITTED, 'manual', Clock::mysql(), $tenant_id, array( 'played_at' => $finished ) );
 				if ( is_wp_error( $result_id ) ) {
