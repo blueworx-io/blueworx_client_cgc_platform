@@ -114,7 +114,10 @@ final class SettingsAdmin {
 		}
 		// The setting and its audit row are saved in one transaction: another request never sees the new value
 		// before it is recorded, and a failure leaves neither behind.
-		if ( ! Db::options_can_roll_back() || ! Db::begin( array( 'audit_log' ) ) ) {
+		if ( ! Db::options_can_roll_back() ) {
+			return new WP_Error( 'cgc_demo_myisam', __( 'The WordPress options table does not use the InnoDB storage engine (or the database would not say), so this switch cannot be saved safely. Ask your host to convert it to InnoDB. Trying again will not help until then.', 'cgc' ) );
+		}
+		if ( ! Db::begin( array( 'audit_log' ) ) ) {
 			return new WP_Error( 'cgc_demo_db', __( 'The database cannot save that safely, so nothing was changed. Try again.', 'cgc' ) );
 		}
 		$user   = wp_get_current_user();
@@ -126,30 +129,26 @@ final class SettingsAdmin {
 			/* translators: 1: on or off, 2: user name. */
 			sprintf( __( 'Demo mode switched %1$s by %2$s', 'cgc' ), $want ? 'on' : 'off', $name ),
 			array( 'demo_mode' => $was ),
-			array( 'demo_mode' => $want )
+			array( 'demo_mode' => $want ),
+			1,
+			// The real time, not the demo clock: it is when real emails stop or resume.
+			gmdate( 'Y-m-d H:i:s' )
 		);
 		if ( false === $logged ) {
 			Db::rollback();
 			return new WP_Error( 'cgc_demo_audit', __( 'The change could not be recorded, so it was not made.', 'cgc' ) );
 		}
-		if ( ! Settings::set( 'demo_mode', $want ) ) {
+		if ( ! Settings::save_without_cache( 'demo_mode', $want ) ) {
 			Db::rollback();
-			self::forget_cached_setting();
+			Settings::forget_cache();
 			return new WP_Error( 'cgc_demo_save', __( 'WordPress could not save the setting, so nothing was changed. Try again.', 'cgc' ) );
 		}
-		if ( ! Db::commit() ) {
-			self::forget_cached_setting();
+		$committed = Db::commit();
+		// Other requests keep reading the old value until now; from here they read the saved one.
+		Settings::forget_cache();
+		if ( ! $committed ) {
 			return new WP_Error( 'cgc_demo_db', __( 'The database could not save that, so nothing was changed. Try again.', 'cgc' ) );
 		}
 		return true;
-	}
-
-	/**
-	 * Drops WordPress's cached copy of the settings after a rollback, so the next read comes from the database.
-	 */
-	private static function forget_cached_setting(): void {
-		wp_cache_delete( Settings::OPTION, 'options' );
-		wp_cache_delete( 'alloptions', 'options' );
-		wp_cache_delete( 'notoptions', 'options' );
 	}
 }

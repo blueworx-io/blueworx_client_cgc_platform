@@ -133,6 +133,17 @@ if ( ! function_exists( 'wp_cache_delete' ) ) {
 	}
 }
 
+if ( ! function_exists( 'maybe_serialize' ) ) {
+	/**
+	 * Stub of maybe_serialize().
+	 *
+	 * @param mixed $data Value.
+	 */
+	function maybe_serialize( mixed $data ): string {
+		return is_scalar( $data ) ? (string) $data : serialize( $data ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize
+	}
+}
+
 $GLOBALS['cgc_test_transients'] = array();
 
 if ( ! function_exists( 'apply_filters' ) ) {

@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace CGC\Championship\Tests\Unit;
 
+use CGC\Championship\Clock;
 use CGC\Championship\Http\SettingsAdmin;
 use CGC\Championship\Settings;
 use CGC\Championship\Tests\Support\FakeWpdb;
@@ -47,45 +48,84 @@ final class SettingsAdminTest extends TestCase {
 		)->connection_ids( array( '5' ) );
 	}
 
-	public function test_turning_it_on_saves_it_and_writes_one_audit_row_with_who(): void {
+	/**
+	 * Inserts and updates on the options table, in order.
+	 *
+	 * @return list<array{string, array<string, mixed>}>
+	 */
+	private function option_writes(): array {
+		$writes = array();
+		foreach ( array_merge( $this->db->inserts, array_map( static fn( $u ) => array( $u[0], $u[1] ), $this->db->updates ) ) as $write ) {
+			if ( 'wp_options' === $write[0] ) {
+				$writes[] = $write;
+			}
+		}
+		return $writes;
+	}
+
+	public function test_turning_it_on_saves_it_and_the_audit_row_in_one_transaction_with_who_and_the_real_time(): void {
 		$this->assertTrue( SettingsAdmin::set_demo_mode( true ) );
-		$this->assertTrue( Settings::get( 'demo_mode' ) );
-		$this->assertCount( 1, $this->db->inserts );
-		$row = $this->db->inserts[0][1];
-		$this->assertSame( 'demo_mode.on', $row['action'] );
-		$this->assertSame( 7, $row['actor_user_id'] );
-		$this->assertNotNull( $this->db->position( '/^COMMIT/' ) );
-		$this->assertStringContainsString( 'Test Admin', $row['reason'] );
+		$audit = $this->db->inserts[0][1];
+		$this->assertSame( 'wp_cgc_audit_log', $this->db->inserts[0][0] );
+		$this->assertSame( 'demo_mode.on', $audit['action'] );
+		$this->assertSame( 7, $audit['actor_user_id'] );
+		$this->assertStringContainsString( 'Test Admin', $audit['reason'] );
+		$this->assertSame( gmdate( 'Y-m-d H:i' ), substr( $audit['created_at'], 0, 16 ), 'The real time, not the demo clock.' );
+		$writes = $this->option_writes();
+		$this->assertCount( 1, $writes );
+		$this->assertStringContainsString( 'cgc_settings', (string) $writes[0][1]['option_name'] );
+		$begin  = $this->db->position( '/^START TRANSACTION/' );
+		$commit = $this->db->position( '/^COMMIT/' );
+		$this->assertNotNull( $begin );
+		$this->assertGreaterThan( $begin, $commit );
+		$this->assertNull( $this->db->position( '/^ROLLBACK/' ) );
+	}
+
+	public function test_the_audit_time_ignores_a_moved_demo_clock(): void {
+		Settings::set( 'demo_mode', true );
+		update_option( Clock::DEMO_NOW_OPTION, '2031-06-01 12:00:00' );
+		$this->assertSame( '2031', Clock::now()->format( 'Y' ), 'The demo clock is moved.' );
+		SettingsAdmin::set_demo_mode( false );
+		$this->assertSame( gmdate( 'Y' ), substr( $this->db->inserts[0][1]['created_at'], 0, 4 ) );
 	}
 
 	public function test_turning_it_off_is_audited_too_and_no_change_writes_nothing(): void {
-		SettingsAdmin::set_demo_mode( true );
+		Settings::set( 'demo_mode', true );
 		$this->assertTrue( SettingsAdmin::set_demo_mode( false ) );
-		$this->assertFalse( Settings::get( 'demo_mode' ) );
-		$this->assertSame( 'demo_mode.off', $this->db->inserts[1][1]['action'] );
+		$this->assertSame( 'demo_mode.off', $this->db->inserts[0][1]['action'] );
+		Settings::set( 'demo_mode', false );
+		$before = count( $this->db->inserts );
 		$this->assertTrue( SettingsAdmin::set_demo_mode( false ) );
-		$this->assertCount( 2, $this->db->inserts );
+		$this->assertCount( $before, $this->db->inserts );
 	}
 
 	public function test_a_change_that_cannot_be_audited_is_rolled_back_and_never_saved(): void {
-		$this->db->when( '/INSERT INTO/', false, true );
+		$this->db->when( '/INSERT INTO wp_cgc_audit_log/', false, true );
 		$result = SettingsAdmin::set_demo_mode( true );
 		$this->assertInstanceOf( \WP_Error::class, $result );
 		$this->assertSame( 'cgc_demo_audit', $result->get_error_code() );
-		$this->assertFalse( Settings::get( 'demo_mode' ), 'The setting is written only after its audit row, so it never changed.' );
+		$this->assertSame( array(), $this->option_writes(), 'The setting is written only after its audit row.' );
 		$this->assertNotNull( $this->db->position( '/^ROLLBACK/' ) );
 		$this->assertNull( $this->db->position( '/^COMMIT/' ) );
 	}
 
-	public function test_a_commit_that_fails_reports_an_error_and_rolls_back(): void {
+	public function test_a_setting_that_cannot_be_saved_rolls_back_its_audit_row(): void {
+		$this->db->when( '/INSERT INTO wp_options/', false, true );
+		$result = SettingsAdmin::set_demo_mode( true );
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'cgc_demo_save', $result->get_error_code() );
+		$this->assertNotNull( $this->db->position( '/^ROLLBACK/' ) );
+		$this->assertNull( $this->db->position( '/^COMMIT/' ) );
+	}
+
+	public function test_a_commit_that_fails_reports_an_error(): void {
 		$this->db->when( '/^COMMIT/', false, true );
 		$result = SettingsAdmin::set_demo_mode( true );
 		$this->assertInstanceOf( \WP_Error::class, $result );
 		$this->assertSame( 'cgc_demo_db', $result->get_error_code() );
-		$this->assertNotNull( $this->db->position( '/^ROLLBACK/' ) );
 	}
 
-	public function test_nothing_is_changed_when_the_options_table_cannot_roll_back(): void {
+	public function test_a_myisam_options_table_gets_an_explanation_that_trying_again_will_not_help(): void {
 		$db = new FakeWpdb();
 		$db->when(
 			'/information_schema/',
@@ -103,7 +143,8 @@ final class SettingsAdminTest extends TestCase {
 		$GLOBALS['wpdb'] = $db; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
 		$result          = SettingsAdmin::set_demo_mode( true );
 		$this->assertInstanceOf( \WP_Error::class, $result );
-		$this->assertFalse( Settings::get( 'demo_mode' ) );
+		$this->assertSame( 'cgc_demo_myisam', $result->get_error_code() );
+		$this->assertStringContainsString( 'InnoDB', $result->get_error_message() );
 		$this->assertSame( array(), $db->inserts );
 	}
 
@@ -112,11 +153,10 @@ final class SettingsAdminTest extends TestCase {
 		$result                          = SettingsAdmin::set_demo_mode( true );
 		$this->assertInstanceOf( \WP_Error::class, $result );
 		$this->assertSame( 'cgc_demo_not_allowed', $result->get_error_code() );
-		$this->assertFalse( Settings::get( 'demo_mode' ) );
+		$this->assertSame( array(), $this->db->inserts );
 
 		Settings::set( 'demo_mode', true ); // A restored database.
 		$this->assertTrue( SettingsAdmin::set_demo_mode( false ) );
-		$this->assertFalse( Settings::get( 'demo_mode' ) );
 		$this->assertSame( 'demo_mode.off', $this->db->inserts[0][1]['action'] );
 	}
 }
