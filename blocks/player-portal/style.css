@@ -98,3 +98,12 @@
 .cgc-portal .cgc-chat__message { padding: 0.5rem 0; border-bottom: 1px solid currentColor; border-bottom-color: rgba(10, 12, 41, 0.1); }
 .cgc-portal .cgc-chat__message p { margin: 0.25rem 0; white-space: pre-wrap; }
 .cgc-portal .cgc-chat__message--mine { font-weight: 500; }
+
+.cgc-portal__scroll { overflow-x: auto; }
+.cgc-portal__scorecard { border-collapse: collapse; width: 100%; font-size: 0.9em; }
+.cgc-portal__scorecard th,
+.cgc-portal__scorecard td { border: 1px solid #d0d5dd; padding: 0.25em 0.5em; text-align: center; vertical-align: middle; }
+.cgc-portal__scorecard input { width: 2.6em; text-align: center; }
+.cgc-portal__stroke { font-size: 0.8em; opacity: 0.75; }
+.cgc-portal__extra { background: #f6f7f9; }
+.cgc-portal__putt { margin: 1em 0; border: 1px solid #d0d5dd; padding: 0.5em 1em; }

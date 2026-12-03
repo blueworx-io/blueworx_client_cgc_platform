@@ -13,6 +13,7 @@ use CGC\Championship\Clock;
 use CGC\Championship\DemoMode;
 use CGC\Championship\Domain\Handicap\HandicapEngine;
 use CGC\Championship\Domain\Handicap\HandicapProfile;
+use CGC\Championship\Domain\Handicap\PlayerHandicap;
 use CGC\Championship\Domain\Handicap\PlayerHandicapInput;
 use InvalidArgumentException;
 use WP_Error;
@@ -61,41 +62,82 @@ final class LineupSnapshotRepository {
 		return self::locked(
 			$match_id,
 			$tenant_id,
-			static function () use ( $match_id, $results, $profile, $reason, $tenant_id ): array|WP_Error {
-				// Locked read: it also proves the database is answering before anything is written.
-				$existing = self::load_locked( $match_id, $tenant_id );
-				if ( null === $existing ) {
-					return self::db_error();
-				}
-				if ( array() !== $existing && '' === trim( $reason ) ) {
-					return new WP_Error( 'cgc_snapshot_exists', __( 'This match already has handicap snapshots. Give a reason to replace them.', 'cgc' ) );
-				}
-
-				$stored  = array();
-				$kept_by = array();
-				foreach ( $results as $result ) {
-					$snapshot = $result->to_snapshot( $profile );
-					$saved    = self::store_row( $match_id, (int) $result->input->team, $result->input->player_id, $snapshot, $reason, $tenant_id );
-					if ( is_wp_error( $saved ) ) {
-						return $saved;
-					}
-					$kept_by[ $result->input->player_id ] = true;
-					$stored[]                             = $snapshot;
-				}
-
-				foreach ( $existing as $row ) {
-					if ( isset( $kept_by[ $row['player_id'] ] ) ) {
-						continue;
-					}
-					$removed = self::remove_row( $match_id, $row['player_id'], $row['snapshot'], $reason, $tenant_id );
-					if ( is_wp_error( $removed ) ) {
-						return $removed;
-					}
-				}
-				return $stored;
-			}
+			static fn(): array|WP_Error => self::save_lineup( $match_id, $results, $profile, $reason, $tenant_id )
 		);
 	}
+
+	/**
+	 * Stores the first snapshots of a match inside a transaction the caller already holds (a MatchTransaction), so they
+	 * are kept only when the caller's change is kept: a scorecard that is refused rolls them back with everything else.
+	 * A match that got snapshots in the meantime is an error to retry, never overwritten.
+	 *
+	 * @param int                             $match_id  Match id.
+	 * @param array<int, PlayerHandicapInput> $players   Everyone in the match. PlayerHandicapInput::$team is the team id.
+	 * @param HandicapProfile                 $profile   Rules for the stage.
+	 * @param string                          $format    Format key, such as fourball_mp.
+	 * @param int                             $tenant_id Tenant.
+	 * @return list<array<string, mixed>>|WP_Error The stored snapshots.
+	 */
+	public static function snapshot_in_transaction( int $match_id, array $players, HandicapProfile $profile, string $format, int $tenant_id = 1 ): array|WP_Error {
+		try {
+			$results = HandicapEngine::calculate( $players, $profile, $format );
+		} catch ( InvalidArgumentException $e ) {
+			return new WP_Error( 'cgc_handicap', $e->getMessage() );
+		}
+		$existing = self::load_locked( $match_id, $tenant_id );
+		if ( null === $existing ) {
+			return self::db_error();
+		}
+		if ( array() !== $existing ) {
+			return new WP_Error( 'cgc_busy', __( 'The handicaps of this match were saved a moment ago. Try again.', 'cgc' ) );
+		}
+		return self::save_lineup( $match_id, $results, $profile, '', $tenant_id );
+	}
+
+	/**
+	 * Stores, replaces or removes the snapshot rows of a lineup. The caller owns the transaction.
+	 *
+	 * @param int                        $match_id  Match id.
+	 * @param array<int, PlayerHandicap> $results   Worked-out handicaps.
+	 * @param HandicapProfile            $profile   Rules for the stage.
+	 * @param string                     $reason    Required to replace snapshots that already exist.
+	 * @param int                        $tenant_id Tenant.
+	 * @return list<array<string, mixed>>|WP_Error The stored snapshots.
+	 */
+	private static function save_lineup( int $match_id, array $results, HandicapProfile $profile, string $reason, int $tenant_id ): array|WP_Error {
+		// Locked read: it also proves the database is answering before anything is written.
+		$existing = self::load_locked( $match_id, $tenant_id );
+		if ( null === $existing ) {
+			return self::db_error();
+		}
+		if ( array() !== $existing && '' === trim( $reason ) ) {
+			return new WP_Error( 'cgc_snapshot_exists', __( 'This match already has handicap snapshots. Give a reason to replace them.', 'cgc' ) );
+		}
+
+		$stored  = array();
+		$kept_by = array();
+		foreach ( $results as $result ) {
+			$snapshot = $result->to_snapshot( $profile );
+			$saved    = self::store_row( $match_id, (int) $result->input->team, $result->input->player_id, $snapshot, $reason, $tenant_id );
+			if ( is_wp_error( $saved ) ) {
+				return $saved;
+			}
+			$kept_by[ $result->input->player_id ] = true;
+			$stored[]                             = $snapshot;
+		}
+
+		foreach ( $existing as $row ) {
+			if ( isset( $kept_by[ $row['player_id'] ] ) ) {
+				continue;
+			}
+			$removed = self::remove_row( $match_id, $row['player_id'], $row['snapshot'], $reason, $tenant_id );
+			if ( is_wp_error( $removed ) ) {
+				return $removed;
+			}
+		}
+		return $stored;
+	}
+
 	/**
 	 * Stores one player's snapshot.
 	 *

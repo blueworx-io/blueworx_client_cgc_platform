@@ -15,6 +15,8 @@ use CGC\Championship\Infrastructure\DeadlineService;
 use CGC\Championship\Infrastructure\EscalationService;
 use CGC\Championship\Infrastructure\MatchQueries;
 use CGC\Championship\Infrastructure\MatchRepository;
+use CGC\Championship\Infrastructure\ResultService;
+use CGC\Championship\Infrastructure\WedgeService;
 
 /**
  * BUILD_BRIEF section 5, background jobs. Every hook is idempotent. The 15-minute sweeper catches anything a
@@ -33,6 +35,9 @@ final class MatchJobs {
 		add_action( 'cgc_proposal_escalate', array( self::class, 'proposal_escalate' ) );
 		add_action( 'cgc_round_reminder', array( self::class, 'round_reminder' ), 10, 2 );
 		add_action( 'cgc_match_deadline', array( self::class, 'match_deadline' ) );
+		add_action( 'cgc_result_autoconfirm', array( self::class, 'result_autoconfirm' ) );
+		add_action( 'cgc_result_submission_due', array( self::class, 'result_submission_due' ) );
+		add_action( 'cgc_result_submitted', array( self::class, 'schedule_result' ), 10, 3 );
 		add_action( 'cgc_sweeper', array( self::class, 'run_sweeper' ) );
 		add_action( 'cgc_match_changed', array( self::class, 'schedule_match' ), 10, 2 );
 		add_action( 'cgc_draw_published', array( self::class, 'schedule_group' ), 10, 2 );
@@ -87,6 +92,43 @@ final class MatchJobs {
 	}
 
 	/**
+	 * Hook cgc_result_autoconfirm: confirms a result the other team did not answer.
+	 *
+	 * @param int $result_id Result.
+	 */
+	public static function result_autoconfirm( $result_id ): void {
+		ResultService::auto_confirm( (int) $result_id );
+	}
+
+	/**
+	 * Hook cgc_result_submission_due: flags a match with no scorecard 48 hours after its date.
+	 *
+	 * @param int $match_id Match.
+	 */
+	public static function result_submission_due( $match_id ): void {
+		ResultService::submission_check( (int) $match_id );
+	}
+
+	/**
+	 * Schedules the auto-confirmation of a submitted result.
+	 *
+	 * @param int $result_id Result.
+	 * @param int $match_id  Match.
+	 * @param int $tenant_id Tenant.
+	 */
+	public static function schedule_result( $result_id, $match_id = 0, $tenant_id = 1 ): void {
+		unset( $match_id );
+		if ( ! function_exists( 'as_schedule_single_action' ) ) {
+			return;
+		}
+		$result = ResultService::get( (int) $result_id, (int) $tenant_id );
+		$at     = null === $result ? null : MatchRepository::time( (string) $result['submitted_at'] );
+		if ( null !== $at ) {
+			self::schedule_once( $at->modify( '+' . ResultService::confirm_hours() . ' hours' )->getTimestamp(), 'cgc_result_autoconfirm', array( (int) $result_id ) );
+		}
+	}
+
+	/**
 	 * Hook cgc_sweeper: runs one sweep.
 	 */
 	public static function run_sweeper(): void {
@@ -97,7 +139,7 @@ final class MatchJobs {
 	 * Finds everything that is due and runs it. Also callable directly (the demo console and tests).
 	 *
 	 * @param int $tenant_id Tenant.
-	 * @return array{rounds: int, escalated: int, reminded: int, deadlines: int}
+	 * @return array{rounds: int, escalated: int, reminded: int, deadlines: int, confirmed: int, overdue: int, wedge: int}
 	 */
 	public static function sweep( $tenant_id = 1 ): array {
 		$tenant_id = (int) $tenant_id > 0 ? (int) $tenant_id : 1;
@@ -107,7 +149,13 @@ final class MatchJobs {
 			'escalated' => 0,
 			'reminded'  => 0,
 			'deadlines' => 0,
+			'confirmed' => 0,
+			'overdue'   => 0,
+			'wedge'     => 0,
 		);
+
+		// Saved Wedge cards are finished first, so a deadline below never closes a match that already has a card waiting.
+		$out['wedge'] = WedgeService::recover_stuck( $tenant_id );
 
 		foreach ( MatchQueries::rounds_to_open( $now, $tenant_id ) as $id ) {
 			$out['rounds'] += EscalationService::open_round( $id, $tenant_id );
@@ -134,6 +182,10 @@ final class MatchJobs {
 				}
 			}
 		);
+		$results          = ResultService::sweep( $now, $tenant_id );
+		$out['confirmed'] = $results['confirmed'];
+		$out['overdue']   = $results['overdue'];
+
 		return $out;
 	}
 
@@ -157,6 +209,38 @@ final class MatchJobs {
 	}
 
 	/**
+	 * Schedules one action unless the same action (hook and arguments) is already waiting for the same moment. Action
+	 * Scheduler's own "unique" flag cannot be used: it compares only the hook and the group, so one match's pending job
+	 * would stop every other match from getting its own. An action for an older moment (a date that has since moved) does
+	 * not block the new one, and does nothing when it runs.
+	 *
+	 * @param int               $when Unix time.
+	 * @param string            $hook Hook.
+	 * @param array<int, mixed> $args Arguments.
+	 */
+	public static function schedule_once( int $when, string $hook, array $args ): void {
+		if ( ! function_exists( 'as_schedule_single_action' ) || ! function_exists( 'as_get_scheduled_actions' ) ) {
+			return;
+		}
+		$waiting = as_get_scheduled_actions(
+			array(
+				'hook'         => $hook,
+				'args'         => $args,
+				'group'        => self::GROUP,
+				'status'       => 'pending',
+				'date'         => $when,
+				'date_compare' => '=',
+				'per_page'     => 1,
+			),
+			'ids'
+		);
+		if ( is_array( $waiting ) && array() !== $waiting ) {
+			return;
+		}
+		as_schedule_single_action( $when, $hook, $args, self::GROUP );
+	}
+
+	/**
 	 * Schedules the single actions of a match: its deadline, its reminders and the next escalation step.
 	 * Already scheduled actions are skipped, and a stale one does nothing when it runs.
 	 *
@@ -173,17 +257,24 @@ final class MatchJobs {
 			return;
 		}
 		$args = array( (int) $match_id );
-		as_schedule_single_action( $deadline->getTimestamp(), 'cgc_match_deadline', $args, self::GROUP, true );
+		self::schedule_once( $deadline->getTimestamp(), 'cgc_match_deadline', $args );
 		foreach ( Escalation::reminder_offsets() as $offset => $interval ) {
 			$when = $deadline->sub( new \DateInterval( $interval ) );
 			if ( $when > Clock::now() ) {
 				// The offset is part of the arguments, so the three reminders are three different jobs.
-				as_schedule_single_action( $when->getTimestamp(), 'cgc_round_reminder', array( (int) $match_id, $offset ), self::GROUP, true );
+				self::schedule_once( $when->getTimestamp(), 'cgc_round_reminder', array( (int) $match_id, $offset ) );
+			}
+		}
+		$played = MatchRepository::time( (string) ( $fixture['scheduled_at'] ?? '' ) );
+		$due    = ResultService::submission_due( $fixture, (int) $tenant_id );
+		if ( null !== $played && null !== $due && MatchRepository::AGREED === (string) $fixture['status'] ) {
+			if ( $due > Clock::now() ) {
+				self::schedule_once( $due->getTimestamp(), 'cgc_result_submission_due', $args );
 			}
 		}
 		$next = EscalationService::next_step_due( (int) $match_id, (int) $tenant_id );
 		if ( null !== $next ) {
-			as_schedule_single_action( $next->getTimestamp(), 'cgc_proposal_escalate', $args, self::GROUP, true );
+			self::schedule_once( $next->getTimestamp(), 'cgc_proposal_escalate', $args );
 		}
 	}
 
@@ -200,7 +291,7 @@ final class MatchJobs {
 		foreach ( MatchQueries::group_rounds( (int) $group_id, (int) $tenant_id ) as $row ) {
 			$opens = MatchRepository::time( (string) $row['opens_at'] );
 			if ( null !== $opens ) {
-				as_schedule_single_action( $opens->getTimestamp(), 'cgc_round_open', array( (int) $row['id'] ), self::GROUP, true );
+				self::schedule_once( $opens->getTimestamp(), 'cgc_round_open', array( (int) $row['id'] ) );
 			}
 		}
 	}

@@ -67,6 +67,7 @@ final class Admin {
 		self::$screens[] = (string) add_submenu_page( self::SLUG, __( 'Handicap queue', 'cgc' ), __( 'Handicap queue', 'cgc' ), 'cgc_approve_handicaps', 'cgc-handicaps', array( self::class, 'page_handicaps' ) );
 		DrawAdmin::add_menu( self::SLUG );
 		MatchAdmin::add_menu( self::SLUG );
+		ResultsAdmin::add_menu( self::SLUG );
 		if ( DemoMode::enabled() ) {
 			self::$screens[] = (string) add_submenu_page( self::SLUG, __( 'Email outbox', 'cgc' ), __( 'Email outbox', 'cgc' ), 'cgc_manage_platform', 'cgc-emails', array( self::class, 'page_emails' ) );
 		}

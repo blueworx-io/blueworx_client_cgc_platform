@@ -47,10 +47,22 @@ final class DeadlineService {
 				if ( ! in_array( (string) $fixture['status'], MatchRepository::ARRANGING, true ) ) {
 					return '';
 				}
+				// A Wedge card that is saved but not yet processed may be this match's result: wait for it before any forfeit.
+				if ( WedgeService::has_pending( (string) $fixture['code'], $tenant_id ) ) {
+					return '';
+				}
 				// A team that left (a refund, a disqualification) cannot be given a walkover for old proposals: the other team moves on.
 				$left = self::finish_if_left( $fixture, 'Deadline passed', $tenant_id );
 				if ( null !== $left ) {
 					return true === $left['done'] ? $left['outcome'] : $left['done'];
+				}
+				// A match that teed off on or before the last day was played in time. Its scorecard has 48 hours after play ends
+				// (Rule 5.10), and when play ends is not known, so the forfeit policy never closes it on a clock: it waits for the
+				// card. A card still missing 48 hours after the round is flagged to the organisers (ResultService::submission_check),
+				// and the organiser decides, as Rule 5.10 says the match "may" be forfeited.
+				$played = ResultService::play_anchor( $fixture, $tenant_id );
+				if ( MatchRepository::AGREED === (string) $fixture['status'] && null !== $played && $played <= $deadline ) {
+					return '';
 				}
 				// An unreviewed late cancellation is decided first: the organiser may make the cancelling team forfeit.
 				if ( null !== self::unresolved_late_cancel( $fixture, $tenant_id ) ) {

@@ -169,3 +169,51 @@ if ( ! function_exists( 'do_action' ) ) {
 		unset( $hook, $args );
 	}
 }
+
+$GLOBALS['cgc_test_actions'] = array();
+
+if ( ! function_exists( 'as_get_scheduled_actions' ) ) {
+	/**
+	 * Stub of Action Scheduler's as_get_scheduled_actions(): pending actions matching the hook, the arguments and the exact time.
+	 *
+	 * @param array<string, mixed> $query  Hook, args, date and status.
+	 * @param string               $format Ignored: ids are returned.
+	 * @return list<int>
+	 */
+	function as_get_scheduled_actions( array $query, string $format = 'ids' ): array {
+		unset( $format );
+		$ids = array();
+		foreach ( $GLOBALS['cgc_test_actions'] as $id => $action ) {
+			if ( $action['hook'] === $query['hook'] && $action['args'] === $query['args'] && $action['when'] === $query['date'] ) {
+				$ids[] = $id;
+			}
+		}
+		return $ids;
+	}
+}
+
+if ( ! function_exists( 'as_schedule_single_action' ) ) {
+	/**
+	 * Stub of Action Scheduler's as_schedule_single_action(). Like the real one, "unique" compares only the hook and the group.
+	 *
+	 * @param int               $when   Unix time.
+	 * @param string            $hook   Hook.
+	 * @param array<int, mixed> $args   Arguments.
+	 * @param string            $group  Group.
+	 * @param bool              $unique Skip when an action with this hook and group is waiting.
+	 */
+	function as_schedule_single_action( int $when, string $hook, array $args = array(), string $group = '', bool $unique = false ): int {
+		foreach ( $GLOBALS['cgc_test_actions'] as $action ) {
+			if ( $unique && $action['hook'] === $hook && $action['group'] === $group ) {
+				return 0;
+			}
+		}
+		$GLOBALS['cgc_test_actions'][] = array(
+			'when'  => $when,
+			'hook'  => $hook,
+			'args'  => $args,
+			'group' => $group,
+		);
+		return count( $GLOBALS['cgc_test_actions'] );
+	}
+}

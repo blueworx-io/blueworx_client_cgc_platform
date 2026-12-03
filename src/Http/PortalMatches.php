@@ -36,6 +36,9 @@ final class PortalMatches {
 		'cgc_match_lineup',
 		'cgc_chat_post',
 		'cgc_chat_flag',
+		'cgc_result_submit',
+		'cgc_result_confirm',
+		'cgc_result_dispute',
 	);
 
 	/**
@@ -98,6 +101,12 @@ final class PortalMatches {
 				$players = isset( $_POST['players'] ) && is_array( $_POST['players'] ) ? array_map( 'absint', wp_unslash( $_POST['players'] ) ) : array(); // phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Checked above; absint cleans each value.
 				$done    = ScheduleService::set_lineup( $match_id, $user_id, array_values( $players ) );
 				self::finish( is_wp_error( $done ) ? $done : null, __( 'Lineup saved.', 'cgc' ), $match_id );
+				// no break: finish() never returns.
+			case 'cgc_result_submit':
+			case 'cgc_result_confirm':
+			case 'cgc_result_dispute':
+				$done = PortalResults::handle( $action, $match_id, $user_id );
+				self::finish( is_wp_error( $done ) ? $done : null, is_wp_error( $done ) ? '' : $done, $match_id );
 				// no break: finish() never returns.
 			case 'cgc_chat_post':
 				$done = ChatService::post( $match_id, $user_id, isset( $_POST['body'] ) ? (string) wp_unslash( $_POST['body'] ) : '' ); // phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Checked above; ChatService strips all markup.
@@ -222,6 +231,7 @@ final class PortalMatches {
 			}
 		}
 		if ( $member > 0 ) {
+			PortalResults::render( $fixture, $core );
 			self::history( $match_id );
 			self::chat( $fixture, $user );
 		}
@@ -415,7 +425,7 @@ final class PortalMatches {
 	 * @param string $action   Handler name.
 	 * @param int    $match_id Match the form is about.
 	 */
-	private static function form_open( string $action, int $match_id ): void {
+	public static function form_open( string $action, int $match_id ): void {
 		echo '<form method="post" class="cgc-portal__form" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" data-cgc-form="' . esc_attr( $action ) . '">';
 		echo '<input type="hidden" name="action" value="' . esc_attr( $action ) . '"><input type="hidden" name="match_id" value="' . esc_attr( (string) $match_id ) . '">';
 		wp_nonce_field( $action, '_cgc_nonce', false );

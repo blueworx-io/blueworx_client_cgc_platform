@@ -20,7 +20,7 @@ use DateTimeZone;
 /**
  * Match statuses used while teams arrange a match (BUILD_BRIEF section 6, state machine):
  * pending_opponent, open, proposing, agreed, suspended, awaiting_admin, then completed.
- * Played, result_submitted, confirmed and disputed belong to the result milestone.
+ * Then result_submitted (a scorecard waits for the other team) and disputed (an organiser rules), before completed.
  */
 final class MatchRepository {
 
@@ -30,6 +30,8 @@ final class MatchRepository {
 	public const SUSPENDED      = 'suspended';
 	public const AWAITING_ADMIN = 'awaiting_admin';
 	public const COMPLETED      = 'completed';
+	public const SUBMITTED      = 'result_submitted';
+	public const DISPUTED       = 'disputed';
 
 	/**
 	 * Statuses in which the teams are still arranging the match and the deadline policy applies.
@@ -50,6 +52,21 @@ final class MatchRepository {
 
 		$table = Schema::table( 'matches' );
 		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d AND tenant_id = %d", $id, $tenant_id ), ARRAY_A );
+		return is_array( $row ) ? $row : null;
+	}
+
+	/**
+	 * One match by its code (such as CGC27-NW-G2-M-R3-05).
+	 *
+	 * @param string $code      Match code.
+	 * @param int    $tenant_id Tenant.
+	 * @return array<string, mixed>|null
+	 */
+	public static function by_code( string $code, int $tenant_id = 1 ): ?array {
+		global $wpdb;
+
+		$table = Schema::table( 'matches' );
+		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE code = %s AND tenant_id = %d ORDER BY id ASC LIMIT 1", $code, $tenant_id ), ARRAY_A );
 		return is_array( $row ) ? $row : null;
 	}
 

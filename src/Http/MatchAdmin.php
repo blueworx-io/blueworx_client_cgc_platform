@@ -271,12 +271,14 @@ final class MatchAdmin {
 	 */
 	public static function status_label( array $fixture ): string {
 		$labels = array(
-			'open'           => __( 'Open: no dates yet', 'cgc' ),
-			'proposing'      => __( 'Dates being agreed', 'cgc' ),
-			'agreed'         => __( 'Date agreed', 'cgc' ),
-			'suspended'      => __( 'Suspended', 'cgc' ),
-			'awaiting_admin' => __( 'Waiting for the organiser', 'cgc' ),
-			'completed'      => __( 'Finished', 'cgc' ),
+			'open'             => __( 'Open: no dates yet', 'cgc' ),
+			'proposing'        => __( 'Dates being agreed', 'cgc' ),
+			'agreed'           => __( 'Date agreed', 'cgc' ),
+			'suspended'        => __( 'Suspended', 'cgc' ),
+			'awaiting_admin'   => __( 'Waiting for the organiser', 'cgc' ),
+			'result_submitted' => __( 'Result waiting for confirmation', 'cgc' ),
+			'disputed'         => __( 'Result disputed', 'cgc' ),
+			'completed'        => __( 'Finished', 'cgc' ),
 		);
 		return $labels[ (string) $fixture['status'] ] ?? (string) $fixture['status'];
 	}
