@@ -48,8 +48,10 @@ final class SettingsAdmin {
 		$locked  = DemoMode::locked();
 		$allowed = DemoMode::allowed();
 		$on      = DemoMode::enabled();
-		// A site that is not allowed can still switch off a stored "on" (it has no effect there anyway).
-		$disabled = $locked || ( ! $allowed && ! $on );
+		// On a site that is not allowed the switch cannot be turned on, but a saved "on" can be cleared: it would
+		// otherwise come back to life the day the site is allowed.
+		$stale    = ! $locked && ! $allowed && true === Settings::get( 'demo_mode', false );
+		$disabled = $locked || ! $allowed;
 
 		Admin::open( __( 'Settings', 'cgc' ), __( 'Platform switches for this site.', 'cgc' ) );
 
@@ -70,7 +72,10 @@ final class SettingsAdmin {
 		} elseif ( ! $allowed ) {
 			echo '<p class="bw-field__help" data-cgc-demo-note="not-allowed">' . esc_html__( 'This site is not set up for demo mode, so the switch is off. A developer can allow it in wp-config.php (CGC_DEMO_ALLOWED) or by adding this site\'s address to the allowed list.', 'cgc' ) . '</p>';
 		}
-		if ( ! $disabled ) {
+		if ( $stale ) {
+			echo '<p class="bw-field__help" data-cgc-demo-note="stale">' . esc_html__( 'The saved setting is still on, but it has no effect here. Clear it so it does not come back if this site is allowed later.', 'cgc' ) . '</p>';
+			echo '<p><button type="submit" class="bw-btn bw-btn--secondary" data-cgc-demo-clear>' . esc_html__( 'Clear the saved setting', 'cgc' ) . '</button></p>';
+		} elseif ( ! $disabled ) {
 			echo '<p><button type="submit" class="bw-btn bw-btn--primary">' . esc_html__( 'Save', 'cgc' ) . '</button></p>';
 		}
 		echo '</form></div></section>';
@@ -106,6 +111,10 @@ final class SettingsAdmin {
 		if ( $was === $want ) {
 			return true;
 		}
+		// The setting first, so a failed save leaves no audit row for a change that did not happen.
+		if ( ! Settings::set( 'demo_mode', $want ) ) {
+			return new WP_Error( 'cgc_demo_save', __( 'WordPress could not save the setting, so nothing was changed. Try again.', 'cgc' ) );
+		}
 		$user   = wp_get_current_user();
 		$name   = '' !== (string) $user->display_name ? (string) $user->display_name : (string) $user->user_login;
 		$logged = AuditLogger::log(
@@ -118,9 +127,12 @@ final class SettingsAdmin {
 			array( 'demo_mode' => $want )
 		);
 		if ( false === $logged ) {
+			// Put it back, so a change nobody recorded is not left in place.
+			if ( ! Settings::set( 'demo_mode', $was ) ) {
+				return new WP_Error( 'cgc_demo_audit_stuck', __( 'The change was saved but could not be recorded, and it could not be undone. Check the Demo mode switch and set it again.', 'cgc' ) );
+			}
 			return new WP_Error( 'cgc_demo_audit', __( 'The change could not be recorded, so it was not made.', 'cgc' ) );
 		}
-		Settings::set( 'demo_mode', $want );
 		return true;
 	}
 }

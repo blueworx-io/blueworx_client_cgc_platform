@@ -99,23 +99,24 @@ if ( ! function_exists( 'get_current_user_id' ) ) {
 	}
 }
 
-if ( ! function_exists( 'home_url' ) ) {
+if ( ! function_exists( 'wp_get_environment_type' ) ) {
 	/**
-	 * Stub of home_url(): the address the test sets.
+	 * Stub of wp_get_environment_type(): the type the test sets, production otherwise.
 	 */
-	function home_url(): string {
-		return (string) ( $GLOBALS['cgc_test_home'] ?? 'https://demo.example.test' );
+	function wp_get_environment_type(): string {
+		return (string) ( $GLOBALS['cgc_test_environment'] ?? 'production' );
 	}
 }
-if ( ! function_exists( 'wp_parse_url' ) ) {
+
+if ( ! function_exists( 'wp_get_current_user' ) ) {
 	/**
-	 * Stub of wp_parse_url().
-	 *
-	 * @param string $url       Address.
-	 * @param int    $component Part.
+	 * Stub of wp_get_current_user().
 	 */
-	function wp_parse_url( string $url, int $component = -1 ): mixed {
-		return parse_url( $url, $component );
+	function wp_get_current_user(): object {
+		return (object) array(
+			'display_name' => 'Test Admin',
+			'user_login'   => 'admin',
+		);
 	}
 }
 

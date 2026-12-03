@@ -117,6 +117,21 @@ test( 'on a site that does not allow demo mode the switch is locked, and a forge
 	expect( rows ).toHaveLength( 2 );
 } );
 
+test( 'a saved "on" on a site that does not allow it can be cleared, so it does not come back later', async () => {
+	await siteSays( page, 'blocked&stale=1' );
+	await page.goto( SETTINGS );
+	await expect( page.locator( '#cgc-demo-mode' ) ).toBeDisabled();
+	await expect( page.locator( '#cgc-demo-mode' ) ).not.toBeChecked();
+	await expect( page.locator( '[data-cgc-demo-banner]' ) ).toHaveCount( 0 );
+	await expect( page.locator( '[data-cgc-demo-note="stale"]' ) ).toBeVisible();
+	await page.locator( '[data-cgc-demo-clear]' ).click();
+	await expect( page.locator( '.bw-notice--success' ) ).toContainText( 'Saved.' );
+	await expect( page.locator( '[data-cgc-demo-note="stale"]' ) ).toHaveCount( 0 );
+	await expect( page.locator( '[data-cgc-demo-clear]' ) ).toHaveCount( 0 );
+	const rows = await newAuditRows();
+	expect( rows.map( ( row ) => row.action ) ).toEqual( [ 'demo_mode.on', 'demo_mode.off', 'demo_mode.off' ] );
+} );
+
 test( 'a wp-config value wins: the switch is locked with a note and demo mode follows wp-config', async () => {
 	await siteSays( page, 'constant' );
 	await page.goto( SETTINGS );
@@ -131,5 +146,5 @@ test( 'a wp-config value wins: the switch is locked with a note and demo mode fo
 	await page.goto( SETTINGS );
 	await expect( page.locator( '#cgc-demo-mode' ) ).toBeChecked();
 	const rows = await newAuditRows();
-	expect( rows ).toHaveLength( 2 );
+	expect( rows ).toHaveLength( 3 );
 } );

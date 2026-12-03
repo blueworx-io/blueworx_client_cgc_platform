@@ -85,7 +85,6 @@ final class Admin {
 		if ( ! DemoMode::enabled() || in_array( $hook, self::$screens, true ) ) {
 			return;
 		}
-		require_once dirname( CGC_PLUGIN_FILE ) . '/assets/blueworx-admin-design.php';
 		blueworx_admin_design_enqueue();
 		blueworx_admin_design_enqueue_icons();
 	}
@@ -122,7 +121,6 @@ final class Admin {
 		if ( ! in_array( $hook, self::$screens, true ) ) {
 			return;
 		}
-		require_once dirname( CGC_PLUGIN_FILE ) . '/assets/blueworx-admin-design.php';
 		blueworx_admin_design_enqueue();
 		blueworx_admin_design_enqueue_icons();
 		wp_enqueue_style( 'cgc-admin', plugins_url( 'assets/cgc-admin.css', CGC_PLUGIN_FILE ), array(), CGC_VERSION );

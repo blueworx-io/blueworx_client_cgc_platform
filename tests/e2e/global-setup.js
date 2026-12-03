@@ -141,10 +141,11 @@ add_action( 'init', function () {
 if ( ! defined( 'CGC_DEMO_MODE' ) && ! get_option( 'cgc_test_no_demo_constant' ) ) {
 	define( 'CGC_DEMO_MODE', true );
 }
-if ( 'blocked' === get_option( 'cgc_test_no_demo_constant' ) && ! defined( 'CGC_DEMO_ALLOWED' ) ) {
-	define( 'CGC_DEMO_ALLOWED', false );
+// Like a demo site's wp-config.php: the test site allows demo mode (on any host name), unless the spec blocks it.
+if ( ! defined( 'CGC_DEMO_ALLOWED' ) ) {
+	define( 'CGC_DEMO_ALLOWED', 'blocked' !== get_option( 'cgc_test_no_demo_constant' ) );
 }
-// Demo mode spec: ?cgc_test_demo=no_constant|blocked|constant sets what wp-config says, and clears the saved switch and allow-list.
+// Demo mode spec: ?cgc_test_demo=no_constant|blocked|constant sets what wp-config says, and clears the saved switch (&stale=1 leaves it saved as on).
 add_action( 'init', function () {
 	if ( ! isset( $_GET['cgc_test_demo'] ) || ! current_user_can( 'manage_options' ) ) {
 		return;
@@ -161,9 +162,8 @@ add_action( 'init', function () {
 		delete_option( 'cgc_test_no_demo_constant' );
 	}
 	if ( class_exists( \CGC\Championship\Settings::class ) ) {
-		\CGC\Championship\Settings::set( 'demo_mode', false );
+		\CGC\Championship\Settings::set( 'demo_mode', ! empty( $_GET['stale'] ) );
 	}
-	delete_option( 'cgc_demo_allowed_hosts' );
 	wp_send_json( array( 'mode' => $mode ) );
 } );
 add_filter( 'cgc_rate_limit', static function () {
