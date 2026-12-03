@@ -114,8 +114,12 @@ final class SettingsAdmin {
 		}
 		// The setting and its audit row are saved in one transaction: another request never sees the new value
 		// before it is recorded, and a failure leaves neither behind.
-		if ( ! Db::options_can_roll_back() ) {
-			return new WP_Error( 'cgc_demo_myisam', __( 'The WordPress options table does not use the InnoDB storage engine (or the database would not say), so this switch cannot be saved safely. Ask your host to convert it to InnoDB. Trying again will not help until then.', 'cgc' ) );
+		$engine = Db::options_roll_back_status();
+		if ( 'no' === $engine ) {
+			return new WP_Error( 'cgc_demo_myisam', __( 'The WordPress options table does not use the InnoDB storage engine, so this switch cannot be saved safely. Ask your host to convert it to InnoDB. Trying again will not help until then.', 'cgc' ) );
+		}
+		if ( 'unknown' === $engine ) {
+			return new WP_Error( 'cgc_demo_db', __( 'The database would not say how the options table is stored, so nothing was changed. Try again.', 'cgc' ) );
 		}
 		if ( ! Db::begin( array( 'audit_log' ) ) ) {
 			return new WP_Error( 'cgc_demo_db', __( 'The database cannot save that safely, so nothing was changed. Try again.', 'cgc' ) );
@@ -141,7 +145,7 @@ final class SettingsAdmin {
 		if ( ! Settings::save_without_cache( 'demo_mode', $want ) ) {
 			Db::rollback();
 			Settings::forget_cache();
-			return new WP_Error( 'cgc_demo_save', __( 'WordPress could not save the setting, so nothing was changed. Try again.', 'cgc' ) );
+			return new WP_Error( 'cgc_demo_save', __( 'The setting could not be saved (the database failed, or someone else changed the settings at the same moment), so nothing was changed. Try again.', 'cgc' ) );
 		}
 		$committed = Db::commit();
 		// Other requests keep reading the old value until now; from here they read the saved one.

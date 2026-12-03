@@ -101,20 +101,29 @@ final class Settings {
 	 *
 	 * @param string $key   Setting key.
 	 * @param mixed  $value New value.
-	 * @return bool False for an unknown key or when the database could not save it.
+	 * @return bool True only when this call changed the stored value. False for an unknown key, when the database
+	 *              could not save it, or when the value was already (or just became, by another request) the same.
 	 */
 	public static function save_without_cache( string $key, mixed $value ): bool {
 		global $wpdb;
 		if ( ! array_key_exists( $key, self::defaults() ) ) {
 			return false;
 		}
-		$all         = self::all();
-		$all[ $key ] = $value;
-		$row         = array( 'option_value' => maybe_serialize( $all ) );
 		// Direct queries on purpose: update_option() would publish the value to a shared cache before the commit.
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery
-		$exists = $wpdb->get_var( $wpdb->prepare( "SELECT option_id FROM {$wpdb->options} WHERE option_name = %s", self::OPTION ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's own table name.
-		if ( null === $exists ) {
+		// Read the stored value itself, not the cached copy, and change it only if it is still that value.
+		$raw = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::OPTION ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's own table name.
+		$all = self::defaults();
+		if ( null !== $raw ) {
+			$stored = maybe_unserialize( $raw );
+			$all    = array_merge( $all, is_array( $stored ) ? $stored : array() );
+		}
+		if ( ( $all[ $key ] ?? null ) === $value ) {
+			return false; // Already that value: this call changed nothing, so the caller must not record a change.
+		}
+		$all[ $key ] = $value;
+		$row         = array( 'option_value' => maybe_serialize( $all ) );
+		if ( null === $raw ) {
 			return false !== $wpdb->insert(
 				$wpdb->options,
 				array(
@@ -123,7 +132,15 @@ final class Settings {
 				) + $row
 			);
 		}
-		return false !== $wpdb->update( $wpdb->options, $row, array( 'option_name' => self::OPTION ) );
+		// One row changed means this request made the change. Zero means another request got there first.
+		return 1 === $wpdb->update(
+			$wpdb->options,
+			$row,
+			array(
+				'option_name'  => self::OPTION,
+				'option_value' => (string) $raw,
+			)
+		);
 		// phpcs:enable WordPress.DB.DirectDatabaseQuery
 	}
 

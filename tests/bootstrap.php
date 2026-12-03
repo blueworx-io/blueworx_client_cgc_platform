@@ -133,6 +133,21 @@ if ( ! function_exists( 'wp_cache_delete' ) ) {
 	}
 }
 
+if ( ! function_exists( 'maybe_unserialize' ) ) {
+	/**
+	 * Stub of maybe_unserialize().
+	 *
+	 * @param mixed $data Value.
+	 */
+	function maybe_unserialize( mixed $data ): mixed {
+		if ( ! is_string( $data ) ) {
+			return $data;
+		}
+		$value = @unserialize( $data ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize, WordPress.PHP.NoSilencedErrors.Discouraged
+		return false === $value && 'b:0;' !== $data ? $data : $value;
+	}
+}
+
 if ( ! function_exists( 'maybe_serialize' ) ) {
 	/**
 	 * Stub of maybe_serialize().

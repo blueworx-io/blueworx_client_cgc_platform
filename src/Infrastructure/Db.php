@@ -195,16 +195,27 @@ final class Db {
 	 * an audit row. SQLite always can. On MySQL or MariaDB a failed check counts as "no".
 	 */
 	public static function options_can_roll_back(): bool {
+		return 'yes' === self::options_roll_back_status();
+	}
+
+	/**
+	 * Whether the options table can be rolled back: "yes", "no" (it uses an engine that cannot, such as MyISAM,
+	 * and only converting it helps) or "unknown" (the check itself failed, which may be temporary).
+	 */
+	public static function options_roll_back_status(): string {
 		global $wpdb;
 		if ( self::is_sqlite() ) {
-			return true;
+			return 'yes';
 		}
 		$engines = self::engines_of( array( (string) $wpdb->options ) );
 		if ( false === $engines ) {
-			return false;
+			return 'unknown';
 		}
 		$engine = array_change_key_case( $engines )[ strtolower( (string) $wpdb->options ) ] ?? null;
-		return null !== $engine && 'innodb' === strtolower( $engine );
+		if ( null === $engine ) {
+			return 'unknown';
+		}
+		return 'innodb' === strtolower( $engine ) ? 'yes' : 'no';
 	}
 
 	/**

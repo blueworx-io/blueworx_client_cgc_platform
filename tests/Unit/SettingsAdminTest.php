@@ -64,13 +64,16 @@ final class SettingsAdminTest extends TestCase {
 	}
 
 	public function test_turning_it_on_saves_it_and_the_audit_row_in_one_transaction_with_who_and_the_real_time(): void {
+		$before = gmdate( 'Y-m-d H:i:s' );
 		$this->assertTrue( SettingsAdmin::set_demo_mode( true ) );
+		$after = gmdate( 'Y-m-d H:i:s' );
 		$audit = $this->db->inserts[0][1];
 		$this->assertSame( 'wp_cgc_audit_log', $this->db->inserts[0][0] );
 		$this->assertSame( 'demo_mode.on', $audit['action'] );
 		$this->assertSame( 7, $audit['actor_user_id'] );
 		$this->assertStringContainsString( 'Test Admin', $audit['reason'] );
-		$this->assertSame( gmdate( 'Y-m-d H:i' ), substr( $audit['created_at'], 0, 16 ), 'The real time, not the demo clock.' );
+		$this->assertGreaterThanOrEqual( $before, $audit['created_at'], 'The real time, not the demo clock.' );
+		$this->assertLessThanOrEqual( $after, $audit['created_at'] );
 		$writes = $this->option_writes();
 		$this->assertCount( 1, $writes );
 		$this->assertStringContainsString( 'cgc_settings', (string) $writes[0][1]['option_name'] );
@@ -91,6 +94,7 @@ final class SettingsAdminTest extends TestCase {
 
 	public function test_turning_it_off_is_audited_too_and_no_change_writes_nothing(): void {
 		Settings::set( 'demo_mode', true );
+		$this->db->when( '/SELECT option_value/', serialize( array( 'demo_mode' => true ) ) );
 		$this->assertTrue( SettingsAdmin::set_demo_mode( false ) );
 		$this->assertSame( 'demo_mode.off', $this->db->inserts[0][1]['action'] );
 		Settings::set( 'demo_mode', false );
@@ -156,7 +160,37 @@ final class SettingsAdminTest extends TestCase {
 		$this->assertSame( array(), $this->db->inserts );
 
 		Settings::set( 'demo_mode', true ); // A restored database.
+		$this->db->when( '/SELECT option_value/', serialize( array( 'demo_mode' => true ) ) );
 		$this->assertTrue( SettingsAdmin::set_demo_mode( false ) );
 		$this->assertSame( 'demo_mode.off', $this->db->inserts[0][1]['action'] );
+	}
+
+	public function test_a_save_that_changed_nothing_is_not_recorded_as_a_change(): void {
+		// Another admin made the same change a moment ago: the stored value is already "on" (our cached read was stale).
+		$stored = serialize( array( 'demo_mode' => true ) );
+		$this->db->when( '/SELECT option_value/', $stored );
+		$result = SettingsAdmin::set_demo_mode( true );
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'cgc_demo_save', $result->get_error_code() );
+		$this->assertNotNull( $this->db->position( '/^ROLLBACK/' ) );
+		$this->assertSame( array(), $this->db->updates );
+	}
+
+	public function test_the_update_only_matches_the_value_that_was_read(): void {
+		$stored = serialize( array( 'coin_toss_mode' => 'date' ) );
+		$this->db->when( '/SELECT option_value/', $stored );
+		$this->assertTrue( SettingsAdmin::set_demo_mode( true ) );
+		$this->assertSame( $stored, $this->db->updates[0][2]['option_value'] );
+		$this->assertStringContainsString( 's:14:"coin_toss_mode";s:4:"date"', $this->db->updates[0][1]['option_value'] );
+	}
+
+	public function test_a_table_check_that_failed_says_try_again_not_convert(): void {
+		$db = new FakeWpdb();
+		$db->when( '/information_schema/', null, true );
+		$GLOBALS['wpdb'] = $db; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+		$result          = SettingsAdmin::set_demo_mode( true );
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'cgc_demo_db', $result->get_error_code() );
+		$this->assertStringNotContainsString( 'InnoDB', $result->get_error_message() );
 	}
 }
