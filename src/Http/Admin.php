@@ -42,6 +42,8 @@ final class Admin {
 	public static function register(): void {
 		add_action( 'admin_menu', array( self::class, 'add_menu' ) );
 		add_action( 'admin_enqueue_scripts', array( self::class, 'enqueue' ) );
+		add_action( 'admin_enqueue_scripts', array( self::class, 'enqueue_banner' ) );
+		add_action( 'admin_notices', array( self::class, 'banner_elsewhere' ) );
 		add_filter( 'admin_body_class', array( self::class, 'body_class' ) );
 		add_action( 'admin_post_cgc_admin_decide', array( self::class, 'handle_decide' ) );
 		add_action( 'admin_post_cgc_admin_refund', array( self::class, 'handle_refund' ) );
@@ -71,6 +73,44 @@ final class Admin {
 		if ( DemoMode::enabled() ) {
 			self::$screens[] = (string) add_submenu_page( self::SLUG, __( 'Email outbox', 'cgc' ), __( 'Email outbox', 'cgc' ), 'cgc_manage_platform', 'cgc-emails', array( self::class, 'page_emails' ) );
 		}
+		SettingsAdmin::add_menu( self::SLUG );
+	}
+
+	/**
+	 * Loads the design system on every admin screen while demo mode is on, so the banner is styled.
+	 *
+	 * @param string $hook Hook suffix of the screen being shown.
+	 */
+	public static function enqueue_banner( string $hook ): void {
+		if ( ! DemoMode::enabled() || in_array( $hook, self::$screens, true ) ) {
+			return;
+		}
+		require_once dirname( CGC_PLUGIN_FILE ) . '/assets/blueworx-admin-design.php';
+		blueworx_admin_design_enqueue();
+		blueworx_admin_design_enqueue_icons();
+	}
+
+	/**
+	 * The demo mode banner on admin screens that are not this plugin's own (those show it in open()).
+	 */
+	public static function banner_elsewhere(): void {
+		$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+		if ( ! DemoMode::enabled() || ( null !== $screen && in_array( $screen->id, self::$screens, true ) ) ) {
+			return;
+		}
+		echo '<div class="bw-admin">';
+		self::demo_banner();
+		echo '</div>';
+	}
+
+	/**
+	 * The banner shown while demo mode is on.
+	 */
+	public static function demo_banner(): void {
+		if ( ! DemoMode::enabled() ) {
+			return;
+		}
+		echo '<div class="bw-notice bw-notice--info" role="status" data-cgc-demo-banner><i class="bw-icon bw-notice__icon" data-lucide="info"></i><div class="bw-notice__body"><p class="bw-notice__text">' . esc_html__( 'Demo mode: emails are not sent and the clock can be moved.', 'cgc' ) . '</p></div></div>';
 	}
 
 	/**
@@ -363,6 +403,7 @@ final class Admin {
 	public static function open( string $title, string $lede ): void {
 		echo '<div class="wrap bw-wrap"><div class="bw-admin bw-page">';
 		echo '<header class="bw-pagehead"><div class="bw-pagehead__titles"><p class="bw-pagehead__eyebrow">' . esc_html__( 'CGC Championship', 'cgc' ) . '</p><h1 class="bw-pagehead__h1">' . esc_html( $title ) . '</h1><p class="bw-pagehead__lede">' . esc_html( $lede ) . '</p></div></header>';
+		self::demo_banner();
 		$flash = isset( $_GET['cgc_f'] ) ? Portal::take_flash( sanitize_key( wp_unslash( (string) $_GET['cgc_f'] ) ) ) : null; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Reads a one-time message id only.
 		if ( null !== $flash ) {
 			$ok = 'success' === $flash['tone'];

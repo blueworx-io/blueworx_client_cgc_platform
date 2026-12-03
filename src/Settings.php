@@ -36,6 +36,8 @@ final class Settings {
 			'default_tenant_id'     => 1,
 			// Demo switch: when true the mock payment gateway reports a failed payment.
 			'mock_payment_fail'     => false,
+			// Demo mode switch (CGC > Settings). A CGC_DEMO_MODE constant in wp-config.php overrides it, and it counts only on an allowed site.
+			'demo_mode'             => false,
 			// Page that holds the player portal block. 0 = find it from the page content.
 			'portal_page_id'        => 0,
 		);

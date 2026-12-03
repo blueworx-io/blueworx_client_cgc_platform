@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.0
+
+- Demo mode can be switched on and off from CGC > Settings, so it no longer needs a change to wp-config.php. It is off by default and only works on a site that allows it (a local or listed address, or CGC_DEMO_ALLOWED in wp-config.php); the live site is never offered the switch. A CGC_DEMO_MODE value in wp-config.php (true or false) still wins and locks the switch with a note. Each change is recorded in the audit log with who made it, and while demo mode is on a banner says: "Demo mode: emails are not sent and the clock can be moved." Plugin version 0.7.0.
+
 ## 0.6.0
 
 - M5 Scoring, results and disputes. A captain or second player enters each player's gross score on every hole (the strokes each player gets on each hole are shown); the engine works out the winner and the margin, so nothing is typed. The other team confirms or disputes; silence for 48 hours confirms (timed by CGC Clock, Action Scheduler plus the 15-minute sweeper). A match with no scorecard 48 hours after its date is flagged to the organisers as one that may be forfeited. A dispute goes to the new CGC > Results queue with a 24 hour ruling timer, both scorecards, a message to both teams and "Rule & resolve" (audited). A match level after 18 holes is settled by sudden death holes or a putt-off, stored as method putt_off with its detail. New route POST /wp-json/cgc/v1/wedge/webhook: HMAC-SHA256 over timestamp + "." + raw body, 300-second window, hash_equals, one result per event_id, the result recomputed from the gross scores (a mismatch becomes a dispute; it confirms on its own only when both captains signed off in Wedge). Demo mode adds a "Simulate Wedge result" button that signs a realistic payload and sends it to that route. No table changed (CGC_DB_VERSION stays 9). Plugin version 0.6.0.

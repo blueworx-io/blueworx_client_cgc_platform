@@ -99,6 +99,26 @@ if ( ! function_exists( 'get_current_user_id' ) ) {
 	}
 }
 
+if ( ! function_exists( 'home_url' ) ) {
+	/**
+	 * Stub of home_url(): the address the test sets.
+	 */
+	function home_url(): string {
+		return (string) ( $GLOBALS['cgc_test_home'] ?? 'https://demo.example.test' );
+	}
+}
+if ( ! function_exists( 'wp_parse_url' ) ) {
+	/**
+	 * Stub of wp_parse_url().
+	 *
+	 * @param string $url       Address.
+	 * @param int    $component Part.
+	 */
+	function wp_parse_url( string $url, int $component = -1 ): mixed {
+		return parse_url( $url, $component );
+	}
+}
+
 $GLOBALS['cgc_test_transients'] = array();
 
 if ( ! function_exists( 'apply_filters' ) ) {
