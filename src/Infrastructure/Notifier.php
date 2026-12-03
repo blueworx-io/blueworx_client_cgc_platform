@@ -45,7 +45,8 @@ final class Notifier {
 			return false;
 		}
 
-		$demo   = DemoMode::enabled();
+		// Read again, not this request's copy: a switch turned on a moment ago must stop this email.
+		$demo   = DemoMode::enabled( true );
 		$status = 'logged';
 		if ( ! $demo ) {
 			$status = wp_mail( $to, $message['subject'], $message['body'] ) ? 'sent' : 'failed';

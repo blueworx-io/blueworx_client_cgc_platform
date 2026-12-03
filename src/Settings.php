@@ -36,8 +36,6 @@ final class Settings {
 			'default_tenant_id'     => 1,
 			// Demo switch: when true the mock payment gateway reports a failed payment.
 			'mock_payment_fail'     => false,
-			// Demo mode switch (CGC > Settings). A CGC_DEMO_MODE constant in wp-config.php overrides it, and it counts only on an allowed site.
-			'demo_mode'             => false,
 			// Page that holds the player portal block. 0 = find it from the page content.
 			'portal_page_id'        => 0,
 		);
@@ -89,67 +87,5 @@ final class Settings {
 		$all[ $key ] = $value;
 		// False when WordPress could not save it (update_option() also says false when nothing changed, handled above).
 		return update_option( self::OPTION, $all );
-	}
-
-	/**
-	 * Saves one setting straight to the options table, without touching WordPress's object cache.
-	 *
-	 * For a change that must be saved inside a database transaction together with something else:
-	 * update_option() would put the new value in a shared cache (Redis, Memcached) before the transaction
-	 * commits, and other requests would read it even if the transaction is rolled back. Call forget_cache()
-	 * after the commit or rollback.
-	 *
-	 * @param string $key   Setting key.
-	 * @param mixed  $value New value.
-	 * @return bool True only when this call changed the stored value. False for an unknown key, when the database
-	 *              could not save it, or when the value was already (or just became, by another request) the same.
-	 */
-	public static function save_without_cache( string $key, mixed $value ): bool {
-		global $wpdb;
-		if ( ! array_key_exists( $key, self::defaults() ) ) {
-			return false;
-		}
-		// Direct queries on purpose: update_option() would publish the value to a shared cache before the commit.
-		// phpcs:disable WordPress.DB.DirectDatabaseQuery
-		// Read the stored value itself, not the cached copy, and change it only if it is still that value.
-		$raw = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::OPTION ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's own table name.
-		$all = self::defaults();
-		if ( null !== $raw ) {
-			$stored = maybe_unserialize( $raw );
-			$all    = array_merge( $all, is_array( $stored ) ? $stored : array() );
-		}
-		if ( ( $all[ $key ] ?? null ) === $value ) {
-			return false; // Already that value: this call changed nothing, so the caller must not record a change.
-		}
-		$all[ $key ] = $value;
-		$row         = array( 'option_value' => maybe_serialize( $all ) );
-		if ( null === $raw ) {
-			return false !== $wpdb->insert(
-				$wpdb->options,
-				array(
-					'option_name' => self::OPTION,
-					'autoload'    => 'yes',
-				) + $row
-			);
-		}
-		// One row changed means this request made the change. Zero means another request got there first.
-		return 1 === $wpdb->update(
-			$wpdb->options,
-			$row,
-			array(
-				'option_name'  => self::OPTION,
-				'option_value' => (string) $raw,
-			)
-		);
-		// phpcs:enable WordPress.DB.DirectDatabaseQuery
-	}
-
-	/**
-	 * Drops WordPress's cached copy of the settings, so the next read comes from the database.
-	 */
-	public static function forget_cache(): void {
-		wp_cache_delete( self::OPTION, 'options' );
-		wp_cache_delete( 'alloptions', 'options' );
-		wp_cache_delete( 'notoptions', 'options' );
 	}
 }

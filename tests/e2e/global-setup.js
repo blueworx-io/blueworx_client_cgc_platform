@@ -161,8 +161,8 @@ add_action( 'init', function () {
 	} else {
 		delete_option( 'cgc_test_no_demo_constant' );
 	}
-	if ( class_exists( \CGC\Championship\Settings::class ) ) {
-		\CGC\Championship\Settings::set( 'demo_mode', ! empty( $_GET['stale'] ) );
+	if ( class_exists( \CGC\Championship\DemoMode::class ) ) {
+		update_option( \CGC\Championship\DemoMode::OPTION, ! empty( $_GET['stale'] ) ? '1' : '0', false );
 	}
 	wp_send_json( array( 'mode' => $mode ) );
 } );

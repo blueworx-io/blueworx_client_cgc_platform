@@ -12,7 +12,6 @@ namespace CGC\Championship\Http;
 use CGC\Championship\DemoMode;
 use CGC\Championship\Infrastructure\AuditLogger;
 use CGC\Championship\Infrastructure\Db;
-use CGC\Championship\Settings;
 use WP_Error;
 
 /**
@@ -51,7 +50,7 @@ final class SettingsAdmin {
 		$on      = DemoMode::enabled();
 		// On a site that is not allowed the switch cannot be turned on, but a saved "on" can be cleared: it would
 		// otherwise come back to life the day the site is allowed.
-		$stale    = ! $locked && ! $allowed && true === Settings::get( 'demo_mode', false );
+		$stale    = ! $locked && ! $allowed && DemoMode::saved();
 		$disabled = $locked || ! $allowed;
 
 		Admin::open( __( 'Settings', 'cgc' ), __( 'Platform switches for this site.', 'cgc' ) );
@@ -108,7 +107,7 @@ final class SettingsAdmin {
 		if ( $want && ! DemoMode::allowed() ) {
 			return new WP_Error( 'cgc_demo_not_allowed', __( 'This site is not set up for demo mode, so it cannot be turned on here.', 'cgc' ) );
 		}
-		$was = true === Settings::get( 'demo_mode', false );
+		$was = DemoMode::saved( true );
 		if ( $was === $want ) {
 			return true;
 		}
@@ -142,14 +141,15 @@ final class SettingsAdmin {
 			Db::rollback();
 			return new WP_Error( 'cgc_demo_audit', __( 'The change could not be recorded, so it was not made.', 'cgc' ) );
 		}
-		if ( ! Settings::save_without_cache( 'demo_mode', $want ) ) {
+		if ( ! DemoMode::save( $want ) ) {
 			Db::rollback();
-			Settings::forget_cache();
-			return new WP_Error( 'cgc_demo_save', __( 'The setting could not be saved (the database failed, or someone else changed the settings at the same moment), so nothing was changed. Try again.', 'cgc' ) );
+			DemoMode::forget();
+			return new WP_Error( 'cgc_demo_save', __( 'The setting could not be saved (the database failed, or someone else changed it at the same moment), so nothing was changed. Try again.', 'cgc' ) );
 		}
 		$committed = Db::commit();
-		// Other requests keep reading the old value until now; from here they read the saved one.
-		Settings::forget_cache();
+		// Every request reads the switch from the database (never a shared cache), so from the commit on they all
+		// see the new value; Notifier reads it again before each email.
+		DemoMode::forget();
 		if ( ! $committed ) {
 			return new WP_Error( 'cgc_demo_db', __( 'The database could not save that, so nothing was changed. Try again.', 'cgc' ) );
 		}

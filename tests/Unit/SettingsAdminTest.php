@@ -10,8 +10,8 @@ declare(strict_types=1);
 namespace CGC\Championship\Tests\Unit;
 
 use CGC\Championship\Clock;
+use CGC\Championship\DemoMode;
 use CGC\Championship\Http\SettingsAdmin;
-use CGC\Championship\Settings;
 use CGC\Championship\Tests\Support\FakeWpdb;
 use PHPUnit\Framework\TestCase;
 
@@ -30,9 +30,21 @@ final class SettingsAdminTest extends TestCase {
 	protected function setUp(): void {
 		$GLOBALS['cgc_test_options']     = array();
 		$GLOBALS['cgc_test_environment'] = 'local';
-		$this->db                        = new FakeWpdb();
-		$GLOBALS['wpdb']                 = $this->db; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
-		// The audit table and the options table both roll back.
+		$this->use_db( null );
+	}
+
+	/**
+	 * A fresh fake database where the audit table and the options table both roll back.
+	 *
+	 * @param string|\Closure|null $stored The stored switch value (or a closure giving it), null for no row.
+	 */
+	private function use_db( string|\Closure|null $stored ): FakeWpdb {
+		$this->db = new FakeWpdb();
+		if ( $stored instanceof \Closure ) {
+			$this->db->when( '/cgc_demo_mode/', static fn() => array( 'option_value' => $stored() ) );
+		} elseif ( null !== $stored ) {
+			$this->db->when( '/cgc_demo_mode/', array( 'option_value' => $stored ) );
+		}
 		$this->db->when(
 			'/information_schema/',
 			array(
@@ -46,6 +58,9 @@ final class SettingsAdminTest extends TestCase {
 				),
 			)
 		)->connection_ids( array( '5' ) );
+		$GLOBALS['wpdb'] = $this->db; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+		DemoMode::forget();
+		return $this->db;
 	}
 
 	/**
@@ -63,6 +78,18 @@ final class SettingsAdminTest extends TestCase {
 		return $writes;
 	}
 
+	/**
+	 * Asserts the change was committed, not rolled back.
+	 */
+	private function assert_committed(): void {
+		$begin  = $this->db->position( '/^START TRANSACTION/' );
+		$commit = $this->db->position( '/^COMMIT/' );
+		$this->assertNotNull( $begin );
+		$this->assertNotNull( $commit );
+		$this->assertGreaterThan( $begin, $commit );
+		$this->assertNull( $this->db->position( '/^ROLLBACK/' ) );
+	}
+
 	public function test_turning_it_on_saves_it_and_the_audit_row_in_one_transaction_with_who_and_the_real_time(): void {
 		$before = gmdate( 'Y-m-d H:i:s' );
 		$this->assertTrue( SettingsAdmin::set_demo_mode( true ) );
@@ -76,31 +103,35 @@ final class SettingsAdminTest extends TestCase {
 		$this->assertLessThanOrEqual( $after, $audit['created_at'] );
 		$writes = $this->option_writes();
 		$this->assertCount( 1, $writes );
-		$this->assertStringContainsString( 'cgc_settings', (string) $writes[0][1]['option_name'] );
-		$begin  = $this->db->position( '/^START TRANSACTION/' );
-		$commit = $this->db->position( '/^COMMIT/' );
-		$this->assertNotNull( $begin );
-		$this->assertGreaterThan( $begin, $commit );
-		$this->assertNull( $this->db->position( '/^ROLLBACK/' ) );
+		$this->assertSame( 'cgc_demo_mode', $writes[0][1]['option_name'] );
+		$this->assertSame( '1', $writes[0][1]['option_value'] );
+		$this->assert_committed();
 	}
 
 	public function test_the_audit_time_ignores_a_moved_demo_clock(): void {
-		Settings::set( 'demo_mode', true );
+		$this->use_db( '1' );
 		update_option( Clock::DEMO_NOW_OPTION, '2031-06-01 12:00:00' );
 		$this->assertSame( '2031', Clock::now()->format( 'Y' ), 'The demo clock is moved.' );
-		SettingsAdmin::set_demo_mode( false );
-		$this->assertSame( gmdate( 'Y' ), substr( $this->db->inserts[0][1]['created_at'], 0, 4 ) );
+		$before = gmdate( 'Y-m-d H:i:s' );
+		$this->assertTrue( SettingsAdmin::set_demo_mode( false ), 'The save itself must work, or the audit row was rolled back.' );
+		$after = gmdate( 'Y-m-d H:i:s' );
+		$this->assert_committed();
+		$audit = $this->db->inserts[0][1];
+		$this->assertSame( 'demo_mode.off', $audit['action'] );
+		$this->assertGreaterThanOrEqual( $before, $audit['created_at'] );
+		$this->assertLessThanOrEqual( $after, $audit['created_at'] );
 	}
 
 	public function test_turning_it_off_is_audited_too_and_no_change_writes_nothing(): void {
-		Settings::set( 'demo_mode', true );
-		$this->db->when( '/SELECT option_value/', maybe_serialize( array( 'demo_mode' => true ) ) );
+		$this->use_db( '1' );
 		$this->assertTrue( SettingsAdmin::set_demo_mode( false ) );
 		$this->assertSame( 'demo_mode.off', $this->db->inserts[0][1]['action'] );
-		Settings::set( 'demo_mode', false );
-		$before = count( $this->db->inserts );
+		$this->assert_committed();
+
+		$this->use_db( '0' );
 		$this->assertTrue( SettingsAdmin::set_demo_mode( false ) );
-		$this->assertCount( $before, $this->db->inserts );
+		$this->assertSame( array(), $this->db->inserts );
+		$this->assertSame( array(), $this->db->updates );
 	}
 
 	public function test_a_change_that_cannot_be_audited_is_rolled_back_and_never_saved(): void {
@@ -159,29 +190,48 @@ final class SettingsAdminTest extends TestCase {
 		$this->assertSame( 'cgc_demo_not_allowed', $result->get_error_code() );
 		$this->assertSame( array(), $this->db->inserts );
 
-		Settings::set( 'demo_mode', true ); // A restored database.
-		$this->db->when( '/SELECT option_value/', maybe_serialize( array( 'demo_mode' => true ) ) );
+		$this->use_db( '1' ); // A restored database.
 		$this->assertTrue( SettingsAdmin::set_demo_mode( false ) );
 		$this->assertSame( 'demo_mode.off', $this->db->inserts[0][1]['action'] );
+		$this->assert_committed();
 	}
 
 	public function test_a_save_that_changed_nothing_is_not_recorded_as_a_change(): void {
-		// Another admin made the same change a moment ago: the stored value is already "on" (our cached read was stale).
-		$stored = maybe_serialize( array( 'demo_mode' => true ) );
-		$this->db->when( '/SELECT option_value/', $stored );
+		// Another admin turns it on between this request's first read and its save.
+		$reads = 0;
+		$this->use_db(
+			static function () use ( &$reads ): string {
+				return 0 === $reads++ ? '0' : '1';
+			}
+		);
 		$result = SettingsAdmin::set_demo_mode( true );
 		$this->assertInstanceOf( \WP_Error::class, $result );
 		$this->assertSame( 'cgc_demo_save', $result->get_error_code() );
 		$this->assertNotNull( $this->db->position( '/^ROLLBACK/' ) );
-		$this->assertSame( array(), $this->db->updates );
+		$this->assertSame( array(), $this->option_writes() );
 	}
 
 	public function test_the_update_only_matches_the_value_that_was_read(): void {
-		$stored = maybe_serialize( array( 'coin_toss_mode' => 'date' ) );
-		$this->db->when( '/SELECT option_value/', $stored );
+		$this->use_db( '0' );
 		$this->assertTrue( SettingsAdmin::set_demo_mode( true ) );
-		$this->assertSame( $stored, $this->db->updates[0][2]['option_value'] );
-		$this->assertStringContainsString( 's:14:"coin_toss_mode";s:4:"date"', $this->db->updates[0][1]['option_value'] );
+		$this->assertSame( array( 'option_value' => '1' ), $this->db->updates[0][1] );
+		$this->assertSame(
+			array(
+				'option_name'  => 'cgc_demo_mode',
+				'option_value' => '0',
+			),
+			$this->db->updates[0][2]
+		);
+	}
+
+	public function test_a_stored_empty_value_does_not_block_turning_it_on(): void {
+		// WordPress's get_var() gives null for an empty value, the same as for a missing row.
+		$this->use_db( '' );
+		$this->assertTrue( SettingsAdmin::set_demo_mode( true ) );
+		$this->assertCount( 1, $this->db->updates );
+		$this->assertSame( '', $this->db->updates[0][2]['option_value'] );
+		$this->assertCount( 1, $this->option_writes(), 'Updated, not inserted a second time.' );
+		$this->assert_committed();
 	}
 
 	public function test_a_table_check_that_failed_says_try_again_not_convert(): void {

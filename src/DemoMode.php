@@ -14,8 +14,8 @@ namespace CGC\Championship;
  *
  * Order of authority:
  * 1. CGC_DEMO_MODE in wp-config.php, set to true or false. It always wins and locks the switch.
- * 2. Otherwise the switch on CGC > Settings (the demo_mode setting). It counts only on a site that is
- *    allowed to run demo mode.
+ * 2. Otherwise the switch on CGC > Settings (the cgc_demo_mode option, see OPTION). It counts only on a site
+ *    that is allowed to run demo mode.
  *
  * "Allowed" is decided only by deployment settings in wp-config.php or the server, never by anything stored in
  * the database (the saved switch, the site address and any option are all copied when a database is restored
@@ -27,13 +27,115 @@ namespace CGC\Championship;
 final class DemoMode {
 
 	/**
-	 * Whether demo mode is on.
+	 * Name of the options row that holds the switch ("1" on, "0" off).
+	 *
+	 * Its own row, not part of cgc_settings, and not autoloaded: a save of any other setting rewrites the whole
+	 * cgc_settings row and could put back an old value, and WordPress's shared object cache (Redis, Memcached) can
+	 * hold an old copy after a save. So the switch is always read straight from the database.
 	 */
-	public static function enabled(): bool {
+	public const OPTION = 'cgc_demo_mode';
+
+	/**
+	 * The saved switch as read in this request, or null when it has not been read yet.
+	 *
+	 * @var bool|null
+	 */
+	private static ?bool $saved = null;
+
+	/**
+	 * Whether demo mode is on.
+	 *
+	 * @param bool $fresh Read the switch from the database again instead of using this request's copy. Use it right
+	 *                    before something that must not happen in the wrong mode, such as sending a real email.
+	 */
+	public static function enabled( bool $fresh = false ): bool {
 		if ( self::locked() ) {
 			return true === constant( 'CGC_DEMO_MODE' );
 		}
-		return true === Settings::get( 'demo_mode', false ) && self::allowed();
+		// Allowed first: a site that is not allowed never needs to read the switch.
+		return self::allowed() && self::saved( $fresh );
+	}
+
+	/**
+	 * Whether the switch on CGC > Settings is saved as on (whether or not it counts on this site).
+	 *
+	 * Read straight from the options table, never from WordPress's object cache, once per request unless $fresh.
+	 *
+	 * @param bool $fresh Read it again from the database.
+	 */
+	public static function saved( bool $fresh = false ): bool {
+		if ( null !== self::$saved && ! $fresh ) {
+			return self::$saved;
+		}
+		$stored = self::read();
+		if ( false === $stored ) {
+			return self::$saved ?? false; // The database did not answer: keep what this request last read.
+		}
+		self::$saved = '1' === $stored;
+		return self::$saved;
+	}
+
+	/**
+	 * Saves the switch straight to the options table, without WordPress's object cache, so it can be part of a
+	 * database transaction. Call forget() after the commit or rollback.
+	 *
+	 * @param bool $want The new state.
+	 * @return bool True only when this call changed the stored value. False when the database could not save it,
+	 *              or when the value was already (or just became, by another request) the same.
+	 */
+	public static function save( bool $want ): bool {
+		global $wpdb;
+		$stored = self::read();
+		if ( false === $stored || ( '1' === $stored ) === $want ) {
+			return false; // The database failed, or it is already that value: this call changed nothing.
+		}
+		$value = $want ? '1' : '0';
+		// Direct queries on purpose: update_option() would publish the value to a shared cache before the commit.
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery
+		if ( null === $stored ) {
+			// No row yet. If another request creates it first, this insert fails on the unique option name.
+			return false !== $wpdb->insert(
+				$wpdb->options,
+				array(
+					'option_name'  => self::OPTION,
+					'option_value' => $value,
+					'autoload'     => 'no',
+				)
+			);
+		}
+		// Change it only if it is still the value just read (which may be empty). One row changed means this
+		// request made the change; zero means another request got there first.
+		return 1 === $wpdb->update(
+			$wpdb->options,
+			array( 'option_value' => $value ),
+			array(
+				'option_name'  => self::OPTION,
+				'option_value' => $stored,
+			)
+		);
+		// phpcs:enable WordPress.DB.DirectDatabaseQuery
+	}
+
+	/**
+	 * Drops this request's copy of the switch, so the next check reads the database.
+	 */
+	public static function forget(): void {
+		self::$saved = null;
+	}
+
+	/**
+	 * The stored switch: its value (which may be empty), null when there is no row, false when the query failed.
+	 *
+	 * Uses get_row(), not get_var(): get_var() gives null for an empty value too, which would look like a missing row.
+	 */
+	private static function read(): string|null|false {
+		global $wpdb;
+		// Never the object cache (see OPTION), and the table name is core's own.
+		$row = $wpdb->get_row( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::OPTION ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		if ( '' !== (string) $wpdb->last_error ) {
+			return false;
+		}
+		return is_array( $row ) ? (string) ( $row['option_value'] ?? '' ) : null;
 	}
 
 	/**
