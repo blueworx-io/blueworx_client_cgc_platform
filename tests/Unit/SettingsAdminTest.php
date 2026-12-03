@@ -94,7 +94,7 @@ final class SettingsAdminTest extends TestCase {
 
 	public function test_turning_it_off_is_audited_too_and_no_change_writes_nothing(): void {
 		Settings::set( 'demo_mode', true );
-		$this->db->when( '/SELECT option_value/', serialize( array( 'demo_mode' => true ) ) );
+		$this->db->when( '/SELECT option_value/', maybe_serialize( array( 'demo_mode' => true ) ) );
 		$this->assertTrue( SettingsAdmin::set_demo_mode( false ) );
 		$this->assertSame( 'demo_mode.off', $this->db->inserts[0][1]['action'] );
 		Settings::set( 'demo_mode', false );
@@ -160,14 +160,14 @@ final class SettingsAdminTest extends TestCase {
 		$this->assertSame( array(), $this->db->inserts );
 
 		Settings::set( 'demo_mode', true ); // A restored database.
-		$this->db->when( '/SELECT option_value/', serialize( array( 'demo_mode' => true ) ) );
+		$this->db->when( '/SELECT option_value/', maybe_serialize( array( 'demo_mode' => true ) ) );
 		$this->assertTrue( SettingsAdmin::set_demo_mode( false ) );
 		$this->assertSame( 'demo_mode.off', $this->db->inserts[0][1]['action'] );
 	}
 
 	public function test_a_save_that_changed_nothing_is_not_recorded_as_a_change(): void {
 		// Another admin made the same change a moment ago: the stored value is already "on" (our cached read was stale).
-		$stored = serialize( array( 'demo_mode' => true ) );
+		$stored = maybe_serialize( array( 'demo_mode' => true ) );
 		$this->db->when( '/SELECT option_value/', $stored );
 		$result = SettingsAdmin::set_demo_mode( true );
 		$this->assertInstanceOf( \WP_Error::class, $result );
@@ -177,7 +177,7 @@ final class SettingsAdminTest extends TestCase {
 	}
 
 	public function test_the_update_only_matches_the_value_that_was_read(): void {
-		$stored = serialize( array( 'coin_toss_mode' => 'date' ) );
+		$stored = maybe_serialize( array( 'coin_toss_mode' => 'date' ) );
 		$this->db->when( '/SELECT option_value/', $stored );
 		$this->assertTrue( SettingsAdmin::set_demo_mode( true ) );
 		$this->assertSame( $stored, $this->db->updates[0][2]['option_value'] );
