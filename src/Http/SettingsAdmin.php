@@ -11,6 +11,7 @@ namespace CGC\Championship\Http;
 
 use CGC\Championship\DemoMode;
 use CGC\Championship\Infrastructure\AuditLogger;
+use CGC\Championship\Infrastructure\Db;
 use CGC\Championship\Settings;
 use WP_Error;
 
@@ -70,7 +71,7 @@ final class SettingsAdmin {
 					: __( 'Demo mode is set to off in wp-config.php (CGC_DEMO_MODE), so it cannot be changed here.', 'cgc' )
 			) . '</p>';
 		} elseif ( ! $allowed ) {
-			echo '<p class="bw-field__help" data-cgc-demo-note="not-allowed">' . esc_html__( 'This site is not set up for demo mode, so the switch is off. A developer can allow it in wp-config.php (CGC_DEMO_ALLOWED) or by adding this site\'s address to the allowed list.', 'cgc' ) . '</p>';
+			echo '<p class="bw-field__help" data-cgc-demo-note="not-allowed">' . esc_html__( 'This site is not set up for demo mode, so the switch is off. A developer can allow it in wp-config.php (CGC_DEMO_ALLOWED) or by setting WP_ENVIRONMENT_TYPE to local or development.', 'cgc' ) . '</p>';
 		}
 		if ( $stale ) {
 			echo '<p class="bw-field__help" data-cgc-demo-note="stale">' . esc_html__( 'The saved setting is still on, but it has no effect here. Clear it so it does not come back if this site is allowed later.', 'cgc' ) . '</p>';
@@ -111,9 +112,10 @@ final class SettingsAdmin {
 		if ( $was === $want ) {
 			return true;
 		}
-		// The setting first, so a failed save leaves no audit row for a change that did not happen.
-		if ( ! Settings::set( 'demo_mode', $want ) ) {
-			return new WP_Error( 'cgc_demo_save', __( 'WordPress could not save the setting, so nothing was changed. Try again.', 'cgc' ) );
+		// The setting and its audit row are saved in one transaction: another request never sees the new value
+		// before it is recorded, and a failure leaves neither behind.
+		if ( ! Db::options_can_roll_back() || ! Db::begin( array( 'audit_log' ) ) ) {
+			return new WP_Error( 'cgc_demo_db', __( 'The database cannot save that safely, so nothing was changed. Try again.', 'cgc' ) );
 		}
 		$user   = wp_get_current_user();
 		$name   = '' !== (string) $user->display_name ? (string) $user->display_name : (string) $user->user_login;
@@ -127,12 +129,27 @@ final class SettingsAdmin {
 			array( 'demo_mode' => $want )
 		);
 		if ( false === $logged ) {
-			// Put it back, so a change nobody recorded is not left in place.
-			if ( ! Settings::set( 'demo_mode', $was ) ) {
-				return new WP_Error( 'cgc_demo_audit_stuck', __( 'The change was saved but could not be recorded, and it could not be undone. Check the Demo mode switch and set it again.', 'cgc' ) );
-			}
+			Db::rollback();
 			return new WP_Error( 'cgc_demo_audit', __( 'The change could not be recorded, so it was not made.', 'cgc' ) );
 		}
+		if ( ! Settings::set( 'demo_mode', $want ) ) {
+			Db::rollback();
+			self::forget_cached_setting();
+			return new WP_Error( 'cgc_demo_save', __( 'WordPress could not save the setting, so nothing was changed. Try again.', 'cgc' ) );
+		}
+		if ( ! Db::commit() ) {
+			self::forget_cached_setting();
+			return new WP_Error( 'cgc_demo_db', __( 'The database could not save that, so nothing was changed. Try again.', 'cgc' ) );
+		}
 		return true;
+	}
+
+	/**
+	 * Drops WordPress's cached copy of the settings after a rollback, so the next read comes from the database.
+	 */
+	private static function forget_cached_setting(): void {
+		wp_cache_delete( Settings::OPTION, 'options' );
+		wp_cache_delete( 'alloptions', 'options' );
+		wp_cache_delete( 'notoptions', 'options' );
 	}
 }

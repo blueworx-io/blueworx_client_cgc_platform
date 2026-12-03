@@ -187,9 +187,35 @@ final class Db {
 	 * @return array<string, string>|false Engine per table that exists, or false when it could not be read.
 	 */
 	public static function engines( array $tables ): array|false {
+		return self::engines_of( array_map( array( Schema::class, 'table' ), $tables ) );
+	}
+
+	/**
+	 * Whether WordPress's options table can be rolled back, so a setting can be saved in the same transaction as
+	 * an audit row. SQLite always can. On MySQL or MariaDB a failed check counts as "no".
+	 */
+	public static function options_can_roll_back(): bool {
+		global $wpdb;
+		if ( self::is_sqlite() ) {
+			return true;
+		}
+		$engines = self::engines_of( array( (string) $wpdb->options ) );
+		if ( false === $engines ) {
+			return false;
+		}
+		$engine = array_change_key_case( $engines )[ strtolower( (string) $wpdb->options ) ] ?? null;
+		return null !== $engine && 'innodb' === strtolower( $engine );
+	}
+
+	/**
+	 * The storage engine of each table, from full table names.
+	 *
+	 * @param array<int, string> $names Full table names.
+	 * @return array<string, string>|false Engine per table that exists, or false when it could not be read.
+	 */
+	private static function engines_of( array $names ): array|false {
 		global $wpdb;
 
-		$names        = array_map( array( Schema::class, 'table' ), $tables );
 		$placeholders = implode( ', ', array_fill( 0, count( $names ), '%s' ) );
 		$suppress     = $wpdb->suppress_errors( true );
 		$rows         = $wpdb->get_results(

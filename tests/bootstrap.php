@@ -120,6 +120,19 @@ if ( ! function_exists( 'wp_get_current_user' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_cache_delete' ) ) {
+	/**
+	 * Stub of wp_cache_delete(): there is no cache in unit tests.
+	 *
+	 * @param string $key   Key.
+	 * @param string $group Group.
+	 */
+	function wp_cache_delete( string $key, string $group = '' ): bool {
+		unset( $key, $group );
+		return true;
+	}
+}
+
 $GLOBALS['cgc_test_transients'] = array();
 
 if ( ! function_exists( 'apply_filters' ) ) {
