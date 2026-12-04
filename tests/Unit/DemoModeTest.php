@@ -283,4 +283,13 @@ final class DemoModeTest extends TestCase {
 		$this->assertNull( DemoMode::state() );
 		$this->assertTrue( $db->suppressed, 'A setting that was already on stays on, also after a failed read.' );
 	}
+
+	public function test_a_save_hides_database_errors_while_it_writes_and_puts_the_setting_back(): void {
+		$GLOBALS['cgc_test_environment'] = 'local';
+		$db                              = $this->saved_switch( null );
+		$this->assertTrue( DemoMode::save( true ) );
+		$this->assertContains( true, $db->suppressed_log, 'The write ran with errors suppressed.' );
+		$this->assertSame( true, $db->suppressed_log[ count( $db->suppressed_log ) - 1 ] );
+		$this->assertFalse( $db->suppressed, 'The earlier setting is put back.' );
+	}
 }

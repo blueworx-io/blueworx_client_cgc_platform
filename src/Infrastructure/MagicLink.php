@@ -47,7 +47,7 @@ final class MagicLink {
 		}
 		// Whether demo mode is on (or cannot be read) as the link is made: it stays in the outbox even if demo mode
 		// is switched off before the email goes out, because a demo link must never be sent for real.
-		$was_demo = false !== DemoMode::state();
+		$was_demo = false !== DemoMode::state( true );
 		$token    = self::issue( (int) $user->ID );
 		if ( '' === $token ) {
 			return true;

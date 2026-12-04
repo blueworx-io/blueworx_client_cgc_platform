@@ -107,9 +107,12 @@ final class DemoMode {
 		$value = $want ? '1' : '0';
 		// Direct queries on purpose: update_option() would publish the value to a shared cache before the commit.
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery
+		// A write that loses to another request (the unique option name, say) must not print its database error into the
+		// reply: the caller says what happened. The earlier error-display setting is put back afterwards.
+		$quiet = $wpdb->suppress_errors( true );
 		if ( null === $stored ) {
 			// No row yet. If another request creates it first, this insert fails on the unique option name.
-			return false !== $wpdb->insert(
+			$changed = false !== $wpdb->insert(
 				$wpdb->options,
 				array(
 					'option_name'  => self::OPTION,
@@ -117,18 +120,21 @@ final class DemoMode {
 					'autoload'     => 'no',
 				)
 			);
+		} else {
+			// Change it only if it is still the value just read (which may be empty). One row changed means this
+			// request made the change; zero means another request got there first.
+			$changed = 1 === $wpdb->update(
+				$wpdb->options,
+				array( 'option_value' => $value ),
+				array(
+					'option_name'  => self::OPTION,
+					'option_value' => $stored,
+				)
+			);
 		}
-		// Change it only if it is still the value just read (which may be empty). One row changed means this
-		// request made the change; zero means another request got there first.
-		return 1 === $wpdb->update(
-			$wpdb->options,
-			array( 'option_value' => $value ),
-			array(
-				'option_name'  => self::OPTION,
-				'option_value' => $stored,
-			)
-		);
+		$wpdb->suppress_errors( $quiet );
 		// phpcs:enable WordPress.DB.DirectDatabaseQuery
+		return $changed;
 	}
 
 	/**

@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace CGC\Championship\Jobs;
 
 use CGC\Championship\Clock;
+use CGC\Championship\DemoMode;
 use CGC\Championship\Domain\Scheduling\Escalation;
 use CGC\Championship\Infrastructure\DeadlineService;
 use CGC\Championship\Infrastructure\EscalationService;
@@ -143,7 +144,6 @@ final class MatchJobs {
 	 */
 	public static function sweep( $tenant_id = 1 ): array {
 		$tenant_id = (int) $tenant_id > 0 ? (int) $tenant_id : 1;
-		$now       = Clock::mysql();
 		$out       = array(
 			'rounds'    => 0,
 			'escalated' => 0,
@@ -153,6 +153,12 @@ final class MatchJobs {
 			'overdue'   => 0,
 			'wedge'     => 0,
 		);
+		// When the database will not say whether demo mode is on, the clock could be real time while the demo clock is
+		// set back, and a job would act too early. Do nothing; the next sweep retries.
+		if ( null === DemoMode::state( true ) ) {
+			return $out;
+		}
+		$now = Clock::mysql();
 
 		// Saved Wedge cards are finished first, so a deadline below never closes a match that already has a card waiting.
 		$out['wedge'] = WedgeService::recover_stuck( $tenant_id );

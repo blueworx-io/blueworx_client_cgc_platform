@@ -35,16 +35,17 @@ final class DeadlineService {
 	 * @return string|WP_Error The outcome (a ForfeitPolicy constant), or an empty string when nothing was due.
 	 */
 	public static function apply( int $match_id, int $tenant_id = 1 ): string|WP_Error {
-		// When the database will not say whether demo mode is on, the clock may be real time while the demo clock is
-		// set back: a forfeit could be recorded before the deadline on the demo clock. Do nothing; the next sweep retries.
-		if ( null === DemoMode::state( true ) ) {
-			return '';
-		}
 		return MatchTransaction::run(
 			$tenant_id,
 			static function () use ( $match_id, $tenant_id ): string|WP_Error {
 				global $wpdb;
 
+				// Read again now that the lock is held (the wait may have been long): the clock below follows this answer. When
+				// the database will not say whether demo mode is on, the clock could be real time while the demo clock is set
+				// back, and a forfeit could be recorded before the deadline on the demo clock. Do nothing; the next sweep retries.
+				if ( null === DemoMode::state( true ) ) {
+					return '';
+				}
 				$fixture  = MatchRepository::get( $match_id, $tenant_id );
 				$deadline = null === $fixture ? null : MatchRepository::time( (string) $fixture['deadline_at'] );
 				if ( null === $fixture || null === $deadline || $deadline > Clock::now() || empty( $fixture['team_a_id'] ) || empty( $fixture['team_b_id'] ) ) {

@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace CGC\Championship\Infrastructure;
 
 use CGC\Championship\Clock;
+use CGC\Championship\DemoMode;
 use CGC\Championship\Domain\Scoring\ScorecardEngine;
 use CGC\Championship\Settings;
 use InvalidArgumentException;
@@ -415,6 +416,10 @@ final class ResultService {
 		$done = MatchTransaction::run(
 			$tenant_id,
 			static function () use ( $result_id, $tenant_id ): bool|WP_Error {
+				// Read under the lock, and a switch that cannot be read means the clock cannot be trusted: wait for the next sweep.
+				if ( null === DemoMode::state( true ) ) {
+					return false;
+				}
 				// Read again under the lock: a confirm or a dispute may have got there first.
 				$result = self::get( $result_id, $tenant_id );
 				if ( null === $result || self::SUBMITTED !== (string) $result['status'] || ! self::due( $result ) ) {
@@ -441,10 +446,13 @@ final class ResultService {
 	public static function sweep( string $now, int $tenant_id = 1 ): array {
 		global $wpdb;
 
-		$out     = array(
+		$out = array(
 			'confirmed' => 0,
 			'overdue'   => 0,
 		);
+		if ( null === DemoMode::state( true ) ) {
+			return $out; // The clock cannot be trusted while the switch cannot be read; the next sweep retries.
+		}
 		$results = Schema::table( 'match_results' );
 		$cut     = Clock::now()->modify( '-' . self::confirm_hours() . ' hours' )->format( 'Y-m-d H:i:s' );
 		$ids     = $wpdb->get_col( $wpdb->prepare( "SELECT id FROM {$results} WHERE tenant_id = %d AND status = %s AND submitted_at <= %s ORDER BY id ASC LIMIT 200", $tenant_id, self::SUBMITTED, $cut ) );
@@ -491,6 +499,10 @@ final class ResultService {
 		$done = MatchTransaction::run(
 			$tenant_id,
 			static function () use ( $match_id, $tenant_id ): bool|WP_Error {
+				// Read under the lock, and a switch that cannot be read means the clock cannot be trusted: wait for the next sweep.
+				if ( null === DemoMode::state( true ) ) {
+					return false;
+				}
 				$fixture = MatchRepository::get( $match_id, $tenant_id );
 				$due_at  = null === $fixture ? null : self::submission_due( $fixture, $tenant_id );
 				if ( null === $fixture || null === $due_at || Clock::now() < $due_at || self::flag_active( $match_id, $tenant_id ) || ! in_array( (string) $fixture['status'], array( MatchRepository::AGREED ), true ) ) {
