@@ -692,7 +692,7 @@ final class PaymentService {
 			),
 			ARRAY_A
 		);
-		$rows     = is_array( $rows ) ? array_values( $rows ) : array();
+		$rows      = is_array( $rows ) ? array_values( $rows ) : array();
 		foreach ( $rows as $i => $row ) {
 			if ( GatewayResult::PENDING === $row['status'] ) {
 				// A stuck charge (taken, but the site could not save it) is listed as paid with its reference, so Refund is offered.
