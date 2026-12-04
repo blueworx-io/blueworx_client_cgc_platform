@@ -296,6 +296,37 @@ final class SettingsAdmin {
 		}
 		// The setting and its audit row are saved in one transaction: another request never sees the new value
 		// before it is recorded, and a failure leaves neither behind.
+		// The same lock the deadline and result jobs hold while they work: the switch cannot change in the middle of a
+		// job, so the clock it reads at the start is the clock it uses to the end. The jobs read the switch again once
+		// they hold the lock; this save waits for them, and they wait for it.
+		$lock = 'cgc_structure_1';
+		if ( ! Db::lock( $lock ) ) {
+			return new WP_Error( 'cgc_demo_busy', __( 'Matches are being updated right now, so nothing was changed. Try again in a moment.', 'cgc' ) );
+		}
+		try {
+			return self::save_locked( $want, $was );
+		} finally {
+			Db::unlock( $lock );
+		}
+	}
+
+	/**
+	 * The locked part of set_demo_mode(): checks the options table, then saves the switch and its audit row together.
+	 *
+	 * @param bool $want The new state.
+	 * @param bool $was  The state read before the lock was taken.
+	 * @return true|WP_Error
+	 */
+	private static function save_locked( bool $want, bool $was ): bool|WP_Error {
+		// Read again now that the lock is held: another admin may have changed it while this one waited.
+		$now = DemoMode::saved( true );
+		if ( null === $now ) {
+			return new WP_Error( 'cgc_demo_read', __( 'The database would not say whether demo mode is on, so nothing was changed. Try again.', 'cgc' ) );
+		}
+		if ( $now === $want ) {
+			return true;
+		}
+		$was    = $now;
 		$engine = Db::options_roll_back_status();
 		if ( 'no' === $engine ) {
 			return new WP_Error( 'cgc_demo_myisam', __( 'The WordPress options table does not use the InnoDB storage engine, so this switch cannot be saved safely. Ask your host to convert it to InnoDB. Trying again will not help until then.', 'cgc' ) );

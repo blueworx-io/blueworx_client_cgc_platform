@@ -300,11 +300,11 @@ final class SettingsAdminTest extends TestCase {
 	}
 
 	public function test_a_save_that_changed_nothing_is_not_recorded_as_a_change(): void {
-		// Another admin turns it on between this request's first read and its save.
+		// Another admin turns it on after this request took the lock, between its read and its save.
 		$reads = 0;
 		$this->use_db(
 			static function () use ( &$reads ): string {
-				return 0 === $reads++ ? '0' : '1';
+				return $reads++ < 2 ? '0' : '1';
 			}
 		);
 		$result = SettingsAdmin::set_demo_mode( true );
@@ -346,5 +346,38 @@ final class SettingsAdminTest extends TestCase {
 		$this->assertInstanceOf( \WP_Error::class, $result );
 		$this->assertSame( 'cgc_demo_db', $result->get_error_code() );
 		$this->assertStringNotContainsString( 'InnoDB', $result->get_error_message() );
+	}
+
+	public function test_the_save_takes_the_match_lock_and_lets_it_go(): void {
+		$this->use_db( '0' );
+		$this->assertTrue( SettingsAdmin::set_demo_mode( true ) );
+		$lock    = $this->db->position( '/GET_LOCK.*/' );
+		$release = $this->db->position( '/RELEASE_LOCK/' );
+		$this->assertNotNull( $lock );
+		$this->assertNotNull( $release );
+		$this->assertLessThan( $this->db->position( '/^START TRANSACTION/' ), $lock, 'Locked before the change.' );
+		$this->assertGreaterThan( $this->db->position( '/^COMMIT/' ), $release, 'Released after the commit.' );
+		$this->assertStringContainsString( 'cgc_structure_1', $this->db->matching( '/GET_LOCK/' )[0] );
+	}
+
+	public function test_a_save_waits_no_longer_than_the_lock_allows_and_changes_nothing(): void {
+		$this->use_db( '0' );
+		$this->db->when( '/GET_LOCK/', '0' );
+		$result = SettingsAdmin::set_demo_mode( true );
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'cgc_demo_busy', $result->get_error_code() );
+		$this->assertSame( array(), $this->option_writes() );
+	}
+
+	public function test_a_change_made_by_another_admin_while_this_one_waited_is_not_saved_again(): void {
+		$reads = 0;
+		$this->use_db(
+			static function () use ( &$reads ): string {
+				return 0 === $reads++ ? '0' : '1';
+			}
+		);
+		$this->assertTrue( SettingsAdmin::set_demo_mode( true ) );
+		$this->assertSame( array(), $this->option_writes() );
+		$this->assertNull( $this->db->position( '/^START TRANSACTION/' ) );
 	}
 }

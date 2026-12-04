@@ -49,6 +49,8 @@ final class MagicLink {
 		// is switched off before the email goes out, because a demo link must never be sent for real.
 		$was_demo = false !== DemoMode::state( true );
 		$token    = self::issue( (int) $user->ID );
+		// And again once it is saved: demo mode switched on while it was being made counts too.
+		$was_demo = $was_demo || false !== DemoMode::state( true );
 		if ( '' === $token ) {
 			return true;
 		}

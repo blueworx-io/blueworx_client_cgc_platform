@@ -215,6 +215,9 @@ class FakeWpdb {
 				return $rule[1] instanceof \Closure ? ( $rule[1] )( $sql ) : $rule[1];
 			}
 		}
+		if ( str_contains( $sql, 'GET_LOCK' ) ) {
+			return '1'; // A named lock is given unless a test says it is busy.
+		}
 		if ( str_contains( $sql, 'CONNECTION_ID' ) ) {
 			return '42'; // The same connection throughout, unless a test says otherwise.
 		}
