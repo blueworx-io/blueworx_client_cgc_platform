@@ -170,7 +170,8 @@ final class Registration {
 			}
 		}
 
-		$made = TeamRepository::invite( $team_id, $email, $role, $guardian_of, $guardian_is );
+		// Demo or not as the invite is made: a demo invite stays in the outbox even if demo mode is switched off first.
+		list( $was_demo, $made ) = Notifier::demo_while_making( fn() => TeamRepository::invite( $team_id, $email, $role, $guardian_of, $guardian_is ) );
 		if ( is_wp_error( $made ) ) {
 			return $made;
 		}
@@ -184,7 +185,8 @@ final class Registration {
 				'captain' => (string) $captain['display_name'],
 				'role'    => Eligibility::ROLE_PLAYER2 === $role ? __( 'second player', 'cgc' ) : __( 'reserve', 'cgc' ),
 				'link'    => $link,
-			)
+			),
+			$was_demo
 		);
 		return array(
 			'link'  => $link,

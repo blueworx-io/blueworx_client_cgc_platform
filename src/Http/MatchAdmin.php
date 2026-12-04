@@ -194,8 +194,12 @@ final class MatchAdmin {
 	 */
 	public static function handle_setting(): void {
 		self::guard( 'cgc_match_setting', 'cgc_manage_tournament' );
-		$saved = Settings::set( 'coin_toss_mode', self::post_text( 'coin_toss_mode' ) );
-		Admin::back( self::MATCHES, $saved ? true : new WP_Error( 'cgc_bad_setting', __( 'Choose the winner or the date.', 'cgc' ) ), __( 'Saved.', 'cgc' ) );
+		$mode = self::post_text( 'coin_toss_mode' );
+		if ( ! in_array( $mode, array( 'winner', 'date' ), true ) ) {
+			Admin::back( self::MATCHES, new WP_Error( 'cgc_bad_setting', __( 'Choose the winner or the date.', 'cgc' ) ), '' );
+		}
+		$saved = Settings::set( 'coin_toss_mode', $mode );
+		Admin::back( self::MATCHES, $saved ? true : new WP_Error( 'cgc_setting_not_saved', __( 'WordPress could not save the setting. Try again.', 'cgc' ) ), __( 'Saved.', 'cgc' ) );
 	}
 
 	/**

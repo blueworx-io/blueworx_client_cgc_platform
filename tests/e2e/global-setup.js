@@ -137,9 +137,35 @@ add_action( 'init', function () {
 } );
 
 // M2: the demo switch is on for the test site, as it is on the real demo site, and rate limits are lifted.
-if ( ! defined( 'CGC_DEMO_MODE' ) ) {
+// The demo mode spec turns the wp-config value off (option cgc_test_no_demo_constant) to try the switch on CGC > Settings.
+if ( ! defined( 'CGC_DEMO_MODE' ) && ! get_option( 'cgc_test_no_demo_constant' ) ) {
 	define( 'CGC_DEMO_MODE', true );
 }
+// Like a demo site's wp-config.php: the test site allows demo mode (on any host name), unless the spec blocks it.
+if ( ! defined( 'CGC_DEMO_ALLOWED' ) ) {
+	define( 'CGC_DEMO_ALLOWED', 'blocked' !== get_option( 'cgc_test_no_demo_constant' ) );
+}
+// Demo mode spec: ?cgc_test_demo=no_constant|blocked|constant sets what wp-config says, and clears the saved switch (&stale=1 leaves it saved as on).
+add_action( 'init', function () {
+	if ( ! isset( $_GET['cgc_test_demo'] ) || ! current_user_can( 'manage_options' ) ) {
+		return;
+	}
+	$mode = sanitize_key( wp_unslash( $_GET['cgc_test_demo'] ) );
+	if ( 'audit' === $mode ) {
+		global $wpdb;
+		$audit = Schema::table( 'audit_log' );
+		wp_send_json( $wpdb->get_results( "SELECT action, actor_user_id, reason FROM {$audit} WHERE action LIKE 'demo_mode.%' ORDER BY id", ARRAY_A ) );
+	}
+	if ( in_array( $mode, array( 'no_constant', 'blocked' ), true ) ) {
+		update_option( 'cgc_test_no_demo_constant', $mode );
+	} else {
+		delete_option( 'cgc_test_no_demo_constant' );
+	}
+	if ( class_exists( \CGC\Championship\DemoMode::class ) ) {
+		update_option( \CGC\Championship\DemoMode::OPTION, ! empty( $_GET['stale'] ) ? '1' : '0', false );
+	}
+	wp_send_json( array( 'mode' => $mode ) );
+} );
 add_filter( 'cgc_rate_limit', static function () {
 	return 100000;
 } );

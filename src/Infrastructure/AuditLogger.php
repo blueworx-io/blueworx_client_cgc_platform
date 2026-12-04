@@ -27,6 +27,7 @@ final class AuditLogger {
 	 * @param array<array-key, mixed>|null $before State before the change.
 	 * @param array<array-key, mixed>|null $after  State after the change.
 	 * @param int                          $tenant_id   Tenant.
+	 * @param string|null                  $at          Time to record (Y-m-d H:i:s, UTC). Default: CGC Clock, which is the demo clock in demo mode.
 	 * @return int|false New row id, or false when the reason is empty the snapshots cannot be encoded as JSON, or the insert failed.
 	 */
 	public static function log(
@@ -36,7 +37,8 @@ final class AuditLogger {
 		string $reason,
 		?array $before = null,
 		?array $after = null,
-		int $tenant_id = 1
+		int $tenant_id = 1,
+		?string $at = null
 	): int|false {
 		global $wpdb;
 
@@ -50,7 +52,7 @@ final class AuditLogger {
 			return false;
 		}
 
-		$now      = Clock::mysql();
+		$now      = $at ?? Clock::mysql();
 		$ip       = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( (string) $_SERVER['REMOTE_ADDR'] ) ) : '';
 		$inserted = $wpdb->insert(
 			Schema::table( 'audit_log' ),
