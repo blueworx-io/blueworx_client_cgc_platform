@@ -152,7 +152,11 @@ final class DemoMode {
 		global $wpdb;
 		$wpdb->flush(); // Whatever an earlier query left behind must not look like this answer.
 		// Never the object cache (see OPTION), and the table name is core's own.
-		$ran = $wpdb->query( $wpdb->prepare( "SELECT COUNT(*) AS found, MAX(option_value) AS option_value FROM {$wpdb->options} WHERE option_name = %s", self::OPTION ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		// A failed query must not print its error into the page (WordPress shows database errors when WP_DEBUG is on):
+		// that would sit in front of the Settings reply. The failure is still seen through false and last_error.
+		$quiet = $wpdb->suppress_errors( true );
+		$ran   = $wpdb->query( $wpdb->prepare( "SELECT COUNT(*) AS found, MAX(option_value) AS option_value FROM {$wpdb->options} WHERE option_name = %s", self::OPTION ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$wpdb->suppress_errors( $quiet );
 		if ( false === $ran || '' !== (string) $wpdb->last_error || ! is_array( $wpdb->last_result ) ) {
 			return false; // The query failed, with or without an error message.
 		}

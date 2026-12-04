@@ -267,4 +267,20 @@ final class DemoModeTest extends TestCase {
 		$this->assertFalse( DemoMode::allowed() );
 		$this->assertFalse( DemoMode::enabled() );
 	}
+
+	public function test_the_switch_is_read_with_database_errors_hidden_and_the_setting_restored(): void {
+		$GLOBALS['cgc_test_environment'] = 'local';
+		$db                              = $this->saved_switch( '1' );
+		$this->assertTrue( DemoMode::state() );
+		$this->assertSame( array( true ), $db->suppressed_log, 'The query ran with errors suppressed.' );
+		$this->assertFalse( $db->suppressed, 'The earlier setting is put back.' );
+
+		$db = new FakeWpdb();
+		$db->when( '/cgc_demo_mode/', FakeWpdb::demo_switch( '1' ), true );
+		$db->suppress_errors( true );
+		$GLOBALS['wpdb'] = $db; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+		DemoMode::forget();
+		$this->assertNull( DemoMode::state() );
+		$this->assertTrue( $db->suppressed, 'A setting that was already on stays on, also after a failed read.' );
+	}
 }

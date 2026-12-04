@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace CGC\Championship\Infrastructure;
 
 use CGC\Championship\Clock;
+use CGC\Championship\DemoMode;
 use CGC\Championship\Domain\Scheduling\Escalation;
 use CGC\Championship\Domain\Scheduling\ForfeitPolicy;
 use CGC\Championship\Settings;
@@ -34,6 +35,11 @@ final class DeadlineService {
 	 * @return string|WP_Error The outcome (a ForfeitPolicy constant), or an empty string when nothing was due.
 	 */
 	public static function apply( int $match_id, int $tenant_id = 1 ): string|WP_Error {
+		// When the database will not say whether demo mode is on, the clock may be real time while the demo clock is
+		// set back: a forfeit could be recorded before the deadline on the demo clock. Do nothing; the next sweep retries.
+		if ( null === DemoMode::state( true ) ) {
+			return '';
+		}
 		return MatchTransaction::run(
 			$tenant_id,
 			static function () use ( $match_id, $tenant_id ): string|WP_Error {

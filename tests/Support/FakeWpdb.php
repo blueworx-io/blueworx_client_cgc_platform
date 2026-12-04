@@ -58,6 +58,20 @@ class FakeWpdb {
 	public string $last_error = '';
 
 	/**
+	 * Whether errors are suppressed right now, like wpdb's.
+	 *
+	 * @var bool
+	 */
+	public bool $suppressed = false;
+
+	/**
+	 * For each statement, whether errors were suppressed while it ran.
+	 *
+	 * @var list<bool>
+	 */
+	public array $suppressed_log = array();
+
+	/**
 	 * Rows of the last SELECT run with query(), as objects, like wpdb's.
 	 *
 	 * @var array<int, object>
@@ -189,8 +203,9 @@ class FakeWpdb {
 	 * @param mixed  $failure  Answer when the rule says it fails.
 	 */
 	private function run( string $sql, mixed $fallback, mixed $failure ): mixed {
-		$this->log[]      = $sql;
-		$this->last_error = '';
+		$this->log[]            = $sql;
+		$this->suppressed_log[] = $this->suppressed;
+		$this->last_error       = '';
 		foreach ( $this->rules as $rule ) {
 			if ( 1 === preg_match( $rule[0], $sql ) ) {
 				if ( $rule[2] ) {
@@ -246,8 +261,9 @@ class FakeWpdb {
 	 * @param bool $suppress Whether to suppress.
 	 */
 	public function suppress_errors( bool $suppress = true ): bool {
-		unset( $suppress );
-		return false;
+		$was              = $this->suppressed;
+		$this->suppressed = $suppress;
+		return $was;
 	}
 
 	/**

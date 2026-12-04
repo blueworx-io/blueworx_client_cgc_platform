@@ -45,7 +45,10 @@ final class MagicLink {
 		if ( false === $user || ! self::allowed( $user ) ) {
 			return true;
 		}
-		$token = self::issue( (int) $user->ID );
+		// Whether demo mode is on (or cannot be read) as the link is made: it stays in the outbox even if demo mode
+		// is switched off before the email goes out, because a demo link must never be sent for real.
+		$was_demo = false !== DemoMode::state();
+		$token    = self::issue( (int) $user->ID );
 		if ( '' === $token ) {
 			return true;
 		}
@@ -55,7 +58,8 @@ final class MagicLink {
 			array(
 				'link'    => Portal::url( array( 'cgc_magic' => $token ) ),
 				'minutes' => self::MINUTES,
-			)
+			),
+			$was_demo
 		);
 		return true;
 	}

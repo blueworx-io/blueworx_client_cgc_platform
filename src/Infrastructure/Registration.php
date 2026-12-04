@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace CGC\Championship\Infrastructure;
 
+use CGC\Championship\DemoMode;
 use CGC\Championship\Domain\Registration\Eligibility;
 use CGC\Championship\Http\Portal;
 use WP_Error;
@@ -170,7 +171,9 @@ final class Registration {
 			}
 		}
 
-		$made = TeamRepository::invite( $team_id, $email, $role, $guardian_of, $guardian_is );
+		// Demo or not as the invite is made: a demo invite stays in the outbox even if demo mode is switched off first.
+		$was_demo = false !== DemoMode::state();
+		$made     = TeamRepository::invite( $team_id, $email, $role, $guardian_of, $guardian_is );
 		if ( is_wp_error( $made ) ) {
 			return $made;
 		}
@@ -184,7 +187,8 @@ final class Registration {
 				'captain' => (string) $captain['display_name'],
 				'role'    => Eligibility::ROLE_PLAYER2 === $role ? __( 'second player', 'cgc' ) : __( 'reserve', 'cgc' ),
 				'link'    => $link,
-			)
+			),
+			$was_demo
 		);
 		return array(
 			'link'  => $link,
