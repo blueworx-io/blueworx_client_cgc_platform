@@ -152,6 +152,19 @@ class FakeWpdb {
 	}
 
 	/**
+	 * What the demo switch query answers: one row with the count and the stored value.
+	 *
+	 * @param string|null $value The stored value, or null for no row.
+	 * @return array{found: int, option_value: string|null}
+	 */
+	public static function demo_switch( ?string $value ): array {
+		return array(
+			'found'        => null === $value ? 0 : 1,
+			'option_value' => $value,
+		);
+	}
+
+	/**
 	 * Statements matching a pattern.
 	 *
 	 * @param string $pattern Regex.

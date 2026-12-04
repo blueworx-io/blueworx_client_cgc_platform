@@ -36,12 +36,28 @@ final class SettingsAdmin {
 	private static ?string $failure = null;
 
 	/**
+	 * Set by read() when the database would not say whether demo mode is on, so the screen can say so instead of
+	 * showing a switch that looks like a confirmed "off".
+	 *
+	 * @var bool
+	 */
+	private static bool $unreadable = false;
+
+	/**
+	 * Set by read() when this site does not allow demo mode and nothing is saved as on: there is nothing to turn
+	 * off and nothing that can be turned on, so the switch is drawn disabled.
+	 *
+	 * @var bool
+	 */
+	private static bool $frozen = false;
+
+	/**
 	 * Declares the Settings screen to the page editor. Runs on plugins_loaded, after the editor library has loaded.
 	 *
 	 * @param string $menu_slug Slug of the CGC menu the screen is added under.
 	 */
 	public static function register( string $menu_slug = Admin::SLUG ): void {
-		add_filter( 'rest_post_dispatch', array( self::class, 'say_why' ), 10, 3 );
+		add_filter( 'rest_post_dispatch', array( self::class, 'adjust_reply' ), 10, 3 );
 		if ( ! class_exists( Editor::class ) ) {
 			return;
 		}
@@ -104,13 +120,18 @@ final class SettingsAdmin {
 	 */
 	public static function read( int $id = 0 ): array {
 		unset( $id );
+		self::$unreadable = false;
+		self::$frozen     = false;
 		if ( ! current_user_can( 'cgc_manage_platform' ) ) {
 			return array( 'demo_mode' => false );
 		}
-		if ( DemoMode::locked() || DemoMode::allowed() ) {
-			return array( 'demo_mode' => DemoMode::enabled() );
+		$on = DemoMode::locked() || DemoMode::allowed() ? DemoMode::state() : DemoMode::saved();
+		if ( null === $on ) {
+			self::$unreadable = true;
+			return array( 'demo_mode' => false );
 		}
-		return array( 'demo_mode' => true === DemoMode::saved() );
+		self::$frozen = ! $on && ! DemoMode::locked() && ! DemoMode::allowed();
+		return array( 'demo_mode' => $on );
 	}
 
 	/**
@@ -126,7 +147,12 @@ final class SettingsAdmin {
 			self::$failure = __( 'You do not have permission to do that.', 'cgc' );
 			return false;
 		}
-		$result = self::set_demo_mode( ! empty( $values['demo_mode'] ) );
+		if ( ! array_key_exists( 'demo_mode', $values ) ) {
+			// Never read a missing value as "off": that could resume real email without anyone asking for it.
+			self::$failure = __( 'No value was sent for the demo mode switch, so nothing was changed. Reload the page and try again.', 'cgc' );
+			return false;
+		}
+		$result = self::set_demo_mode( true === (bool) $values['demo_mode'] );
 		if ( is_wp_error( $result ) ) {
 			self::$failure = $result->get_error_message();
 			return false;
@@ -135,23 +161,49 @@ final class SettingsAdmin {
 	}
 
 	/**
-	 * Replaces the editor's general "may not have saved" message with the real reason, on this screen's save reply.
+	 * Adjusts the page editor's replies for this screen.
+	 *
+	 * On a save that failed it puts the real reason in place of the editor's general "may not have saved" message.
+	 * On loading the screen it says so when the database would not say whether demo mode is on (instead of showing
+	 * a switch that looks like a confirmed "off"), and draws the switch disabled on a site that does not allow demo
+	 * mode and has nothing saved as on.
 	 *
 	 * @param mixed            $response The REST response.
 	 * @param \WP_REST_Server  $server   Server (not used).
 	 * @param \WP_REST_Request $request  The request.
 	 * @return mixed
 	 */
-	public static function say_why( $response, $server, $request ) {
+	public static function adjust_reply( $response, $server, $request ) {
 		unset( $server );
-		if ( null === self::$failure || ! $response instanceof \WP_REST_Response || ! $request instanceof \WP_REST_Request ) {
-			return $response;
-		}
-		if ( '/blueworx-page-editor/v1/' . self::PAGE !== $request->get_route() ) {
+		if ( ! $response instanceof \WP_REST_Response || ! $request instanceof \WP_REST_Request || '/blueworx-page-editor/v1/' . self::PAGE !== $request->get_route() ) {
 			return $response;
 		}
 		$data = $response->get_data();
-		if ( is_array( $data ) && isset( $data['errors']['_screen'] ) ) {
+		if ( ! is_array( $data ) ) {
+			return $response;
+		}
+		if ( 'GET' === $request->get_method() ) {
+			if ( self::$unreadable ) {
+				$response->set_data(
+					array(
+						'schema'  => null,
+						'values'  => array(),
+						'problem' => __( 'The database would not say whether demo mode is on, so the switch is not shown. Reload the page to try again.', 'cgc' ),
+					)
+				);
+			} elseif ( self::$frozen && isset( $data['schema']['tabs'] ) && is_array( $data['schema']['tabs'] ) ) {
+				foreach ( $data['schema']['tabs'] as $t => $tab ) {
+					foreach ( $tab['panels'] ?? array() as $p => $panel ) {
+						foreach ( $panel['fields'] ?? array() as $f => $field ) {
+							if ( 'demo_mode' === ( $field['id'] ?? '' ) ) {
+								$data['schema']['tabs'][ $t ]['panels'][ $p ]['fields'][ $f ]['readonly'] = true;
+							}
+						}
+					}
+				}
+				$response->set_data( $data );
+			}
+		} elseif ( null !== self::$failure && isset( $data['errors']['_screen'] ) ) {
 			$data['errors']['_screen'] = self::$failure;
 			$response->set_data( $data );
 		}

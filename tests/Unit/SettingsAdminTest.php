@@ -41,9 +41,9 @@ final class SettingsAdminTest extends TestCase {
 	private function use_db( string|\Closure|null $stored ): FakeWpdb {
 		$this->db = new FakeWpdb();
 		if ( $stored instanceof \Closure ) {
-			$this->db->when( '/cgc_demo_mode/', static fn() => array( 'option_value' => $stored() ) );
-		} elseif ( null !== $stored ) {
-			$this->db->when( '/cgc_demo_mode/', array( 'option_value' => $stored ) );
+			$this->db->when( '/cgc_demo_mode/', static fn() => FakeWpdb::demo_switch( $stored() ) );
+		} else {
+			$this->db->when( '/cgc_demo_mode/', FakeWpdb::demo_switch( $stored ) );
 		}
 		$this->db->when(
 			'/information_schema/',
@@ -162,6 +162,7 @@ final class SettingsAdminTest extends TestCase {
 
 	public function test_a_myisam_options_table_gets_an_explanation_that_trying_again_will_not_help(): void {
 		$db = new FakeWpdb();
+		$db->when( '/cgc_demo_mode/', FakeWpdb::demo_switch( null ) );
 		$db->when(
 			'/information_schema/',
 			array(
@@ -194,6 +195,51 @@ final class SettingsAdminTest extends TestCase {
 		$this->assertTrue( SettingsAdmin::set_demo_mode( false ) );
 		$this->assertSame( 'demo_mode.off', $this->db->inserts[0][1]['action'] );
 		$this->assert_committed();
+	}
+
+	public function test_a_read_that_fails_without_an_error_message_is_not_taken_for_off_either(): void {
+		$this->db = new FakeWpdb();
+		$this->db->when( '/cgc_demo_mode/', null ); // WordPress can fail a query and leave last_error empty.
+		$GLOBALS['wpdb'] = $this->db; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+		DemoMode::forget();
+		$result = SettingsAdmin::set_demo_mode( false );
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'cgc_demo_read', $result->get_error_code() );
+		$this->assertSame( array(), $this->db->updates );
+	}
+
+	public function test_a_save_without_the_switch_value_changes_nothing_and_says_so(): void {
+		$this->use_db( '1' );
+		$this->assertFalse( SettingsAdmin::write( array() ), 'A missing value is not an "off".' );
+		$this->assertSame( array(), $this->db->inserts );
+		$this->assertSame( array(), $this->db->updates );
+		$this->assertFalse( SettingsAdmin::write( array( 'other' => true ) ) );
+		$this->assertSame( array(), $this->db->updates );
+	}
+
+	public function test_a_save_with_an_explicit_value_works(): void {
+		$this->use_db( '1' );
+		$this->assertTrue( SettingsAdmin::write( array( 'demo_mode' => false ) ) );
+		$this->assertSame( 'demo_mode.off', $this->db->inserts[0][1]['action'] );
+	}
+
+	public function test_the_screen_says_when_the_switch_cannot_be_read_and_disables_it_where_it_cannot_be_used(): void {
+		$this->db = new FakeWpdb();
+		$this->db->when( '/cgc_demo_mode/', null ); // Quiet failure.
+		$GLOBALS['wpdb'] = $this->db; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+		DemoMode::forget();
+		$this->assertSame( array( 'demo_mode' => false ), SettingsAdmin::read() );
+		$this->assertTrue( ( new \ReflectionClass( SettingsAdmin::class ) )->getProperty( 'unreadable' )->getValue() );
+
+		$this->use_db( '0' );
+		$GLOBALS['cgc_test_environment'] = 'production'; // Not allowed, and nothing saved as on.
+		$this->assertSame( array( 'demo_mode' => false ), SettingsAdmin::read() );
+		$this->assertTrue( ( new \ReflectionClass( SettingsAdmin::class ) )->getProperty( 'frozen' )->getValue() );
+		$this->assertFalse( ( new \ReflectionClass( SettingsAdmin::class ) )->getProperty( 'unreadable' )->getValue() );
+
+		$this->use_db( '1' ); // A restored database: the leftover "on" is shown so it can be turned off.
+		$this->assertSame( array( 'demo_mode' => true ), SettingsAdmin::read() );
+		$this->assertFalse( ( new \ReflectionClass( SettingsAdmin::class ) )->getProperty( 'frozen' )->getValue() );
 	}
 
 	public function test_a_failed_read_is_not_taken_for_off_and_is_never_reported_as_saved(): void {
@@ -248,6 +294,7 @@ final class SettingsAdminTest extends TestCase {
 
 	public function test_a_table_check_that_failed_says_try_again_not_convert(): void {
 		$db = new FakeWpdb();
+		$db->when( '/cgc_demo_mode/', FakeWpdb::demo_switch( null ) );
 		$db->when( '/information_schema/', null, true );
 		$GLOBALS['wpdb'] = $db; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
 		$result          = SettingsAdmin::set_demo_mode( true );

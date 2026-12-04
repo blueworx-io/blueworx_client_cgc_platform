@@ -43,7 +43,7 @@ final class DemoModeTest extends TestCase {
 	 */
 	private function saved_switch( ?string $value ): FakeWpdb {
 		$this->db = new FakeWpdb();
-		$this->db->when( '/cgc_demo_mode/', null === $value ? null : array( 'option_value' => $value ) );
+		$this->db->when( '/cgc_demo_mode/', FakeWpdb::demo_switch( $value ) );
 		$GLOBALS['wpdb'] = $this->db; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
 		DemoMode::forget();
 		return $this->db;
@@ -87,7 +87,7 @@ final class DemoModeTest extends TestCase {
 		update_option( Settings::OPTION, array( 'demo_mode' => false ) );
 		update_option( DemoMode::OPTION, '0' );
 		$this->assertTrue( DemoMode::enabled(), 'The database says on.' );
-		$this->assertCount( 1, $this->db->matching( '/SELECT option_value FROM wp_options WHERE option_name = \'cgc_demo_mode\'/' ) );
+		$this->assertCount( 1, $this->db->matching( '/' . preg_quote( "SELECT COUNT(*) AS found, MAX(option_value) AS option_value FROM wp_options WHERE option_name = 'cgc_demo_mode'", '/' ) . '/' ) );
 
 		// Saving another setting rewrites cgc_settings, which no longer holds the switch.
 		$this->assertFalse( Settings::set( 'demo_mode', false ), 'The switch is not a cgc_settings value.' );
@@ -103,7 +103,7 @@ final class DemoModeTest extends TestCase {
 		$db->when(
 			'/cgc_demo_mode/',
 			static function () use ( &$stored ): array {
-				return array( 'option_value' => $stored );
+				return FakeWpdb::demo_switch( $stored );
 			}
 		);
 		$GLOBALS['wpdb'] = $db; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
@@ -127,6 +127,17 @@ final class DemoModeTest extends TestCase {
 		$this->assertNull( DemoMode::state( true ), 'The database did not answer: the state is unknown, not off.' );
 		$this->assertNull( DemoMode::saved() );
 		$this->assertFalse( DemoMode::enabled(), 'Screens treat unknown as off; sending email checks state() and stops.' );
+	}
+
+	public function test_a_query_that_fails_without_an_error_message_is_unknown_not_off(): void {
+		$GLOBALS['cgc_test_environment'] = 'local';
+		$this->db                        = new FakeWpdb();
+		$this->db->when( '/cgc_demo_mode/', null ); // No row at all and last_error empty: the query failed quietly.
+		$GLOBALS['wpdb'] = $this->db; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+		DemoMode::forget();
+		$this->assertNull( DemoMode::state() );
+		$this->assertFalse( DemoMode::save( true ), 'Nothing is written when the current value is unknown.' );
+		$this->assertSame( array(), $this->db->inserts );
 	}
 
 	public function test_an_unknown_state_is_read_again_next_time(): void {

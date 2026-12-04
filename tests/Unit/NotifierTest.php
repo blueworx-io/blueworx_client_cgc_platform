@@ -41,7 +41,7 @@ final class NotifierTest extends TestCase {
 	 */
 	private function switch_is( ?string $value, bool $fail = false ): void {
 		$this->db = new FakeWpdb();
-		$this->db->when( '/cgc_demo_mode/', null === $value ? null : array( 'option_value' => $value ), $fail );
+		$this->db->when( '/cgc_demo_mode/', FakeWpdb::demo_switch( $value ), $fail );
 		$GLOBALS['wpdb'] = $this->db; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
 		DemoMode::forget();
 	}

@@ -318,3 +318,16 @@ if ( ! function_exists( 'wp_mail' ) ) {
 		return true;
 	}
 }
+
+// Settings screen tests (tests/Unit/SettingsAdminTest.php): the person may manage the platform unless a test says not.
+if ( ! function_exists( 'current_user_can' ) ) {
+	/**
+	 * Test stand-in.
+	 *
+	 * @param string $capability Capability.
+	 */
+	function current_user_can( string $capability ): bool {
+		unset( $capability );
+		return $GLOBALS['cgc_test_can'] ?? true;
+	}
+}

@@ -75,7 +75,8 @@ final class NotificationService {
 						'link'    => $match_id > 0 ? Portal::url( array( 'cgc_match' => (string) $match_id ) ) : Portal::url(),
 					),
 					// Demo or not when it was queued: it stays in the outbox even if demo mode is switched off first.
-					'demo' => DemoMode::enabled(),
+					// A switch that could not be read counts as demo too: such an email is never delivered for real.
+					'demo' => false !== DemoMode::state(),
 				);
 			}
 		}

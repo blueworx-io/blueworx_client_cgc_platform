@@ -130,6 +130,8 @@ test( 'on a site that does not allow demo mode it cannot be turned on, and a for
 	await siteSays( page, 'blocked' );
 	await openSettings();
 	await expect( page.locator( '.bw-field__help' ) ).toContainText( 'not set up for demo mode' );
+	// Nothing is saved as on and the site blocks it, so there is nothing to switch: the switch is disabled.
+	await expect( page.locator( TOGGLE ) ).toBeDisabled();
 	const forged = await forgedSave( true );
 	expect( forged.ok ).toBe( false );
 	expect( forged.errors._screen ).toContain( 'not set up for demo mode' );

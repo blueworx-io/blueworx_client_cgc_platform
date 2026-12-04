@@ -141,16 +141,19 @@ final class DemoMode {
 	/**
 	 * The stored switch: its value (which may be empty), null when there is no row, false when the query failed.
 	 *
-	 * Uses get_row(), not get_var(): get_var() gives null for an empty value too, which would look like a missing row.
+	 * The query always answers with one row (a count and the value), so a missing row is a count of 0 and a failed
+	 * query is the only way to get no row at all. WordPress can fail a query without filling in last_error (when the
+	 * connection is not ready, say), and get_var() and get_row() give null both for no row and for a failure, so
+	 * asking for the row itself is the only way to tell the two apart. An empty value is a value, not a missing row.
 	 */
 	private static function read(): string|null|false {
 		global $wpdb;
 		// Never the object cache (see OPTION), and the table name is core's own.
-		$row = $wpdb->get_row( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::OPTION ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-		if ( '' !== (string) $wpdb->last_error ) {
-			return false;
+		$row = $wpdb->get_row( $wpdb->prepare( "SELECT COUNT(*) AS found, MAX(option_value) AS option_value FROM {$wpdb->options} WHERE option_name = %s", self::OPTION ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		if ( '' !== (string) $wpdb->last_error || ! is_array( $row ) || ! isset( $row['found'] ) ) {
+			return false; // The query failed, with or without an error message.
 		}
-		return is_array( $row ) ? (string) ( $row['option_value'] ?? '' ) : null;
+		return 0 === (int) $row['found'] ? null : (string) ( $row['option_value'] ?? '' );
 	}
 
 	/**
