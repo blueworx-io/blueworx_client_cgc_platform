@@ -36,42 +36,57 @@ final class DemoMode {
 	public const OPTION = 'cgc_demo_mode';
 
 	/**
-	 * The saved switch as read in this request, or null when it has not been read yet.
+	 * The saved switch as read in this request, or null when it has not been read yet (or the last read failed).
 	 *
 	 * @var bool|null
 	 */
 	private static ?bool $saved = null;
 
 	/**
-	 * Whether demo mode is on.
+	 * Whether demo mode is on. An unknown state (see state()) counts as off here; code that must not act in the
+	 * wrong mode, such as sending a real email, asks state() and stops on null.
 	 *
-	 * @param bool $fresh Read the switch from the database again instead of using this request's copy. Use it right
-	 *                    before something that must not happen in the wrong mode, such as sending a real email.
+	 * @param bool $fresh Read the switch from the database again instead of using this request's copy.
 	 */
 	public static function enabled( bool $fresh = false ): bool {
+		return true === self::state( $fresh );
+	}
+
+	/**
+	 * Whether demo mode is on (true), off (false), or unknown (null: the database would not say).
+	 *
+	 * Unknown is not off. A read that fails must never look like "off", or a real email could go out while the
+	 * saved switch is still on.
+	 *
+	 * @param bool $fresh Read the switch from the database again instead of using this request's copy. Use it right
+	 *                    before something that must not happen in the wrong mode.
+	 */
+	public static function state( bool $fresh = false ): ?bool {
 		if ( self::locked() ) {
 			return true === constant( 'CGC_DEMO_MODE' );
 		}
 		// Allowed first: a site that is not allowed never needs to read the switch.
-		return self::allowed() && self::saved( $fresh );
+		if ( ! self::allowed() ) {
+			return false;
+		}
+		return self::saved( $fresh );
 	}
 
 	/**
-	 * Whether the switch on CGC > Settings is saved as on (whether or not it counts on this site).
+	 * Whether the switch on CGC > Settings is saved as on (true), off (false), or unknown (null: the read failed).
+	 * It is saved whether or not it counts on this site.
 	 *
 	 * Read straight from the options table, never from WordPress's object cache, once per request unless $fresh.
+	 * A failed read is never kept: the next call tries the database again.
 	 *
 	 * @param bool $fresh Read it again from the database.
 	 */
-	public static function saved( bool $fresh = false ): bool {
+	public static function saved( bool $fresh = false ): ?bool {
 		if ( null !== self::$saved && ! $fresh ) {
 			return self::$saved;
 		}
-		$stored = self::read();
-		if ( false === $stored ) {
-			return self::$saved ?? false; // The database did not answer: keep what this request last read.
-		}
-		self::$saved = '1' === $stored;
+		$stored      = self::read();
+		self::$saved = false === $stored ? null : '1' === $stored;
 		return self::$saved;
 	}
 

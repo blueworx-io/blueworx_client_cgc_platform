@@ -2,7 +2,7 @@
 
 ## 0.7.0
 
-- Demo mode can be switched on and off from CGC > Settings, so it no longer needs a change to wp-config.php. It is off by default and only works on a site that allows it (CGC_DEMO_ALLOWED in wp-config.php, or a local or development environment); the live site is never offered the switch. A CGC_DEMO_MODE value in wp-config.php (true or false) still wins and locks the switch with a note. Each change is recorded in the audit log with who made it, and while demo mode is on a banner says: "Demo mode: emails are not sent and the clock can be moved." Plugin version 0.7.0.
+- Demo mode can be switched on and off from CGC > Settings, so it no longer needs a change to wp-config.php. It is off by default and only works on a site that allows it (CGC_DEMO_ALLOWED in wp-config.php, or a local or development environment); the live site is never offered the switch. A CGC_DEMO_MODE value in wp-config.php (true or false) still wins and locks the switch with a note. Each change is recorded in the audit log with who made it, and while demo mode is on a banner says: "Demo mode: emails are not sent and the clock can be moved." Review fixes (same version): a failed read of the switch is treated as unknown, not off, so no real email is sent and no change is reported as saved while the database will not answer; an email queued in demo mode stays in the outbox even if demo mode is switched off before it is delivered; the Settings screen is now built with the shared BlueWorx page editor (save bar and save messages), with the audited save behind it. Plugin version 0.7.0.
 
 ## 0.6.0
 

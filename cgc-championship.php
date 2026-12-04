@@ -48,6 +48,9 @@ require_once $cgc_autoload;
 // The shared admin design system registers itself here, at plugin load time, so the newest copy on the site wins.
 require_once __DIR__ . '/assets/blueworx-admin-design.php';
 
+// The shared page editor builds the CGC > Settings screen. The newest copy on the site serves every plugin.
+require_once __DIR__ . '/blueworx-page-editor/blueworx-page-editor.php';
+
 // Action Scheduler is loaded from the Composer copy unless another plugin already loaded it.
 $cgc_action_scheduler = __DIR__ . '/vendor/woocommerce/action-scheduler/action-scheduler.php';
 if ( is_readable( $cgc_action_scheduler ) ) {

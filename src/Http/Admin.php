@@ -27,7 +27,7 @@ use WP_Error;
  */
 final class Admin {
 
-	private const SLUG = 'cgc-registrations';
+	public const SLUG = 'cgc-registrations';
 
 	/**
 	 * Hook suffixes of this plugin's screens, filled in by add_menu().
@@ -40,7 +40,8 @@ final class Admin {
 	 * Hooks the admin screens.
 	 */
 	public static function register(): void {
-		add_action( 'admin_menu', array( self::class, 'add_menu' ) );
+		// Before the page editor adds the Settings screen (priority 10) under this menu.
+		add_action( 'admin_menu', array( self::class, 'add_menu' ), 9 );
 		add_action( 'admin_enqueue_scripts', array( self::class, 'enqueue' ) );
 		add_action( 'admin_enqueue_scripts', array( self::class, 'enqueue_banner' ) );
 		add_action( 'admin_notices', array( self::class, 'banner_elsewhere' ) );
@@ -73,7 +74,6 @@ final class Admin {
 		if ( DemoMode::enabled() ) {
 			self::$screens[] = (string) add_submenu_page( self::SLUG, __( 'Email outbox', 'cgc' ), __( 'Email outbox', 'cgc' ), 'cgc_manage_platform', 'cgc-emails', array( self::class, 'page_emails' ) );
 		}
-		SettingsAdmin::add_menu( self::SLUG );
 	}
 
 	/**

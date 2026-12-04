@@ -7,6 +7,29 @@ const { loginAsAdmin, PHP_PROBLEM } = require( './helpers' );
 test.describe.configure( { mode: 'serial' } );
 
 const SETTINGS = '/wp-admin/admin.php?page=cgc-settings';
+const SAVED = 'Saved. The site is showing these changes now.';
+const TOGGLE = '#demo_mode';
+
+// The screen is built by the shared page editor: wait for its switch, then save with its own save bar.
+async function openSettings() {
+	await page.goto( SETTINGS );
+	await expect( page.locator( TOGGLE ) ).toBeAttached();
+	await noPhpProblems( page );
+}
+
+async function save() {
+	await page.getByRole( 'button', { name: 'Save changes' } ).click();
+}
+
+// A save sent straight to the editor's REST route, as a forged request would be.
+async function forgedSave( on ) {
+	const nonce = await page.evaluate( () => window.blueworxPageEditor.nonce );
+	const response = await page.request.post( '/wp-json/blueworx-page-editor/v1/cgc-settings', {
+		headers: { 'X-WP-Nonce': nonce },
+		data: { values: { demo_mode: on } },
+	} );
+	return response.json();
+}
 const BANNER = 'Demo mode: emails are not sent and the clock can be moved.';
 
 async function siteSays( page, mode ) {
@@ -40,12 +63,10 @@ test.afterAll( async () => {
 
 test( 'a site without a wp-config value starts with demo mode off and the switch free', async () => {
 	await siteSays( page, 'no_constant' );
-	await page.goto( SETTINGS );
-	await noPhpProblems( page );
-	const toggle = page.locator( '#cgc-demo-mode' );
+	await openSettings();
+	const toggle = page.locator( TOGGLE );
 	await expect( toggle ).toBeEnabled();
 	await expect( toggle ).not.toBeChecked();
-	await expect( page.locator( '[data-cgc-demo-note]' ) ).toHaveCount( 0 );
 	await expect( page.locator( '[data-cgc-demo-banner]' ) ).toHaveCount( 0 );
 	await expect( page.locator( '#adminmenu a[href="admin.php?page=cgc-emails"]' ) ).toHaveCount( 0 );
 	const outbox = await page.goto( '/wp-admin/admin.php?page=cgc-emails' );
@@ -56,11 +77,13 @@ test( 'a site without a wp-config value starts with demo mode off and the switch
 } );
 
 test( 'an admin turns demo mode on: banner, Email outbox and the Wedge simulator appear, and it is audited', async () => {
-	await page.goto( SETTINGS );
-	await page.locator( '#cgc-demo-mode' ).check( { force: true } );
-	await page.getByRole( 'button', { name: 'Save' } ).click();
-	await expect( page.locator( '.bw-notice--success' ) ).toContainText( 'Saved.' );
-	await expect( page.locator( '#cgc-demo-mode' ) ).toBeChecked();
+	await openSettings();
+	await page.locator( TOGGLE ).check( { force: true } );
+	await save();
+	await expect( page.locator( '.bw-notice--success' ) ).toContainText( SAVED );
+	await expect( page.locator( TOGGLE ) ).toBeChecked();
+	await openSettings();
+	await expect( page.locator( TOGGLE ) ).toBeChecked();
 	await expect( page.locator( '[data-cgc-demo-banner]' ) ).toContainText( BANNER );
 	await expect( page.locator( '#adminmenu a[href="admin.php?page=cgc-emails"]' ) ).toHaveCount( 1 );
 
@@ -85,11 +108,12 @@ test( 'an admin turns demo mode on: banner, Email outbox and the Wedge simulator
 } );
 
 test( 'turning it off hides the banner, the Email outbox and the simulator, and is audited', async () => {
-	await page.goto( SETTINGS );
-	await page.locator( '#cgc-demo-mode' ).uncheck( { force: true } );
-	await page.getByRole( 'button', { name: 'Save' } ).click();
-	await expect( page.locator( '.bw-notice--success' ) ).toContainText( 'Saved.' );
-	await expect( page.locator( '#cgc-demo-mode' ) ).not.toBeChecked();
+	await openSettings();
+	await page.locator( TOGGLE ).uncheck( { force: true } );
+	await save();
+	await expect( page.locator( '.bw-notice--success' ) ).toContainText( SAVED );
+	await openSettings();
+	await expect( page.locator( TOGGLE ) ).not.toBeChecked();
 	await expect( page.locator( '[data-cgc-demo-banner]' ) ).toHaveCount( 0 );
 	await expect( page.locator( '#adminmenu a[href="admin.php?page=cgc-emails"]' ) ).toHaveCount( 0 );
 	const outbox = await page.goto( '/wp-admin/admin.php?page=cgc-emails' );
@@ -102,49 +126,49 @@ test( 'turning it off hides the banner, the Email outbox and the simulator, and 
 	expect( rows.map( ( row ) => row.action ) ).toEqual( [ 'demo_mode.on', 'demo_mode.off' ] );
 } );
 
-test( 'on a site that does not allow demo mode the switch is locked, and a forged request does nothing', async () => {
+test( 'on a site that does not allow demo mode it cannot be turned on, and a forged request says why and does nothing', async () => {
 	await siteSays( page, 'blocked' );
-	await page.goto( SETTINGS );
-	await expect( page.locator( '#cgc-demo-mode' ) ).toBeDisabled();
-	await expect( page.locator( '[data-cgc-demo-note="not-allowed"]' ) ).toContainText( 'not set up for demo mode' );
-	const nonce = await page.locator( '[data-cgc-demo-form] input[name="_cgc_nonce"]' ).inputValue();
-	const forged = await page.request.post( '/wp-admin/admin-post.php', { form: { action: 'cgc_demo_mode', _cgc_nonce: nonce, demo_mode: '1' } } );
-	expect( forged.ok() ).toBeTruthy();
-	await page.goto( SETTINGS );
-	await expect( page.locator( '#cgc-demo-mode' ) ).not.toBeChecked();
+	await openSettings();
+	await expect( page.locator( '.bw-field__help' ) ).toContainText( 'not set up for demo mode' );
+	const forged = await forgedSave( true );
+	expect( forged.ok ).toBe( false );
+	expect( forged.errors._screen ).toContain( 'not set up for demo mode' );
+	await openSettings();
+	await expect( page.locator( TOGGLE ) ).not.toBeChecked();
 	await expect( page.locator( '[data-cgc-demo-banner]' ) ).toHaveCount( 0 );
 	const rows = await newAuditRows();
 	expect( rows ).toHaveLength( 2 );
 } );
 
-test( 'a saved "on" on a site that does not allow it can be cleared, so it does not come back later', async () => {
+test( 'a saved "on" on a site that does not allow it can be turned off, so it does not come back later', async () => {
 	await siteSays( page, 'blocked&stale=1' );
-	await page.goto( SETTINGS );
-	await expect( page.locator( '#cgc-demo-mode' ) ).toBeDisabled();
-	await expect( page.locator( '#cgc-demo-mode' ) ).not.toBeChecked();
+	await openSettings();
+	await expect( page.locator( TOGGLE ) ).toBeEnabled();
+	await expect( page.locator( TOGGLE ) ).toBeChecked();
 	await expect( page.locator( '[data-cgc-demo-banner]' ) ).toHaveCount( 0 );
-	await expect( page.locator( '[data-cgc-demo-note="stale"]' ) ).toBeVisible();
-	await page.locator( '[data-cgc-demo-clear]' ).click();
-	await expect( page.locator( '.bw-notice--success' ) ).toContainText( 'Saved.' );
-	await expect( page.locator( '[data-cgc-demo-note="stale"]' ) ).toHaveCount( 0 );
-	await expect( page.locator( '[data-cgc-demo-clear]' ) ).toHaveCount( 0 );
+	await page.locator( TOGGLE ).uncheck( { force: true } );
+	await save();
+	await expect( page.locator( '.bw-notice--success' ) ).toContainText( SAVED );
+	await openSettings();
+	await expect( page.locator( TOGGLE ) ).not.toBeChecked();
 	const rows = await newAuditRows();
 	expect( rows.map( ( row ) => row.action ) ).toEqual( [ 'demo_mode.on', 'demo_mode.off', 'demo_mode.off' ] );
 } );
 
 test( 'a wp-config value wins: the switch is locked with a note and demo mode follows wp-config', async () => {
 	await siteSays( page, 'constant' );
-	await page.goto( SETTINGS );
-	await expect( page.locator( '#cgc-demo-mode' ) ).toBeDisabled();
-	await expect( page.locator( '#cgc-demo-mode' ) ).toBeChecked();
-	await expect( page.locator( '[data-cgc-demo-note="locked"]' ) ).toContainText( 'set to on in wp-config.php' );
+	await openSettings();
+	await expect( page.locator( TOGGLE ) ).toBeDisabled();
+	await expect( page.locator( TOGGLE ) ).toBeChecked();
+	await expect( page.locator( '.bw-field__help' ) ).toContainText( 'set to on in wp-config.php' );
 	await expect( page.locator( '[data-cgc-demo-banner]' ) ).toContainText( BANNER );
 	await expect( page.locator( '#adminmenu a[href="admin.php?page=cgc-emails"]' ) ).toHaveCount( 1 );
 
-	const nonce = await page.locator( '[data-cgc-demo-form] input[name="_cgc_nonce"]' ).inputValue();
-	await page.request.post( '/wp-admin/admin-post.php', { form: { action: 'cgc_demo_mode', _cgc_nonce: nonce } } );
-	await page.goto( SETTINGS );
-	await expect( page.locator( '#cgc-demo-mode' ) ).toBeChecked();
+	const forged = await forgedSave( false );
+	expect( forged.ok ).toBe( false );
+	expect( forged.errors._screen ).toContain( 'wp-config.php' );
+	await openSettings();
+	await expect( page.locator( TOGGLE ) ).toBeChecked();
 	const rows = await newAuditRows();
 	expect( rows ).toHaveLength( 3 );
 } );

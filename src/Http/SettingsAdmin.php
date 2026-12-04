@@ -9,12 +9,17 @@ declare(strict_types=1);
 
 namespace CGC\Championship\Http;
 
+use Blueworx\PageEditor\v1\Editor;
 use CGC\Championship\DemoMode;
 use CGC\Championship\Infrastructure\AuditLogger;
 use CGC\Championship\Infrastructure\Db;
 use WP_Error;
 
 /**
+ * The CGC > Settings screen is built by the shared BlueWorx page editor (blueworx-page-editor/), which draws the
+ * switch, the save bar and the save feedback. This class declares the screen and keeps the audited save behind
+ * the editor's write callback.
+ *
  * The switch only works where the site allows it, and wp-config.php (CGC_DEMO_MODE) always wins.
  * Every change is audited with the person who made it.
  */
@@ -23,75 +28,134 @@ final class SettingsAdmin {
 	public const PAGE = 'cgc-settings';
 
 	/**
-	 * Hooks the save action.
-	 */
-	public static function register(): void {
-		add_action( 'admin_post_cgc_demo_mode', array( self::class, 'handle_demo_mode' ) );
-	}
-
-	/**
-	 * Adds the Settings screen to the CGC menu.
+	 * Why the last save failed, in words for the person who pressed Save. The editor only knows "did not save", so
+	 * say_why() puts this in its place on the reply.
 	 *
-	 * @param string $menu_slug Parent menu slug.
+	 * @var string|null
 	 */
-	public static function add_menu( string $menu_slug ): void {
-		Admin::register_screen( (string) add_submenu_page( $menu_slug, __( 'Settings', 'cgc' ), __( 'Settings', 'cgc' ), 'cgc_manage_platform', self::PAGE, array( self::class, 'page_settings' ) ) );
-	}
+	private static ?string $failure = null;
 
 	/**
-	 * The Settings screen.
+	 * Declares the Settings screen to the page editor. Runs on plugins_loaded, after the editor library has loaded.
+	 *
+	 * @param string $menu_slug Slug of the CGC menu the screen is added under.
 	 */
-	public static function page_settings(): void {
-		if ( ! current_user_can( 'cgc_manage_platform' ) ) {
-			wp_die( esc_html__( 'You do not have permission to see this page.', 'cgc' ), '', array( 'response' => 403 ) );
+	public static function register( string $menu_slug = Admin::SLUG ): void {
+		add_filter( 'rest_post_dispatch', array( self::class, 'say_why' ), 10, 3 );
+		if ( ! class_exists( Editor::class ) ) {
+			return;
 		}
 		$locked  = DemoMode::locked();
 		$allowed = DemoMode::allowed();
-		$on      = DemoMode::enabled();
-		// On a site that is not allowed the switch cannot be turned on, but a saved "on" can be cleared: it would
-		// otherwise come back to life the day the site is allowed.
-		$stale    = ! $locked && ! $allowed && DemoMode::saved();
-		$disabled = $locked || ! $allowed;
-
-		Admin::open( __( 'Settings', 'cgc' ), __( 'Platform switches for this site.', 'cgc' ) );
-
-		echo '<section class="bw-card"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Demo mode', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
-		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" data-cgc-demo-form><input type="hidden" name="action" value="cgc_demo_mode">';
-		wp_nonce_field( 'cgc_demo_mode', '_cgc_nonce' );
-		echo '<div class="bw-fncard__row"><div><label class="bw-fncard__name" for="cgc-demo-mode">' . esc_html__( 'Demo mode', 'cgc' ) . '</label>';
-		echo '<p class="bw-fncard__desc">' . esc_html__( 'Emails are kept in an outbox instead of being sent, the clock can be moved, and a Wedge result can be simulated.', 'cgc' ) . '</p></div>';
-		echo '<label class="bw-switch bw-switch--bare"><input type="checkbox" role="switch" id="cgc-demo-mode" name="demo_mode" value="1"' . checked( $on, true, false ) . disabled( $disabled, true, false ) . '>';
-		echo '<span class="bw-switch__track"><span class="bw-switch__thumb"></span></span></label></div>';
-
+		$help    = __( 'Emails are kept in an outbox instead of being sent, the clock can be moved, and a Wedge result can be simulated. The banner and the menu change when the page is next loaded.', 'cgc' );
 		if ( $locked ) {
-			echo '<p class="bw-field__help" data-cgc-demo-note="locked">' . esc_html(
-				true === $on
-					? __( 'Demo mode is set to on in wp-config.php (CGC_DEMO_MODE), so it cannot be changed here.', 'cgc' )
-					: __( 'Demo mode is set to off in wp-config.php (CGC_DEMO_MODE), so it cannot be changed here.', 'cgc' )
-			) . '</p>';
+			$help = true === constant( 'CGC_DEMO_MODE' )
+				? __( 'Demo mode is set to on in wp-config.php (CGC_DEMO_MODE), so it cannot be changed here.', 'cgc' )
+				: __( 'Demo mode is set to off in wp-config.php (CGC_DEMO_MODE), so it cannot be changed here.', 'cgc' );
 		} elseif ( ! $allowed ) {
-			echo '<p class="bw-field__help" data-cgc-demo-note="not-allowed">' . esc_html__( 'This site is not set up for demo mode, so the switch is off. A developer can allow it in wp-config.php (CGC_DEMO_ALLOWED) or by setting WP_ENVIRONMENT_TYPE to local or development.', 'cgc' ) . '</p>';
+			$help = __( 'This site is not set up for demo mode, so it cannot be turned on here; a saved "on" left over from another site can be turned off. A developer can allow it in wp-config.php (CGC_DEMO_ALLOWED) or by setting WP_ENVIRONMENT_TYPE to local or development.', 'cgc' );
 		}
-		if ( $stale ) {
-			echo '<p class="bw-field__help" data-cgc-demo-note="stale">' . esc_html__( 'The saved setting is still on, but it has no effect here. Clear it so it does not come back if this site is allowed later.', 'cgc' ) . '</p>';
-			echo '<p><button type="submit" class="bw-btn bw-btn--secondary" data-cgc-demo-clear>' . esc_html__( 'Clear the saved setting', 'cgc' ) . '</button></p>';
-		} elseif ( ! $disabled ) {
-			echo '<p><button type="submit" class="bw-btn bw-btn--primary">' . esc_html__( 'Save', 'cgc' ) . '</button></p>';
-		}
-		echo '</form></div></section>';
-		Admin::close();
+		Editor::register(
+			array(
+				'slug'       => self::PAGE,
+				'parent'     => $menu_slug,
+				'title'      => __( 'Settings', 'cgc' ),
+				'eyebrow'    => __( 'CGC', 'cgc' ),
+				'lede'       => __( 'Platform switches for this site. Nothing changes until you save.', 'cgc' ),
+				'store'      => 'option',
+				'capability' => 'cgc_manage_platform',
+				'read'       => array( self::class, 'read' ),
+				'write'      => array( self::class, 'write' ),
+				'tabs'       => array(
+					array(
+						'id'     => 'general',
+						'label'  => __( 'Settings', 'cgc' ),
+						'panels' => array(
+							array(
+								'id'      => 'demo',
+								'eyebrow' => __( 'Demo', 'cgc' ),
+								'title'   => __( 'Demo mode', 'cgc' ),
+								'note'    => __( 'For demos and testing only. Never on the live site.', 'cgc' ),
+								'fields'  => array(
+									array(
+										'id'       => 'demo_mode',
+										'kind'     => 'toggle',
+										'label'    => __( 'Demo mode', 'cgc' ),
+										'help'     => $help,
+										'readonly' => $locked,
+									),
+								),
+							),
+						),
+					),
+				),
+			)
+		);
 	}
 
 	/**
-	 * Turns demo mode on or off.
+	 * The editor's read callback: the switch as the screen shows it.
+	 *
+	 * On a site that is not allowed it shows a saved "on" left over from another site (which has no effect here),
+	 * so it can be turned off and does not come back later.
+	 *
+	 * @param int $id Not used (a settings screen has no record).
+	 * @return array{demo_mode: bool}
 	 */
-	public static function handle_demo_mode(): void {
-		check_admin_referer( 'cgc_demo_mode', '_cgc_nonce' );
+	public static function read( int $id = 0 ): array {
+		unset( $id );
 		if ( ! current_user_can( 'cgc_manage_platform' ) ) {
-			wp_die( esc_html__( 'You do not have permission to do that.', 'cgc' ), '', array( 'response' => 403 ) );
+			return array( 'demo_mode' => false );
 		}
-		$want = isset( $_POST['demo_mode'] ) && '1' === sanitize_text_field( wp_unslash( (string) $_POST['demo_mode'] ) );
-		Admin::back( self::PAGE, self::set_demo_mode( $want ), __( 'Saved.', 'cgc' ) );
+		if ( DemoMode::locked() || DemoMode::allowed() ) {
+			return array( 'demo_mode' => DemoMode::enabled() );
+		}
+		return array( 'demo_mode' => true === DemoMode::saved() );
+	}
+
+	/**
+	 * The editor's write callback: turns demo mode on or off, audited. True only when the switch is now as asked.
+	 *
+	 * @param array<string, mixed> $values The cleaned values.
+	 * @param int                  $id     Not used (a settings screen has no record).
+	 */
+	public static function write( array $values, int $id = 0 ): bool {
+		unset( $id );
+		self::$failure = null;
+		if ( ! current_user_can( 'cgc_manage_platform' ) ) {
+			self::$failure = __( 'You do not have permission to do that.', 'cgc' );
+			return false;
+		}
+		$result = self::set_demo_mode( ! empty( $values['demo_mode'] ) );
+		if ( is_wp_error( $result ) ) {
+			self::$failure = $result->get_error_message();
+			return false;
+		}
+		return true;
+	}
+
+	/**
+	 * Replaces the editor's general "may not have saved" message with the real reason, on this screen's save reply.
+	 *
+	 * @param mixed            $response The REST response.
+	 * @param \WP_REST_Server  $server   Server (not used).
+	 * @param \WP_REST_Request $request  The request.
+	 * @return mixed
+	 */
+	public static function say_why( $response, $server, $request ) {
+		unset( $server );
+		if ( null === self::$failure || ! $response instanceof \WP_REST_Response || ! $request instanceof \WP_REST_Request ) {
+			return $response;
+		}
+		if ( '/blueworx-page-editor/v1/' . self::PAGE !== $request->get_route() ) {
+			return $response;
+		}
+		$data = $response->get_data();
+		if ( is_array( $data ) && isset( $data['errors']['_screen'] ) ) {
+			$data['errors']['_screen'] = self::$failure;
+			$response->set_data( $data );
+		}
+		return $response;
 	}
 
 	/**
@@ -108,6 +172,10 @@ final class SettingsAdmin {
 			return new WP_Error( 'cgc_demo_not_allowed', __( 'This site is not set up for demo mode, so it cannot be turned on here.', 'cgc' ) );
 		}
 		$was = DemoMode::saved( true );
+		if ( null === $was ) {
+			// The database would not say what is saved. Not the same as "off": nothing is changed or called saved.
+			return new WP_Error( 'cgc_demo_read', __( 'The database would not say whether demo mode is on, so nothing was changed. Try again.', 'cgc' ) );
+		}
 		if ( $was === $want ) {
 			return true;
 		}

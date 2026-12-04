@@ -6,6 +6,8 @@ parameters:
     scanFiles:
         - vendor/woocommerce/action-scheduler/action-scheduler.php
         - assets/blueworx-admin-design.php
+        - blueworx-page-editor/Registry.php
+        - blueworx-page-editor/v1/Editor.php
     excludePaths:
         - vendor
     bootstrapFiles:

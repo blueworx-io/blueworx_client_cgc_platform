@@ -196,6 +196,18 @@ final class SettingsAdminTest extends TestCase {
 		$this->assert_committed();
 	}
 
+	public function test_a_failed_read_is_not_taken_for_off_and_is_never_reported_as_saved(): void {
+		$this->db = new FakeWpdb();
+		$this->db->when( '/cgc_demo_mode/', null, true );
+		$GLOBALS['wpdb'] = $this->db; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+		DemoMode::forget();
+		$result = SettingsAdmin::set_demo_mode( false );
+		$this->assertInstanceOf( \WP_Error::class, $result, 'Turning it off cannot say Saved when nothing was read or changed.' );
+		$this->assertSame( 'cgc_demo_read', $result->get_error_code() );
+		$this->assertSame( array(), $this->db->inserts );
+		$this->assertSame( array(), $this->db->updates );
+	}
+
 	public function test_a_save_that_changed_nothing_is_not_recorded_as_a_change(): void {
 		// Another admin turns it on between this request's first read and its save.
 		$reads = 0;

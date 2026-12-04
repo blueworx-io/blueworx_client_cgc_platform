@@ -277,3 +277,44 @@ if ( ! function_exists( 'as_schedule_single_action' ) ) {
 		return count( $GLOBALS['cgc_test_actions'] );
 	}
 }
+
+// Email notifier tests (tests/Unit/NotifierTest.php).
+if ( ! defined( 'ABSPATH' ) ) {
+	define( 'ABSPATH', __DIR__ . '/' );
+}
+if ( ! defined( 'CGC_PLUGIN_FILE' ) ) {
+	define( 'CGC_PLUGIN_FILE', dirname( __DIR__ ) . '/cgc-championship.php' );
+}
+if ( ! function_exists( 'is_email' ) ) {
+	/**
+	 * Test stand-in.
+	 *
+	 * @param string $email Address.
+	 */
+	function is_email( string $email ): bool {
+		return str_contains( $email, '@' );
+	}
+}
+if ( ! function_exists( 'locate_template' ) ) {
+	/**
+	 * Test stand-in: the theme never overrides a template.
+	 *
+	 * @param string $name Template.
+	 */
+	function locate_template( string $name ): string {
+		unset( $name );
+		return '';
+	}
+}
+if ( ! function_exists( 'wp_mail' ) ) {
+	/**
+	 * Test stand-in: records the message instead of sending it.
+	 *
+	 * @param string $to      Recipient.
+	 * @param string $subject Subject.
+	 */
+	function wp_mail( string $to, string $subject ): bool {
+		$GLOBALS['cgc_test_mail'][] = array( $to, $subject );
+		return true;
+	}
+}

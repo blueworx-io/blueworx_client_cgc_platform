@@ -117,14 +117,34 @@ final class DemoModeTest extends TestCase {
 		$this->assertCount( 2, $db->matching( '/cgc_demo_mode/' ) );
 	}
 
-	public function test_a_failed_read_keeps_what_the_request_last_read(): void {
+	public function test_a_failed_read_is_unknown_not_off(): void {
 		$GLOBALS['cgc_test_environment'] = 'local';
 		$this->saved_switch( '1' );
-		$this->assertTrue( DemoMode::enabled() );
+		$this->assertTrue( DemoMode::state() );
 		$this->db = new FakeWpdb();
 		$this->db->when( '/cgc_demo_mode/', null, true );
 		$GLOBALS['wpdb'] = $this->db; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
-		$this->assertTrue( DemoMode::enabled( true ) );
+		$this->assertNull( DemoMode::state( true ), 'The database did not answer: the state is unknown, not off.' );
+		$this->assertNull( DemoMode::saved() );
+		$this->assertFalse( DemoMode::enabled(), 'Screens treat unknown as off; sending email checks state() and stops.' );
+	}
+
+	public function test_an_unknown_state_is_read_again_next_time(): void {
+		$GLOBALS['cgc_test_environment'] = 'local';
+		$this->db                        = new FakeWpdb();
+		$this->db->when( '/cgc_demo_mode/', null, true );
+		$GLOBALS['wpdb'] = $this->db; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+		DemoMode::forget();
+		$this->assertNull( DemoMode::state() );
+		$this->saved_switch( '1' ); // The database is back, and the switch was on all along.
+		DemoMode::forget();
+		$this->assertTrue( DemoMode::state() );
+	}
+
+	public function test_a_site_that_is_not_allowed_is_off_without_reading_the_database(): void {
+		$db = $this->saved_switch( '1' );
+		$this->assertFalse( DemoMode::state() );
+		$this->assertSame( array(), $db->matching( '/cgc_demo_mode/' ) );
 	}
 
 	public function test_saving_with_no_row_creates_one_that_is_not_autoloaded(): void {
