@@ -838,6 +838,23 @@ test( 'a charge the site could not save and the provider will not give back keep
 	expect( r.audit_ref ).toMatch( /^demo_pi_x/ );
 } );
 
+test( 'a stuck charge saved only in the option shows the same status on every screen', async ( { page } ) => {
+	await login( page );
+	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=charge_unsaved_nolog' ) ).json();
+	expect( r.views ).toEqual( { registrations: 'paid', latest: 'paid', funnel_paid: 1, list: 'paid' } );
+} );
+
+test( 'a team whose payment is paid but has no stuck marker is still refused a second charge', async ( { page } ) => {
+	await login( page );
+	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=charge_half_saved' ) ).json();
+	expect( r.code ).toBe( 'cgc_paid_not_saved' );
+	expect( r.payment_status ).toBe( 'paid' );
+	expect( r.team_status ).toBe( 'draft' );
+	expect( r.second_code ).toBe( 'cgc_paid_not_saved' );
+	expect( r.payment_count ).toBe( 1 );
+	expect( r.holds_money ).toBe( true );
+} );
+
 test( 'a stuck charge whose audit row also could not be written still stops a second payment', async ( { page } ) => {
 	await login( page );
 	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=charge_unsaved_nolog' ) ).json();

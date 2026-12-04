@@ -63,7 +63,8 @@ final class PaymentService {
 		if ( TeamRepository::DRAFT !== $team['status'] ) {
 			return new WP_Error( 'cgc_already_paid', __( 'This team has already paid.', 'cgc' ) );
 		}
-		if ( self::has_stuck_charge( $team_id, $tenant_id ) ) {
+		// A draft team must not be charged again while a payment of it still holds money: a stuck charge, or one marked paid whose team update failed.
+		if ( self::has_stuck_charge( $team_id, $tenant_id ) || self::team_holds_money( $team_id, $tenant_id ) ) {
 			return new WP_Error( 'cgc_paid_not_saved', __( 'A payment for this team was taken but could not be saved or given back. An organiser needs to check it. Do not pay again.', 'cgc' ) );
 		}
 		$issues = TeamRepository::roster_issues( $team_id, $tenant_id );
@@ -573,15 +574,19 @@ final class PaymentService {
 	/**
 	 * SQL that is true for a payment that really holds money: marked paid, and not one the provider refunded
 	 * without the site being able to mark it (an audit row `payment.refund_unsaved`); or still pending but
-	 * taken by the provider and never saved or given back (an audit row `payment.charge_stuck`). Every screen and count
+	 * taken by the provider and never saved or given back (an audit row `payment.charge_stuck`, or, when that row could
+	 * not be written, the option `cgc_stuck_charge_<payment id>`). Every screen and count
 	 * that asks "has this team paid" uses it, so they agree. The text has no placeholders and no input.
 	 *
 	 * @param string $alias Alias of the payments table in the query.
 	 */
 	public static function holds_money_sql( string $alias ): string {
+		global $wpdb;
+
 		$audit = Schema::table( 'audit_log' );
 		return "( ( {$alias}.status = 'paid' AND NOT EXISTS ( SELECT 1 FROM {$audit} ua WHERE ua.tenant_id = {$alias}.tenant_id AND ua.action = 'payment.refund_unsaved' AND ua.entity_type = 'payment' AND ua.entity_id = {$alias}.id ) )
-			OR ( {$alias}.status = 'pending' AND EXISTS ( SELECT 1 FROM {$audit} us WHERE us.tenant_id = {$alias}.tenant_id AND us.action = 'payment.charge_stuck' AND us.entity_type = 'payment' AND us.entity_id = {$alias}.id ) ) )";
+			OR ( {$alias}.status = 'pending' AND ( EXISTS ( SELECT 1 FROM {$audit} us WHERE us.tenant_id = {$alias}.tenant_id AND us.action = 'payment.charge_stuck' AND us.entity_type = 'payment' AND us.entity_id = {$alias}.id )
+				OR EXISTS ( SELECT 1 FROM {$wpdb->options} uo WHERE uo.option_name = CONCAT( 'cgc_stuck_charge_', {$alias}.id ) AND uo.option_value <> '' ) ) ) )";
 	}
 
 	/**
