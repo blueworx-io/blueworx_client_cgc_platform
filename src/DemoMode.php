@@ -143,17 +143,24 @@ final class DemoMode {
 	 *
 	 * The query always answers with one row (a count and the value), so a missing row is a count of 0 and a failed
 	 * query is the only way to get no row at all. WordPress can fail a query without filling in last_error (when the
-	 * connection is not ready, say), and get_var() and get_row() give null both for no row and for a failure, so
-	 * asking for the row itself is the only way to tell the two apart. An empty value is a value, not a missing row.
+	 * connection is not ready, say), and then get_row() and get_var() go on to hand back whatever the previous
+	 * query left behind. So the query is run with query(), which says false when it failed, and the earlier result
+	 * is cleared first, so a stale answer (the same query's, from before the switch changed) can never be read as
+	 * this one. An empty value is a value, not a missing row.
 	 */
 	private static function read(): string|null|false {
 		global $wpdb;
+		$wpdb->flush(); // Whatever an earlier query left behind must not look like this answer.
 		// Never the object cache (see OPTION), and the table name is core's own.
-		$row = $wpdb->get_row( $wpdb->prepare( "SELECT COUNT(*) AS found, MAX(option_value) AS option_value FROM {$wpdb->options} WHERE option_name = %s", self::OPTION ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-		if ( '' !== (string) $wpdb->last_error || ! is_array( $row ) || ! isset( $row['found'] ) ) {
+		$ran = $wpdb->query( $wpdb->prepare( "SELECT COUNT(*) AS found, MAX(option_value) AS option_value FROM {$wpdb->options} WHERE option_name = %s", self::OPTION ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		if ( false === $ran || '' !== (string) $wpdb->last_error || ! is_array( $wpdb->last_result ) ) {
 			return false; // The query failed, with or without an error message.
 		}
-		return 0 === (int) $row['found'] ? null : (string) ( $row['option_value'] ?? '' );
+		$row = $wpdb->last_result[0] ?? null;
+		if ( ! is_object( $row ) || ! isset( $row->found ) ) {
+			return false;
+		}
+		return 0 === (int) $row->found ? null : (string) ( $row->option_value ?? '' );
 	}
 
 	/**

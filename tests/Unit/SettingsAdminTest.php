@@ -208,18 +208,32 @@ final class SettingsAdminTest extends TestCase {
 		$this->assertSame( array(), $this->db->updates );
 	}
 
-	public function test_a_save_without_the_switch_value_changes_nothing_and_says_so(): void {
+	/**
+	 * Runs the editor's write the way a save does: the raw values are noted first, then write() is called.
+	 *
+	 * @param mixed $sent The values as the browser sent them.
+	 */
+	private function save_sent( mixed $sent ): bool {
+		SettingsAdmin::accept_value( $sent );
+		return SettingsAdmin::write( array( 'demo_mode' => false ) ); // The editor always hands over a cleaned value: off for a blank one.
+	}
+
+	public function test_a_save_without_a_real_on_or_off_changes_nothing_and_says_so(): void {
 		$this->use_db( '1' );
-		$this->assertFalse( SettingsAdmin::write( array() ), 'A missing value is not an "off".' );
+		foreach ( array( array(), array( 'other' => true ), array( 'demo_mode' => null ), array( 'demo_mode' => '' ), array( 'demo_mode' => '0' ), array( 'demo_mode' => 0 ), 'text', null ) as $sent ) {
+			$this->assertFalse( $this->save_sent( $sent ), 'A missing, blank or null value is not an "off".' );
+		}
 		$this->assertSame( array(), $this->db->inserts );
 		$this->assertSame( array(), $this->db->updates );
-		$this->assertFalse( SettingsAdmin::write( array( 'other' => true ) ) );
-		$this->assertSame( array(), $this->db->updates );
+		// The value is used once: a later save that sends nothing cannot reuse an old one.
+		SettingsAdmin::accept_value( array( 'demo_mode' => true ) );
+		SettingsAdmin::write( array( 'demo_mode' => true ) );
+		$this->assertFalse( SettingsAdmin::write( array( 'demo_mode' => false ) ) );
 	}
 
 	public function test_a_save_with_an_explicit_value_works(): void {
 		$this->use_db( '1' );
-		$this->assertTrue( SettingsAdmin::write( array( 'demo_mode' => false ) ) );
+		$this->assertTrue( $this->save_sent( array( 'demo_mode' => false ) ) );
 		$this->assertSame( 'demo_mode.off', $this->db->inserts[0][1]['action'] );
 	}
 

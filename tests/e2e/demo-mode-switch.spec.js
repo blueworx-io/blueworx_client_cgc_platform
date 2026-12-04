@@ -135,6 +135,12 @@ test( 'on a site that does not allow demo mode it cannot be turned on, and a for
 	const forged = await forgedSave( true );
 	expect( forged.ok ).toBe( false );
 	expect( forged.errors._screen ).toContain( 'not set up for demo mode' );
+	// A blank or null value is not an "off": nothing is read from it.
+	for ( const blank of [ null, '', '0', 0 ] ) {
+		const refused = await forgedSave( blank );
+		expect( refused.ok ).toBe( false );
+		expect( refused.errors._screen ).toContain( 'No on or off value' );
+	}
 	await openSettings();
 	await expect( page.locator( TOGGLE ) ).not.toBeChecked();
 	await expect( page.locator( '[data-cgc-demo-banner]' ) ).toHaveCount( 0 );

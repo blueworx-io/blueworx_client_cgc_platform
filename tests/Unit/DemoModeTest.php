@@ -140,6 +140,25 @@ final class DemoModeTest extends TestCase {
 		$this->assertSame( array(), $this->db->inserts );
 	}
 
+	public function test_an_earlier_answer_left_behind_by_a_quietly_failed_query_is_never_read_as_this_one(): void {
+		$GLOBALS['cgc_test_environment'] = 'local';
+		$answers                         = array( FakeWpdb::demo_switch( '0' ), null );
+		$this->db                        = new FakeWpdb();
+		$this->db->when(
+			'/cgc_demo_mode/',
+			static function () use ( &$answers ) {
+				return array_shift( $answers );
+			}
+		);
+		$GLOBALS['wpdb'] = $this->db; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+		DemoMode::forget();
+		$this->assertFalse( DemoMode::state() );
+		$this->assertCount( 1, $this->db->last_result, 'The off answer is still lying around after the read.' );
+		// Now the switch is on but the next query fails quietly: the old "off" must not come back.
+		$this->assertNull( DemoMode::state( true ) );
+		$this->assertNull( DemoMode::saved() );
+	}
+
 	public function test_an_unknown_state_is_read_again_next_time(): void {
 		$GLOBALS['cgc_test_environment'] = 'local';
 		$this->db                        = new FakeWpdb();

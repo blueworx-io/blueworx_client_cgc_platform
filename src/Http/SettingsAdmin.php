@@ -52,11 +52,21 @@ final class SettingsAdmin {
 	private static bool $frozen = false;
 
 	/**
+	 * The switch value exactly as the browser sent it: true or false, or null when it was missing or not a real
+	 * on or off. The editor turns a blank or null value into "off" before write() is called, and that must never
+	 * resume real email, so write() trusts only this.
+	 *
+	 * @var bool|null
+	 */
+	private static ?bool $asked = null;
+
+	/**
 	 * Declares the Settings screen to the page editor. Runs on plugins_loaded, after the editor library has loaded.
 	 *
 	 * @param string $menu_slug Slug of the CGC menu the screen is added under.
 	 */
 	public static function register( string $menu_slug = Admin::SLUG ): void {
+		add_filter( 'rest_request_before_callbacks', array( self::class, 'note_request' ), 10, 3 );
 		add_filter( 'rest_post_dispatch', array( self::class, 'adjust_reply' ), 10, 3 );
 		if ( ! class_exists( Editor::class ) ) {
 			return;
@@ -136,28 +146,57 @@ final class SettingsAdmin {
 
 	/**
 	 * The editor's write callback: turns demo mode on or off, audited. True only when the switch is now as asked.
+	 * The value used is the one the browser sent (see note_request()), not the cleaned one.
 	 *
-	 * @param array<string, mixed> $values The cleaned values.
+	 * @param array<string, mixed> $values The cleaned values (not used).
 	 * @param int                  $id     Not used (a settings screen has no record).
 	 */
 	public static function write( array $values, int $id = 0 ): bool {
-		unset( $id );
+		unset( $id, $values );
 		self::$failure = null;
 		if ( ! current_user_can( 'cgc_manage_platform' ) ) {
 			self::$failure = __( 'You do not have permission to do that.', 'cgc' );
 			return false;
 		}
-		if ( ! array_key_exists( 'demo_mode', $values ) ) {
-			// Never read a missing value as "off": that could resume real email without anyone asking for it.
-			self::$failure = __( 'No value was sent for the demo mode switch, so nothing was changed. Reload the page and try again.', 'cgc' );
+		$asked       = self::$asked;
+		self::$asked = null;
+		if ( null === $asked ) {
+			// Never read a missing, blank or null value as "off": that could resume real email without anyone asking.
+			self::$failure = __( 'No on or off value was sent for the demo mode switch, so nothing was changed. Reload the page and try again.', 'cgc' );
 			return false;
 		}
-		$result = self::set_demo_mode( true === (bool) $values['demo_mode'] );
+		$result = self::set_demo_mode( $asked );
 		if ( is_wp_error( $result ) ) {
 			self::$failure = $result->get_error_message();
 			return false;
 		}
 		return true;
+	}
+
+	/**
+	 * Keeps the switch value as the browser sent it, before the editor cleans it.
+	 *
+	 * @param mixed            $response The response so far (passed on untouched).
+	 * @param mixed            $handler  Route handler (not used).
+	 * @param \WP_REST_Request $request  The request.
+	 * @return mixed
+	 */
+	public static function note_request( $response, $handler, $request ) {
+		unset( $handler );
+		self::$asked = null;
+		if ( $request instanceof \WP_REST_Request && 'POST' === $request->get_method() && '/blueworx-page-editor/v1/' . self::PAGE === $request->get_route() ) {
+			self::accept_value( $request->get_param( 'values' ) );
+		}
+		return $response;
+	}
+
+	/**
+	 * Accepts the sent values only when they carry a real true or false for the switch.
+	 *
+	 * @param mixed $values The values as sent.
+	 */
+	public static function accept_value( mixed $values ): void {
+		self::$asked = is_array( $values ) && array_key_exists( 'demo_mode', $values ) && is_bool( $values['demo_mode'] ) ? $values['demo_mode'] : null;
 	}
 
 	/**
@@ -203,6 +242,15 @@ final class SettingsAdmin {
 				}
 				$response->set_data( $data );
 			}
+		} elseif ( true === ( $data['ok'] ?? null ) && self::$unreadable ) {
+			// The change was made, but the read-back failed: do not show "Saved" next to a switch that is not known.
+			$response->set_data(
+				array(
+					'ok'     => false,
+					'errors' => array( '_screen' => __( 'The change was made, but the database would not say what the switch is now. Reload the page to check it.', 'cgc' ) ),
+				)
+			);
+			$response->set_status( 422 );
 		} elseif ( null !== self::$failure && isset( $data['errors']['_screen'] ) ) {
 			$data['errors']['_screen'] = self::$failure;
 			$response->set_data( $data );

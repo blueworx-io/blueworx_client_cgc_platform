@@ -58,6 +58,13 @@ class FakeWpdb {
 	public string $last_error = '';
 
 	/**
+	 * Rows of the last SELECT run with query(), as objects, like wpdb's.
+	 *
+	 * @var array<int, object>
+	 */
+	public array $last_result = array();
+
+	/**
 	 * Id of the last insert.
 	 *
 	 * @var int
@@ -244,12 +251,29 @@ class FakeWpdb {
 	}
 
 	/**
+	 * Like wpdb::flush(): forgets the last result and error.
+	 */
+	public function flush(): void {
+		$this->last_result = array();
+		$this->last_error  = '';
+	}
+
+	/**
 	 * Like wpdb::query().
 	 *
 	 * @param string $sql SQL.
 	 */
 	public function query( string $sql ): int|bool {
-		return $this->run( $sql, 1, false ); // @phpstan-ignore-line
+		$answer = $this->run( $sql, 1, false );
+		if ( is_array( $answer ) && ! array_is_list( $answer ) ) {
+			// A row answer: kept as the last result, like wpdb does for a SELECT.
+			$this->last_result = array( (object) $answer );
+			return 1;
+		}
+		if ( null === $answer ) {
+			return false; // A rule that answers nothing makes the statement fail quietly, with last_error left empty.
+		}
+		return $answer; // @phpstan-ignore-line
 	}
 
 	/**
