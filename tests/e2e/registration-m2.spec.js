@@ -856,6 +856,26 @@ test( 'a stranded payment whose refund the provider made but the site could not 
 	expect( r.second_after ).toBe( 'ok' );
 } );
 
+test( 'a stuck charge refunded by the provider but saved only in the refund claim no longer blocks the captain', async ( { page } ) => {
+	await login( page );
+	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=stuck_refund_claim' ) ).json();
+	expect( r.second_before ).toBe( 'cgc_paid_not_saved' );
+	expect( r.refund_code ).toBe( 'cgc_refund_not_saved' );
+	expect( r.listed_confirmed ).toBe( 1 );
+	expect( r.second_after ).toBe( 'ok' );
+} );
+
+test( 'the Payments list says a refund the provider made is not saved yet and keeps the Refund button', async ( { page } ) => {
+	await login( page );
+	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=stuck_refund_claim&skip_pay=1' ) ).json();
+	await page.goto( `/wp-admin/admin.php?page=cgc-payments&tournament=${ r.tid }` );
+	await noPhpProblems( page );
+	const row = page.locator( `tr[data-payment="${ r.pay_id }"]` );
+	await expect( row ).toContainText( 'Refunded, not saved yet' );
+	await expect( row.locator( '[data-refund-unsaved]' ) ).toContainText( 'already refunded' );
+	await expect( row.getByRole( 'button', { name: /Refund/ } ) ).toBeVisible();
+} );
+
 test( 'a team whose payment is paid but has no stuck marker is still refused a second charge', async ( { page } ) => {
 	await login( page );
 	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=charge_half_saved' ) ).json();

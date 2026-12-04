@@ -576,9 +576,23 @@ final class PaymentService {
 	}
 
 	/**
+	 * SQL that is true for a payment whose refund the provider confirmed but the site could not mark: an audit row
+	 * `payment.refund_unsaved`, or a refund claim option that already holds the provider's refund reference (not
+	 * "pending"). The text has no placeholders and no input.
+	 *
+	 * @param string $alias Alias of the payments table in the query.
+	 */
+	public static function refund_confirmed_sql( string $alias ): string {
+		global $wpdb;
+
+		$audit = Schema::table( 'audit_log' );
+		return "( EXISTS ( SELECT 1 FROM {$audit} ua WHERE ua.tenant_id = {$alias}.tenant_id AND ua.action = 'payment.refund_unsaved' AND ua.entity_type = 'payment' AND ua.entity_id = {$alias}.id )
+				OR EXISTS ( SELECT 1 FROM {$wpdb->options} ur WHERE ur.option_name = CONCAT( 'cgc_refund_claim_', {$alias}.id ) AND ur.option_value <> '' AND LEFT( ur.option_value, 7 ) <> 'pending' ) )";
+	}
+
+	/**
 	 * SQL that is true for a payment that really holds money: marked paid, and not one the provider refunded
-	 * without the site being able to mark it (an audit row `payment.refund_unsaved`, or a refund claim option that already holds the provider's refund
-	 * reference); or still pending but
+	 * without the site being able to mark it (see refund_confirmed_sql()); or still pending but
 	 * taken by the provider and never saved or given back (an audit row `payment.charge_stuck`, or, when that row could
 	 * not be written, the option `cgc_stuck_charge_<payment id>`). Every screen and count
 	 * that asks "has this team paid" uses it, so they agree. The text has no placeholders and no input.
@@ -589,8 +603,7 @@ final class PaymentService {
 		global $wpdb;
 
 		$audit = Schema::table( 'audit_log' );
-		return "( ( {$alias}.status = 'paid' AND NOT EXISTS ( SELECT 1 FROM {$audit} ua WHERE ua.tenant_id = {$alias}.tenant_id AND ua.action = 'payment.refund_unsaved' AND ua.entity_type = 'payment' AND ua.entity_id = {$alias}.id )
-				AND NOT EXISTS ( SELECT 1 FROM {$wpdb->options} ur WHERE ur.option_name = CONCAT( 'cgc_refund_claim_', {$alias}.id ) AND ur.option_value <> '' AND ur.option_value NOT LIKE 'pending%' ) )
+		return "( ( {$alias}.status = 'paid' AND NOT " . self::refund_confirmed_sql( $alias ) . " )
 			OR ( {$alias}.status = 'pending' AND ( EXISTS ( SELECT 1 FROM {$audit} us WHERE us.tenant_id = {$alias}.tenant_id AND us.action = 'payment.charge_stuck' AND us.entity_type = 'payment' AND us.entity_id = {$alias}.id )
 				OR EXISTS ( SELECT 1 FROM {$wpdb->options} uo WHERE uo.option_name = CONCAT( 'cgc_stuck_charge_', {$alias}.id ) AND uo.option_value <> '' ) ) ) )";
 	}
@@ -667,11 +680,12 @@ final class PaymentService {
 	public static function list_for_tournament( int $tournament_id, int $tenant_id = 1 ): array {
 		global $wpdb;
 
-		$payments = Schema::table( 'payments' );
-		$teams    = Schema::table( 'teams' );
-		$rows     = $wpdb->get_results(
+		$payments  = Schema::table( 'payments' );
+		$teams     = Schema::table( 'teams' );
+		$confirmed = self::refund_confirmed_sql( 'p' );
+		$rows      = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT p.*, t.name AS team_name FROM {$payments} p INNER JOIN {$teams} t ON t.id = p.team_id
+				"SELECT p.*, t.name AS team_name, {$confirmed} AS refund_confirmed FROM {$payments} p INNER JOIN {$teams} t ON t.id = p.team_id
 				WHERE t.tournament_id = %d AND p.tenant_id = %d ORDER BY p.id DESC",
 				$tournament_id,
 				$tenant_id
@@ -823,10 +837,11 @@ final class PaymentService {
 	private static function has_stuck_charge( int $team_id, int $tenant_id ): bool {
 		global $wpdb;
 
-		$payments = Schema::table( 'payments' );
-		$audit    = Schema::table( 'audit_log' );
-		$options  = $wpdb->options;
-		$found    = $wpdb->get_var( $wpdb->prepare( "SELECT p.id FROM {$payments} p WHERE p.team_id = %d AND p.tenant_id = %d AND p.status IN ( 'pending', 'paid' ) AND ( EXISTS ( SELECT 1 FROM {$audit} a WHERE a.tenant_id = p.tenant_id AND a.entity_type = 'payment' AND a.entity_id = p.id AND a.action = 'payment.charge_stuck' ) OR EXISTS ( SELECT 1 FROM {$options} o WHERE o.option_name = CONCAT( 'cgc_stuck_charge_', p.id ) ) ) LIMIT 1", $team_id, $tenant_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Tables come from the plugin.
+		$payments  = Schema::table( 'payments' );
+		$audit     = Schema::table( 'audit_log' );
+		$options   = $wpdb->options;
+		$confirmed = self::refund_confirmed_sql( 'p' );
+		$found     = $wpdb->get_var( $wpdb->prepare( "SELECT p.id FROM {$payments} p WHERE p.team_id = %d AND p.tenant_id = %d AND p.status IN ( 'pending', 'paid' ) AND NOT {$confirmed} AND ( EXISTS ( SELECT 1 FROM {$audit} a WHERE a.tenant_id = p.tenant_id AND a.entity_type = 'payment' AND a.entity_id = p.id AND a.action = 'payment.charge_stuck' ) OR EXISTS ( SELECT 1 FROM {$options} o WHERE o.option_name = CONCAT( 'cgc_stuck_charge_', p.id ) ) ) LIMIT 1", $team_id, $tenant_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Tables come from the plugin.
 		return null !== $found && false !== $found;
 	}
 }

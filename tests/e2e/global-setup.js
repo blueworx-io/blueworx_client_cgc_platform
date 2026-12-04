@@ -492,6 +492,26 @@ add_action( 'init', function () {
 			$out['payment_status'] = $payments::get( $pay_id )['status'];
 			$out['latest_status']  = $payments::latest_for_team( $team )['status'];
 			$out['second_after']   = $code( $payments::checkout( $team, $captain ) );
+		} elseif ( 'stuck_refund_claim' === $case ) {
+			// A stuck charge (taken, not saved, not given back). An organiser refunds it: the provider gives the money back but
+			// the site cannot save that, nor write the audit row, so only the refund claim holds the reference.
+			$cb_paid  = $query_fails( static fn ( $sql ) => 0 === stripos( ltrim( $sql ), 'UPDATE' ) && false !== strpos( $sql, 'cgc_payments' ) && false !== strpos( $sql, "'paid'" ) );
+			$suppress = $wpdb->suppress_errors( true );
+			$payments::checkout( $team, $captain, $gw( false ) );
+			$wpdb->suppress_errors( $suppress );
+			remove_filter( 'query', $cb_paid );
+			$pay_id   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM {$wpdb->prefix}cgc_payments WHERE team_id = %d", $team ) );
+			$out      = array( 'tid' => $tid, 'pay_id' => $pay_id, 'second_before' => $code( $payments::checkout( $team, $captain ) ) );
+			$cb_save  = $query_fails( static fn ( $sql ) => ( 0 === stripos( ltrim( $sql ), 'UPDATE' ) && false !== strpos( $sql, 'cgc_payments' ) && false !== strpos( $sql, "'refunded'" ) ) || ( 0 === stripos( ltrim( $sql ), 'INSERT' ) && false !== strpos( $sql, 'cgc_audit_log' ) ) );
+			$suppress = $wpdb->suppress_errors( true );
+			$out['refund_code'] = $code( $payments::refund( $pay_id, 'Refund the stuck charge', $gw( true ) ) );
+			$wpdb->suppress_errors( $suppress );
+			remove_filter( 'query', $cb_save );
+			$listed = array_values( array_filter( $payments::list_for_tournament( $tid ), static fn ( $row ) => (int) $row['id'] === $pay_id ) );
+			$out['listed_confirmed'] = (int) ( $listed[0]['refund_confirmed'] ?? 0 );
+			if ( empty( $_GET['skip_pay'] ) ) {
+				$out['second_after'] = $code( $payments::checkout( $team, $captain ) );
+			}
 		} elseif ( 'charge_half_saved' === $case ) {
 			// The paid status saves on the second try but neither the audit row nor the option can be written: the payment
 			// is paid on a draft team with no stuck marker, and the team must still be refused a second charge.
