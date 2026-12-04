@@ -61,6 +61,15 @@ final class SettingsAdmin {
 	private static ?bool $asked = null;
 
 	/**
+	 * The value this request has just saved and committed, or null. If the read-back after a save fails, this is
+	 * what the reply shows: the change is known to be made, so the switch is not left looking "off" (or "on") by
+	 * guesswork, and Discard cannot bring back the old value.
+	 *
+	 * @var bool|null
+	 */
+	private static ?bool $written = null;
+
+	/**
 	 * Declares the Settings screen to the page editor. Runs on plugins_loaded, after the editor library has loaded.
 	 *
 	 * @param string $menu_slug Slug of the CGC menu the screen is added under.
@@ -136,6 +145,9 @@ final class SettingsAdmin {
 			return array( 'demo_mode' => false );
 		}
 		$on = DemoMode::locked() || DemoMode::allowed() ? DemoMode::state() : DemoMode::saved();
+		if ( null === $on && null !== self::$written ) {
+			$on = self::$written;
+		}
 		if ( null === $on ) {
 			self::$unreadable = true;
 			return array( 'demo_mode' => false );
@@ -154,6 +166,7 @@ final class SettingsAdmin {
 	public static function write( array $values, int $id = 0 ): bool {
 		unset( $id, $values );
 		self::$failure = null;
+		self::$written = null;
 		if ( ! current_user_can( 'cgc_manage_platform' ) ) {
 			self::$failure = __( 'You do not have permission to do that.', 'cgc' );
 			return false;
@@ -170,6 +183,7 @@ final class SettingsAdmin {
 			self::$failure = $result->get_error_message();
 			return false;
 		}
+		self::$written = $asked;
 		return true;
 	}
 
@@ -184,10 +198,20 @@ final class SettingsAdmin {
 	public static function note_request( $response, $handler, $request ) {
 		unset( $handler );
 		self::$asked = null;
-		if ( $request instanceof \WP_REST_Request && 'POST' === $request->get_method() && '/blueworx-page-editor/v1/' . self::PAGE === $request->get_route() ) {
+		if ( $request instanceof \WP_REST_Request && 'POST' === $request->get_method() && self::is_route( $request->get_route() ) ) {
 			self::accept_value( $request->get_param( 'values' ) );
 		}
 		return $response;
+	}
+
+	/**
+	 * Whether a REST route is this screen's. WordPress matches routes without regard to capital letters (and with
+	 * or without a closing slash), so this does too.
+	 *
+	 * @param string $route The route, such as /blueworx-page-editor/v1/cgc-settings.
+	 */
+	public static function is_route( string $route ): bool {
+		return 0 === strcasecmp( rtrim( $route, '/' ), '/blueworx-page-editor/v1/' . self::PAGE );
 	}
 
 	/**
@@ -214,7 +238,7 @@ final class SettingsAdmin {
 	 */
 	public static function adjust_reply( $response, $server, $request ) {
 		unset( $server );
-		if ( ! $response instanceof \WP_REST_Response || ! $request instanceof \WP_REST_Request || '/blueworx-page-editor/v1/' . self::PAGE !== $request->get_route() ) {
+		if ( ! $response instanceof \WP_REST_Response || ! $request instanceof \WP_REST_Request || ! self::is_route( $request->get_route() ) ) {
 			return $response;
 		}
 		$data = $response->get_data();
@@ -242,15 +266,6 @@ final class SettingsAdmin {
 				}
 				$response->set_data( $data );
 			}
-		} elseif ( true === ( $data['ok'] ?? null ) && self::$unreadable ) {
-			// The change was made, but the read-back failed: do not show "Saved" next to a switch that is not known.
-			$response->set_data(
-				array(
-					'ok'     => false,
-					'errors' => array( '_screen' => __( 'The change was made, but the database would not say what the switch is now. Reload the page to check it.', 'cgc' ) ),
-				)
-			);
-			$response->set_status( 422 );
 		} elseif ( null !== self::$failure && isset( $data['errors']['_screen'] ) ) {
 			$data['errors']['_screen'] = self::$failure;
 			$response->set_data( $data );

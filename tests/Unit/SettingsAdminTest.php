@@ -30,6 +30,10 @@ final class SettingsAdminTest extends TestCase {
 	protected function setUp(): void {
 		$GLOBALS['cgc_test_options']     = array();
 		$GLOBALS['cgc_test_environment'] = 'local';
+		// What one request remembers must not leak into the next test.
+		foreach ( array( 'written', 'asked' ) as $name ) {
+			( new \ReflectionClass( SettingsAdmin::class ) )->getProperty( $name )->setValue( null, null );
+		}
 		$this->use_db( null );
 	}
 
@@ -235,6 +239,33 @@ final class SettingsAdminTest extends TestCase {
 		$this->use_db( '1' );
 		$this->assertTrue( $this->save_sent( array( 'demo_mode' => false ) ) );
 		$this->assertSame( 'demo_mode.off', $this->db->inserts[0][1]['action'] );
+	}
+
+	public function test_after_a_save_whose_read_back_fails_the_screen_shows_the_value_that_was_saved(): void {
+		$this->use_db( '1' );
+		$this->assertTrue( $this->save_sent( array( 'demo_mode' => false ) ), 'Turned off and committed.' );
+		$this->db = new FakeWpdb();
+		$this->db->when( '/cgc_demo_mode/', null ); // The read-back fails quietly.
+		$GLOBALS['wpdb'] = $this->db; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+		DemoMode::forget();
+		$this->assertSame( array( 'demo_mode' => false ), SettingsAdmin::read(), 'Off was saved, so Off is shown, not a guess and not the old On.' );
+		$this->assertFalse( ( new \ReflectionClass( SettingsAdmin::class ) )->getProperty( 'unreadable' )->getValue() );
+
+		$this->use_db( '0' );
+		$this->assertTrue( $this->save_sent( array( 'demo_mode' => true ) ) );
+		$this->db = new FakeWpdb();
+		$this->db->when( '/cgc_demo_mode/', null );
+		$GLOBALS['wpdb'] = $this->db; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+		DemoMode::forget();
+		$this->assertSame( array( 'demo_mode' => true ), SettingsAdmin::read() );
+	}
+
+	public function test_the_settings_route_is_recognised_whatever_the_capitals_or_a_closing_slash(): void {
+		$this->assertTrue( SettingsAdmin::is_route( '/blueworx-page-editor/v1/cgc-settings' ) );
+		$this->assertTrue( SettingsAdmin::is_route( '/Blueworx-Page-Editor/V1/CGC-Settings' ) );
+		$this->assertTrue( SettingsAdmin::is_route( '/blueworx-page-editor/v1/cgc-settings/' ) );
+		$this->assertFalse( SettingsAdmin::is_route( '/blueworx-page-editor/v1/other' ) );
+		$this->assertFalse( SettingsAdmin::is_route( '/blueworx-page-editor/v1/cgc-settings-more' ) );
 	}
 
 	public function test_the_screen_says_when_the_switch_cannot_be_read_and_disables_it_where_it_cannot_be_used(): void {
