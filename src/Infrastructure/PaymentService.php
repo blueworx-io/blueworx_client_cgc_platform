@@ -63,9 +63,13 @@ final class PaymentService {
 		if ( TeamRepository::DRAFT !== $team['status'] ) {
 			return new WP_Error( 'cgc_already_paid', __( 'This team has already paid.', 'cgc' ) );
 		}
-		// A draft team must not be charged again while a payment of it still holds money: a stuck charge, or one marked paid whose team update failed.
-		if ( self::has_stuck_charge( $team_id, $tenant_id ) || self::team_holds_money( $team_id, $tenant_id ) ) {
+		if ( self::has_stuck_charge( $team_id, $tenant_id ) ) {
 			return new WP_Error( 'cgc_paid_not_saved', __( 'A payment for this team was taken but could not be saved or given back. An organiser needs to check it. Do not pay again.', 'cgc' ) );
+		}
+		// A draft team must not be charged again while a payment of it is marked paid: another payment may still be
+		// finishing, or its team update may have failed. Do not claim the save failed; ask the captain to look again.
+		if ( self::team_holds_money( $team_id, $tenant_id ) ) {
+			return new WP_Error( 'cgc_payment_in_progress', __( 'A payment for this team has already been taken. Do not pay again. Refresh this page in a moment and check the payment status; if the team still does not show as paid, an organiser needs to check it.', 'cgc' ) );
 		}
 		$issues = TeamRepository::roster_issues( $team_id, $tenant_id );
 		if ( array() !== $issues ) {
@@ -573,7 +577,8 @@ final class PaymentService {
 
 	/**
 	 * SQL that is true for a payment that really holds money: marked paid, and not one the provider refunded
-	 * without the site being able to mark it (an audit row `payment.refund_unsaved`); or still pending but
+	 * without the site being able to mark it (an audit row `payment.refund_unsaved`, or a refund claim option that already holds the provider's refund
+	 * reference); or still pending but
 	 * taken by the provider and never saved or given back (an audit row `payment.charge_stuck`, or, when that row could
 	 * not be written, the option `cgc_stuck_charge_<payment id>`). Every screen and count
 	 * that asks "has this team paid" uses it, so they agree. The text has no placeholders and no input.
@@ -584,7 +589,8 @@ final class PaymentService {
 		global $wpdb;
 
 		$audit = Schema::table( 'audit_log' );
-		return "( ( {$alias}.status = 'paid' AND NOT EXISTS ( SELECT 1 FROM {$audit} ua WHERE ua.tenant_id = {$alias}.tenant_id AND ua.action = 'payment.refund_unsaved' AND ua.entity_type = 'payment' AND ua.entity_id = {$alias}.id ) )
+		return "( ( {$alias}.status = 'paid' AND NOT EXISTS ( SELECT 1 FROM {$audit} ua WHERE ua.tenant_id = {$alias}.tenant_id AND ua.action = 'payment.refund_unsaved' AND ua.entity_type = 'payment' AND ua.entity_id = {$alias}.id )
+				AND NOT EXISTS ( SELECT 1 FROM {$wpdb->options} ur WHERE ur.option_name = CONCAT( 'cgc_refund_claim_', {$alias}.id ) AND ur.option_value <> '' AND ur.option_value NOT LIKE 'pending%' ) )
 			OR ( {$alias}.status = 'pending' AND ( EXISTS ( SELECT 1 FROM {$audit} us WHERE us.tenant_id = {$alias}.tenant_id AND us.action = 'payment.charge_stuck' AND us.entity_type = 'payment' AND us.entity_id = {$alias}.id )
 				OR EXISTS ( SELECT 1 FROM {$wpdb->options} uo WHERE uo.option_name = CONCAT( 'cgc_stuck_charge_', {$alias}.id ) AND uo.option_value <> '' ) ) ) )";
 	}
@@ -642,6 +648,10 @@ final class PaymentService {
 		} elseif ( GatewayResult::PENDING === $row['status'] && 1 === (int) $row['holds_money'] ) {
 			// The provider took this payment; the site only could not mark it.
 			$row['status'] = GatewayResult::PAID;
+			$ref           = self::stuck_ref( (int) $row['id'], $tenant_id );
+			if ( null !== $ref ) {
+				$row['provider_ref'] = $ref;
+			}
 		}
 		unset( $row['holds_money'] );
 		return $row;

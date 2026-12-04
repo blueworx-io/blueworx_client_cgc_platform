@@ -474,6 +474,24 @@ add_action( 'init', function () {
 			$second   = $payments::checkout( $team, $captain );
 			$out['new_id']       = is_array( $second ) ? (int) $second['id'] : 0;
 			$out['after_paying'] = $view();
+		} elseif ( 'stranded_refund_claim' === $case ) {
+			// A payment is left paid on a draft team. An organiser refunds it: the provider gives the money back but the site
+			// cannot save that, nor write the audit row, so only the refund claim holds the reference. The captain can pay again.
+			$cb      = $query_fails( static fn ( $sql ) => 0 === stripos( ltrim( $sql ), 'UPDATE' ) && false !== strpos( $sql, 'cgc_teams' ) && false !== strpos( $sql, "'draft'" ) );
+			$suppress = $wpdb->suppress_errors( true );
+			$payments::checkout( $team, $captain, $gw( false ) );
+			$wpdb->suppress_errors( $suppress );
+			remove_filter( 'query', $cb );
+			$pay_id  = (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM {$wpdb->prefix}cgc_payments WHERE team_id = %d", $team ) );
+			$out     = array( 'second_before' => $code( $payments::checkout( $team, $captain ) ) );
+			$cb_save = $query_fails( static fn ( $sql ) => ( 0 === stripos( ltrim( $sql ), 'UPDATE' ) && false !== strpos( $sql, 'cgc_payments' ) && false !== strpos( $sql, "'refunded'" ) ) || ( 0 === stripos( ltrim( $sql ), 'INSERT' ) && false !== strpos( $sql, 'cgc_audit_log' ) ) );
+			$suppress = $wpdb->suppress_errors( true );
+			$out['refund_code'] = $code( $payments::refund( $pay_id, 'Refund the stranded payment', $gw( true ) ) );
+			$wpdb->suppress_errors( $suppress );
+			remove_filter( 'query', $cb_save );
+			$out['payment_status'] = $payments::get( $pay_id )['status'];
+			$out['latest_status']  = $payments::latest_for_team( $team )['status'];
+			$out['second_after']   = $code( $payments::checkout( $team, $captain ) );
 		} elseif ( 'charge_half_saved' === $case ) {
 			// The paid status saves on the second try but neither the audit row nor the option can be written: the payment
 			// is paid on a draft team with no stuck marker, and the team must still be refused a second charge.
@@ -520,7 +538,7 @@ add_action( 'init', function () {
 				$listed_team        = array_values( array_filter( $teams::list_for_admin( $tid ), static fn ( $row ) => (int) $row['id'] === $team ) );
 				$latest             = $payments::latest_for_team( $team );
 				$listed             = array_values( array_filter( $payments::list_for_tournament( $tid ), static fn ( $row ) => (int) $row['id'] === $pay_id ) );
-				$out['views']       = array( 'registrations' => $listed_team[0]['payment_status'] ?? null, 'latest' => $latest['status'] ?? null, 'funnel_paid' => \CGC\Championship\Infrastructure\FunnelReport::counts( $tid )['paid'], 'list' => $listed[0]['status'] ?? null );
+				$out['views']       = array( 'registrations' => $listed_team[0]['payment_status'] ?? null, 'latest' => $latest['status'] ?? null, 'funnel_paid' => \CGC\Championship\Infrastructure\FunnelReport::counts( $tid )['paid'], 'list' => $listed[0]['status'] ?? null, 'latest_ref' => $latest['provider_ref'] ?? null );
 				$out['second_code'] = $code( $payments::checkout( $team, $captain ) );
 			}
 			if ( 'charge_unsaved_stuck' === $case ) {
