@@ -1,0 +1,16 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+jobs:
+  release:
+    uses: blueworx-io/bluegroup_core_foundation/.github/workflows/release-wordpress.yml@v1
+    with:
+      # The folder installed on the CGC site. Must match the update checker's slug in
+      # cgc-championship.php. cgc-championship until Luke confirms the real folder name.
+      plugin_slug: cgc-championship
+      # Developer tools (the version check and its test) never ship in the plugin.
+      exclude_paths: /scripts
+      foundation_ref: v1
+    permissions:
+      contents: write

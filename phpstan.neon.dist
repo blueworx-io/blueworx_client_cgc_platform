@@ -6,6 +6,8 @@ parameters:
     scanFiles:
         - vendor/woocommerce/action-scheduler/action-scheduler.php
         - assets/blueworx-admin-design.php
+    scanDirectories:
+        - plugin-update-checker
     excludePaths:
         - vendor
     bootstrapFiles:
@@ -15,3 +17,7 @@ parameters:
         -
             message: '#always (false|evaluate to false)#'
             path: src/DemoMode.php
+        # The update checker's getVcsApi() is typed as the base class; enableReleaseAssets() is on the GitHub one this repo uses.
+        -
+            message: '#Call to an undefined method .*Vcs.Api::enableReleaseAssets\(\)#'
+            path: cgc-championship.php
