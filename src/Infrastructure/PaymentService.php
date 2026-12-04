@@ -199,7 +199,7 @@ final class PaymentService {
 					// The team is still a draft and the charge was given back: the captain can simply pay again.
 					return new WP_Error( 'cgc_db_error', __( 'The database could not save that. The payment was given back, so nothing was charged. Try again.', 'cgc' ) );
 				}
-				return new WP_Error( 'cgc_refund_not_saved', __( 'The second payment was given back but the site could not save that, so it still shows as paid. An organiser can use Refund on it to finish saving; the money will not be refunded twice.', 'cgc' ) );
+				return new WP_Error( 'cgc_refund_not_saved', __( 'The second payment was given back but the site could not save that, so the Payments screen shows it as "Refunded, not saved yet". An organiser can use Refund on it to finish saving; the money will not be refunded twice.', 'cgc' ) );
 			}
 			if ( $db_failed ) {
 				return new WP_Error( 'cgc_db_error', __( 'The database could not save that. The payment was given back and nothing was charged. Try again.', 'cgc' ) );
@@ -341,7 +341,7 @@ final class PaymentService {
 				'cgc_refund_not_saved',
 				sprintf(
 					/* translators: %s: the provider's refund reference. */
-					__( 'The provider refunded the money (reference %s) but the site could not save it, so the payment still shows as paid. Use Refund again to save it. The money will not be refunded twice.', 'cgc' ),
+					__( 'The provider refunded the money (reference %s) but the site could not save it, so the Payments screen shows it as "Refunded, not saved yet". Use Refund again to save it. The money will not be refunded twice.', 'cgc' ),
 					$ref
 				)
 			);
