@@ -12,5 +12,7 @@ jobs:
       # Developer tools (the version check and its test) never ship in the plugin.
       exclude_paths: /scripts
       foundation_ref: v1
+      # Installs the Composer packages (no dev tools) and ships vendor/, which the plugin needs to run.
+      composer_install: true
     permissions:
       contents: write
