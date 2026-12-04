@@ -45,12 +45,9 @@ final class MagicLink {
 		if ( false === $user || ! self::allowed( $user ) ) {
 			return true;
 		}
-		// Whether demo mode is on (or cannot be read) as the link is made: it stays in the outbox even if demo mode
+		// Whether demo mode is on (or cannot be read) while the link is made: it stays in the outbox even if demo mode
 		// is switched off before the email goes out, because a demo link must never be sent for real.
-		$was_demo = false !== DemoMode::state( true );
-		$token    = self::issue( (int) $user->ID );
-		// And again once it is saved: demo mode switched on while it was being made counts too.
-		$was_demo = $was_demo || false !== DemoMode::state( true );
+		list( $was_demo, $token ) = Notifier::demo_while_making( fn() => self::issue( (int) $user->ID ) );
 		if ( '' === $token ) {
 			return true;
 		}

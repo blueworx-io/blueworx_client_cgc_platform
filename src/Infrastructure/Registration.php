@@ -9,7 +9,6 @@ declare(strict_types=1);
 
 namespace CGC\Championship\Infrastructure;
 
-use CGC\Championship\DemoMode;
 use CGC\Championship\Domain\Registration\Eligibility;
 use CGC\Championship\Http\Portal;
 use WP_Error;
@@ -172,10 +171,7 @@ final class Registration {
 		}
 
 		// Demo or not as the invite is made: a demo invite stays in the outbox even if demo mode is switched off first.
-		$was_demo = false !== DemoMode::state( true );
-		$made     = TeamRepository::invite( $team_id, $email, $role, $guardian_of, $guardian_is );
-		// And again once it is saved: demo mode switched on while it was being made counts too.
-		$was_demo = $was_demo || false !== DemoMode::state( true );
+		list( $was_demo, $made ) = Notifier::demo_while_making( fn() => TeamRepository::invite( $team_id, $email, $role, $guardian_of, $guardian_is ) );
 		if ( is_wp_error( $made ) ) {
 			return $made;
 		}

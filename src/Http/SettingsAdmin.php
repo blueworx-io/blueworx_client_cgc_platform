@@ -299,14 +299,20 @@ final class SettingsAdmin {
 		// The same lock the deadline and result jobs hold while they work: the switch cannot change in the middle of a
 		// job, so the clock it reads at the start is the clock it uses to the end. The jobs read the switch again once
 		// they hold the lock; this save waits for them, and they wait for it.
+		// A database that refuses named locks (a Galera or Percona cluster, say) cannot give it: the save goes ahead
+		// without it, as it still saves the switch and its audit row in one transaction. Only a lock that is held
+		// by a running job (the database answered, and said no) makes this save wait and then ask to try again.
 		$lock = 'cgc_structure_1';
-		if ( ! Db::lock( $lock ) ) {
+		$held = Db::lock( $lock );
+		if ( ! $held && '' === Db::lock_failure() ) {
 			return new WP_Error( 'cgc_demo_busy', __( 'Matches are being updated right now, so nothing was changed. Try again in a moment.', 'cgc' ) );
 		}
 		try {
 			return self::save_locked( $want, $was );
 		} finally {
-			Db::unlock( $lock );
+			if ( $held ) {
+				Db::unlock( $lock );
+			}
 		}
 	}
 

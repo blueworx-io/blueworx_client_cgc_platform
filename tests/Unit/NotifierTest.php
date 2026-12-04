@@ -106,4 +106,39 @@ final class NotifierTest extends TestCase {
 		$this->assertSame( array(), $GLOBALS['cgc_test_mail'] );
 		$this->assertSame( 'logged', $this->logged()['status'] );
 	}
+
+	public function test_a_link_started_in_demo_mode_is_a_demo_link_even_if_the_switch_reads_off_by_the_end(): void {
+		$reads    = 0;
+		$this->db = new FakeWpdb();
+		// On when the step starts, off when it ends (the lock makes this impossible on a real database; this checks
+		// that the answer does not depend on only the last reading).
+		$this->db->when(
+			'/cgc_demo_mode/',
+			static function () use ( &$reads ): array {
+				return FakeWpdb::demo_switch( 0 === $reads++ ? '1' : '0' );
+			}
+		);
+		$GLOBALS['wpdb'] = $this->db; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+		DemoMode::forget();
+		$this->assertSame( array( true, 'token' ), Notifier::demo_while_making( static fn(): string => 'token' ) );
+	}
+
+	public function test_a_link_is_made_under_the_match_lock_and_the_lock_is_let_go(): void {
+		$this->switch_is( '0' );
+		$made = Notifier::demo_while_making( static fn(): string => 'token' );
+		$this->assertSame( array( false, 'token' ), $made );
+		$lock    = $this->db->position( '/GET_LOCK/' );
+		$release = $this->db->position( '/RELEASE_LOCK/' );
+		$this->assertNotNull( $lock );
+		$this->assertNotNull( $release );
+		$this->assertLessThan( $release, $lock );
+	}
+
+	public function test_a_link_is_still_made_when_the_database_refuses_named_locks(): void {
+		$this->switch_is( '0' );
+		$this->db->when( '/GET_LOCK/', null, true );
+		$made = Notifier::demo_while_making( static fn(): string => 'token' );
+		$this->assertSame( array( false, 'token' ), $made );
+		$this->assertNull( $this->db->position( '/RELEASE_LOCK/' ), 'No lock was held, so none is released.' );
+	}
 }

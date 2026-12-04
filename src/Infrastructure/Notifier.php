@@ -76,6 +76,32 @@ final class Notifier {
 	}
 
 	/**
+	 * Runs the step that makes a sign-in link or invite, and says whether demo mode was on (or unreadable) while it ran.
+	 *
+	 * The step runs holding the same lock as a change of the demo switch, so the switch cannot change in the middle of
+	 * it: the answer is the mode the link was made in, and the email is sent in that mode even if demo mode is switched
+	 * off before it goes out. On a database that refuses named locks (or when the lock is busy for too long) the step
+	 * still runs, and the switch is read before and after it, so it only misses a switch that flips twice inside it.
+	 *
+	 * @param callable $make Makes the link and returns whatever the caller needs.
+	 * @return array{0: bool, 1: mixed} Whether it was demo, and what $make returned.
+	 */
+	public static function demo_while_making( callable $make ): array {
+		$lock = 'cgc_structure_1';
+		$held = Db::lock( $lock );
+		try {
+			$demo   = false !== DemoMode::state( true );
+			$result = $make();
+			$demo   = $demo || false !== DemoMode::state( true );
+		} finally {
+			if ( $held ) {
+				Db::unlock( $lock );
+			}
+		}
+		return array( $demo, $result );
+	}
+
+	/**
 	 * Newest log rows first.
 	 *
 	 * @param int $limit Rows to return.

@@ -380,4 +380,12 @@ final class SettingsAdminTest extends TestCase {
 		$this->assertSame( array(), $this->option_writes() );
 		$this->assertNull( $this->db->position( '/^START TRANSACTION/' ) );
 	}
+
+	public function test_a_database_that_refuses_named_locks_can_still_save_the_switch(): void {
+		$this->use_db( '0' );
+		$this->db->when( '/GET_LOCK/', null, true );
+		$this->assertTrue( SettingsAdmin::set_demo_mode( true ) );
+		$this->assertNotEmpty( $this->option_writes() );
+		$this->assertNull( $this->db->position( '/RELEASE_LOCK/' ), 'No lock was held, so none is released.' );
+	}
 }
