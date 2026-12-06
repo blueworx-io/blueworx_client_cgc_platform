@@ -2,7 +2,7 @@
 
 For the production dev team. Updated at the end of every milestone. Spec: `docs/BUILD_BRIEF.md`.
 
-Current state: **M6 Bracket progression and overrides, v0.7.2.** Checked: PHPUnit (`tests/Unit/ProgressionRulesTest.php`: late-entry packing, the home rule and the override methods, plus a settings test) and Playwright (`tests/e2e/progression-m6.spec.js`, see "Bracket progression and overrides (M6)").
+Current state: **M6 Bracket progression and overrides, v0.7.3.** Checked: PHPUnit (`tests/Unit/ProgressionRulesTest.php`: late-entry packing, the home rule and the override methods, plus a settings test) and Playwright (`tests/e2e/progression-m6.spec.js`, see "Bracket progression and overrides (M6)").
 
 ## What is real vs mocked
 
@@ -50,7 +50,7 @@ Current state: **M6 Bracket progression and overrides, v0.7.2.** Checked: PHPUni
 - `team_members.active_player_id` equals `player_id` while a member is active and is set to NULL when they leave. The unique key `(tournament_id, active_player_id)` then enforces "one active team per player per tournament".
 - The first install creates tenant 1 (`default`, "Creator Golf Club"). Every table defaults `tenant_id` to 1.
 - `cgc_group_manager` has the tournament admin capabilities for now. Scoping to assigned regions/groups through `map_meta_cap` comes later.
-- `vendor/` is not committed. Run `composer install` (the plugin shows an admin notice if it is missing).
+- `vendor/` is not committed. Run `composer install` (the plugin shows an admin notice if it is missing). Releases: pushing a v* tag runs `.github/workflows/release.yml` (shared Foundation workflow) and the plugin updates itself through `plugin-update-checker/`. The slug `cgc-championship` (workflow, update checker, installed folder) must match the folder on the CGC site. The release sets `composer_install: true`, so the shared workflow runs `composer install --no-dev` and ships `vendor/` (Foundation pull request 147; do not tag until it is merged and v1 is moved).
 - Activation was tested on the Foundation test site (SQLite). Run it once on MySQL/MariaDB as well before relying on index behaviour.
 
 ## Regions, groups and the draw (M3)

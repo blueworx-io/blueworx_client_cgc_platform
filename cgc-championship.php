@@ -2,7 +2,7 @@
 /**
  * Plugin Name: CGC Championship
  * Description: Creator Golf Club championship platform: entry, groups, brackets, scoring and finals (demo build).
- * Version: 0.7.2
+ * Version: 0.7.3
  * Requires at least: 6.5
  * Requires PHP: 8.1
  * Author: BlueWorx
@@ -18,7 +18,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 // Mirrors the Version header above. Used for asset cache-busting.
-const CGC_VERSION = '0.7.2';
+const CGC_VERSION = '0.7.3';
 
 // Changes only when the database schema changes. Triggers dbDelta and data migrations.
 const CGC_DB_VERSION = '10';
@@ -27,6 +27,33 @@ const CGC_PLUGIN_FILE = __FILE__;
 
 // Demo-only code (time travel, simulators, seed data) is switched on from CGC > Settings on an allowed site.
 // wp-config.php can override it: define( 'CGC_DEMO_MODE', true or false ) locks the switch. Not defined here on purpose.
+
+// The site updates itself from this repo's GitHub Releases. This runs before the Composer
+// check below on purpose: a copy that is missing its dependencies can still receive a fixed update.
+require_once __DIR__ . '/plugin-update-checker/plugin-update-checker.php';
+
+use YahnisElsts\PluginUpdateChecker\v5\PucFactory;
+
+$cgc_update_checker = PucFactory::buildUpdateChecker(
+	'https://github.com/blueworx-io/blueworx_client_cgc_platform/',
+	__FILE__,
+	// Must equal the folder the plugin is installed in on the CGC site and the release workflow's
+	// plugin_slug (.github/workflows/release.yml), or WordPress installs the update as a second copy.
+	'cgc-championship'
+);
+
+/*
+ * If the repo is private, the site needs a token to see releases. It lives in
+ * wp-config.php, never in the plugin or the repo:
+ *
+ *     define( 'BLUEWORX_PLUGIN_UPDATE_TOKEN', 'github_pat_...' );
+ */
+if ( defined( 'BLUEWORX_PLUGIN_UPDATE_TOKEN' ) && BLUEWORX_PLUGIN_UPDATE_TOKEN ) {
+	$cgc_update_checker->setAuthentication( BLUEWORX_PLUGIN_UPDATE_TOKEN );
+}
+
+// Install the zip attached to the Release, not GitHub's source tarball (wrong folder name).
+$cgc_update_checker->getVcsApi()->enableReleaseAssets();
 
 $cgc_autoload = __DIR__ . '/vendor/autoload.php';
 if ( ! is_readable( $cgc_autoload ) ) {
