@@ -18,6 +18,7 @@ use CGC\Championship\Http\ResultsAdmin;
 use CGC\Championship\Http\SettingsAdmin;
 use CGC\Championship\Http\WedgeController;
 use CGC\Championship\Infrastructure\Installer;
+use CGC\Championship\Infrastructure\Notifier;
 use CGC\Championship\Jobs\MatchJobs;
 
 /**
@@ -40,5 +41,6 @@ final class Plugin {
 		SettingsAdmin::register();
 		WedgeController::register();
 		MatchJobs::register();
+		Notifier::register();
 	}
 }

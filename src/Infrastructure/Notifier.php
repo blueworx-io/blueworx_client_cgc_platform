@@ -27,6 +27,24 @@ use CGC\Championship\DemoMode;
 final class Notifier {
 
 	/**
+	 * Puts the last guard on every email the site sends, including WordPress's own: while demo mode is on, or cannot
+	 * be read, nothing leaves the site.
+	 */
+	public static function register(): void {
+		add_filter( 'pre_wp_mail', array( self::class, 'block_while_demo' ), 1 );
+	}
+
+	/**
+	 * Stops a real email while demo mode is on or unknown. Reads the switch again at the moment of sending.
+	 *
+	 * @param mixed $pre What an earlier filter said: null to go on.
+	 * @return mixed False to stop the email, otherwise what came in.
+	 */
+	public static function block_while_demo( mixed $pre ): mixed {
+		return false === DemoMode::state( true ) ? $pre : false;
+	}
+
+	/**
 	 * Sends one email.
 	 *
 	 * @param string               $to       Recipient.

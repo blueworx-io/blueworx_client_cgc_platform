@@ -60,6 +60,21 @@ final class NotifierTest extends TestCase {
 		return Notifier::send( 'player@example.com', 'match-notice', array( 'message' => 'Hello' ), $was_demo );
 	}
 
+	public function test_any_email_the_site_sends_is_stopped_while_demo_mode_is_on(): void {
+		$this->switch_is( '1' );
+		$this->assertFalse( Notifier::block_while_demo( null ) );
+	}
+
+	public function test_any_email_the_site_sends_is_stopped_while_demo_mode_cannot_be_read(): void {
+		$this->switch_is( null, true );
+		$this->assertFalse( Notifier::block_while_demo( null ) );
+	}
+
+	public function test_any_email_the_site_sends_goes_on_when_demo_mode_is_off(): void {
+		$this->switch_is( '0' );
+		$this->assertNull( Notifier::block_while_demo( null ) );
+	}
+
 	public function test_with_demo_mode_off_the_email_is_sent(): void {
 		$this->switch_is( '0' );
 		$this->assertTrue( $this->send() );
