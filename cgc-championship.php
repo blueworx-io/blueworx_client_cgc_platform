@@ -2,7 +2,7 @@
 /**
  * Plugin Name: CGC Championship
  * Description: Creator Golf Club championship platform: entry, groups, brackets, scoring and finals (demo build).
- * Version: 0.7.0
+ * Version: 0.7.2
  * Requires at least: 6.5
  * Requires PHP: 8.1
  * Author: BlueWorx
@@ -18,18 +18,15 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 // Mirrors the Version header above. Used for asset cache-busting.
-const CGC_VERSION = '0.7.0';
+const CGC_VERSION = '0.7.2';
 
 // Changes only when the database schema changes. Triggers dbDelta and data migrations.
 const CGC_DB_VERSION = '9';
 
 const CGC_PLUGIN_FILE = __FILE__;
 
-// Demo-only code (time travel, simulators, seed data) runs only when this is true.
-// Set it to true in wp-config.php on the demo site.
-if ( ! defined( 'CGC_DEMO_MODE' ) ) {
-	define( 'CGC_DEMO_MODE', false );
-}
+// Demo-only code (time travel, simulators, seed data) is switched on from CGC > Settings on an allowed site.
+// wp-config.php can override it: define( 'CGC_DEMO_MODE', true or false ) locks the switch. Not defined here on purpose.
 
 // The site updates itself from this repo's GitHub Releases. This runs before the Composer
 // check below on purpose: a copy that is missing its dependencies can still receive a fixed update.
@@ -74,6 +71,12 @@ if ( ! is_readable( $cgc_autoload ) ) {
 	return;
 }
 require_once $cgc_autoload;
+
+// The shared admin design system registers itself here, at plugin load time, so the newest copy on the site wins.
+require_once __DIR__ . '/assets/blueworx-admin-design.php';
+
+// The shared page editor builds the CGC > Settings screen. The newest copy on the site serves every plugin.
+require_once __DIR__ . '/blueworx-page-editor/blueworx-page-editor.php';
 
 // Action Scheduler is loaded from the Composer copy unless another plugin already loaded it.
 $cgc_action_scheduler = __DIR__ . '/vendor/woocommerce/action-scheduler/action-scheduler.php';

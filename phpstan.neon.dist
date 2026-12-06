@@ -6,6 +6,8 @@ parameters:
     scanFiles:
         - vendor/woocommerce/action-scheduler/action-scheduler.php
         - assets/blueworx-admin-design.php
+        - blueworx-page-editor/Registry.php
+        - blueworx-page-editor/v1/Editor.php
     scanDirectories:
         - plugin-update-checker
     excludePaths:
@@ -13,10 +15,6 @@ parameters:
     bootstrapFiles:
         - tests/phpstan-bootstrap.php
     ignoreErrors:
-        # CGC_DEMO_MODE defaults to false in the main file but wp-config.php may set it to true.
-        -
-            message: '#always (false|evaluate to false)#'
-            path: src/DemoMode.php
         # The update checker's getVcsApi() is typed as the base class; enableReleaseAssets() is on the GitHub one this repo uses.
         -
             message: '#Call to an undefined method .*Vcs.Api::enableReleaseAssets\(\)#'
