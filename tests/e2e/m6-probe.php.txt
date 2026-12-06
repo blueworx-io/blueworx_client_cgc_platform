@@ -1,0 +1,183 @@
+<?php
+/**
+ * Plugin Name: CGC test harness M6
+ * Description: Copied by tests/e2e/global-setup.js into the disposable test site only (never shipped). Builds published
+ *              groups with the real bracket engine and drives the progression services for the M6 tests.
+ */
+
+use CGC\Championship\Clock;
+use CGC\Championship\Domain\Bracket\BracketEngine;
+use CGC\Championship\Infrastructure\DrawService;
+use CGC\Championship\Infrastructure\GroupService;
+use CGC\Championship\Infrastructure\MatchAdvancer;
+use CGC\Championship\Infrastructure\MatchRepository;
+use CGC\Championship\Infrastructure\MatchTransaction;
+use CGC\Championship\Infrastructure\ProgressionService;
+use CGC\Championship\Infrastructure\TournamentRepository;
+use CGC\Championship\Settings;
+
+add_action(
+	'init',
+	function () {
+		if ( ! isset( $_GET['cgc_test_m6'] ) || ! current_user_can( 'manage_options' ) || ! class_exists( ProgressionService::class ) ) {
+			return;
+		}
+		global $wpdb;
+		$p    = $wpdb->prefix . 'cgc_';
+		$mode = sanitize_key( wp_unslash( $_GET['cgc_test_m6'] ) );
+		$get  = static function ( $key, $default = '' ) {
+			return isset( $_GET[ $key ] ) ? sanitize_text_field( wp_unslash( $_GET[ $key ] ) ) : $default;
+		};
+		$now  = '2027-05-01 09:00:00';
+		$ids  = static function ( $sql ) use ( $wpdb ) {
+			return array_map( 'intval', (array) $wpdb->get_col( $sql ) );
+		};
+		$in   = static function ( $list ) {
+			return $list ? implode( ',', $list ) : '0';
+		};
+		$err  = static function ( $result ) {
+			return is_wp_error( $result ) ? array( 'error' => $result->get_error_message() ) : null;
+		};
+
+		$dump = static function ( $gid ) use ( $wpdb, $p, $ids, $in ) {
+			$rows    = (array) $wpdb->get_results( $wpdb->prepare( "SELECT id, code, bracket, round_no, slot, status, team_a_id, team_b_id, home_team_id, winner_team_id, loser_team_id, result_method, advance_state, next_match_id, next_slot, loser_next_match_id, loser_next_slot, completed_at FROM {$p}matches WHERE group_id = %d ORDER BY id ASC", $gid ), ARRAY_A );
+			$matches = $ids( $wpdb->prepare( "SELECT id FROM {$p}matches WHERE group_id = %d", $gid ) );
+			$events  = (array) $wpdb->get_results( "SELECT match_id, kind, payload_json FROM {$p}match_events WHERE match_id IN (" . $in( $matches ) . ") AND kind IN ( 'home_set', 'override_flag', 'advance_held', 'overflow_decided' ) ORDER BY id ASC", ARRAY_A );
+			$teams   = (array) $wpdb->get_results( $wpdb->prepare( "SELECT id, name, status, seed FROM {$p}teams WHERE group_id = %d ORDER BY seed ASC", $gid ), ARRAY_A );
+			return array(
+				'group'   => $gid,
+				'matches' => $rows,
+				'events'  => $events,
+				'teams'   => $teams,
+			);
+		};
+
+		$clean = static function () use ( $wpdb, $p, $ids, $in ) {
+			$groups  = $ids( "SELECT id FROM {$p}groups WHERE name LIKE 'M6 %'" );
+			$matches = $groups ? $ids( "SELECT id FROM {$p}matches WHERE group_id IN (" . $in( $groups ) . ')' ) : array();
+			foreach ( array( 'match_events', 'match_results', 'disputes', 'match_lineups', 'match_proposals' ) as $table ) {
+				$wpdb->query( "DELETE FROM {$p}{$table} WHERE match_id IN (" . $in( $matches ) . ')' );
+			}
+			$wpdb->query( "DELETE FROM {$p}matches WHERE id IN (" . $in( $matches ) . ')' );
+			$wpdb->query( "DELETE FROM {$p}rounds WHERE group_id IN (" . $in( $groups ) . ')' );
+			$wpdb->query( "DELETE FROM {$p}teams WHERE name LIKE 'M6 %'" );
+			$wpdb->query( "DELETE FROM {$p}groups WHERE id IN (" . $in( $groups ) . ')' );
+			$wpdb->query( "DELETE FROM {$p}audit_log WHERE entity_type = 'match' AND entity_id IN (" . $in( $matches ) . ')' );
+		};
+
+		$out = array();
+		if ( 'clean' === $mode ) {
+			$clean();
+			delete_option( 'cgc_demo_now' );
+			Settings::set( 'auto_advance', true );
+			$out = array( 'cleaned' => true );
+		} elseif ( 'clock' === $mode ) {
+			update_option( 'cgc_demo_now', $get( 'now' ) );
+			$out = array( 'now' => Clock::mysql() );
+		} elseif ( 'seed' === $mode ) {
+			$tag    = sanitize_key( $get( 'tag', 'a' ) );
+			$n      = max( 2, (int) $get( 'n', '8' ) );
+			$policy = sanitize_key( $get( 'policy', 'exact_size' ) );
+			$tid    = TournamentRepository::default_id();
+			$stage  = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}stages WHERE tournament_id = %d AND type = 'group_ko' ORDER BY seq ASC LIMIT 1", $tid ) );
+			$region = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}regions WHERE tournament_id = %d ORDER BY id ASC LIMIT 1", $tid ) );
+			$loc    = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}locations WHERE tournament_id = %d ORDER BY id ASC LIMIT 1", $tid ) );
+			$base   = array(
+				'tenant_id'  => 1,
+				'created_at' => $now,
+				'updated_at' => $now,
+			);
+			$wpdb->insert(
+				$p . 'groups',
+				$base + array(
+					'stage_id'          => $stage,
+					'region_id'         => $region,
+					'name'              => 'M6 ' . $tag,
+					'target_size'       => $n,
+					'bracket_size'      => BracketEngine::next_pow2( $n ),
+					'seeding_method'    => 'random',
+					'bye_policy'        => $policy,
+					'draw_seed'         => 'm6' . $tag,
+					'draw_published_at' => $now,
+				)
+			);
+			$gid   = (int) $wpdb->insert_id;
+			$order = array();
+			for ( $i = 1; $i <= $n; $i++ ) {
+				$wpdb->insert(
+					$p . 'teams',
+					$base + array(
+						'tournament_id'     => $tid,
+						'name'              => sprintf( 'M6 %s T%02d', $tag, $i ),
+						'captain_player_id' => 0,
+						'location_id'       => $loc,
+						'group_id'          => $gid,
+						'status'            => 'approved',
+						'route'             => 'main',
+					)
+				);
+				$order[] = (int) $wpdb->insert_id;
+			}
+			$group    = GroupService::get( $gid );
+			$fixtures = BracketEngine::build( $order, 'm6' . $tag, $policy );
+			$insert   = new ReflectionMethod( DrawService::class, 'insert_fixtures' );
+			$insert->setAccessible( true );
+			$ok = $insert->invoke( null, $group, $order, $fixtures, 1 );
+			foreach ( (array) $wpdb->get_results( $wpdb->prepare( "SELECT id, status, team_a_id, team_b_id FROM {$p}matches WHERE group_id = %d", $gid ), ARRAY_A ) as $row ) {
+				if ( 'bye' === $row['status'] ) {
+					continue;
+				}
+				$wpdb->update( $p . 'matches', array( 'status' => $row['team_a_id'] && $row['team_b_id'] ? 'open' : 'pending_opponent' ), array( 'id' => (int) $row['id'] ) );
+			}
+			$out         = $dump( $gid );
+			$out['ok']   = (bool) $ok;
+		} elseif ( 'state' === $mode ) {
+			$out = $dump( (int) $get( 'group' ) );
+		} elseif ( 'finish' === $mode ) {
+			$match  = (int) $get( 'match' );
+			$winner = (int) $get( 'winner' );
+			$method = $get( 'method', 'regulation' );
+			$at     = $get( 'at', '' );
+			$result = MatchTransaction::run(
+				1,
+				static function () use ( $match, $winner, $method, $at ) {
+					$fixture = MatchRepository::get( $match );
+					if ( null === $fixture ) {
+						return new WP_Error( 'x', 'no match' );
+					}
+					$extra = array( 'source' => 'manual' );
+					if ( '' !== $at ) {
+						$extra['played_at'] = $at;
+					}
+					return MatchAdvancer::finish( $fixture, $winner > 0 ? $winner : null, $method, 'test result', 1, $extra );
+				}
+			);
+			$out = $err( $result ) ?? array( 'done' => true );
+		} elseif ( 'override' === $mode ) {
+			$result = ProgressionService::override( (int) $get( 'match' ), $get( 'method' ), (int) $get( 'winner' ), $get( 'reason' ), get_current_user_id() );
+			$out    = $err( $result ) ?? $result;
+		} elseif ( 'approve' === $mode ) {
+			$result = ProgressionService::approve( (int) $get( 'match' ), '', get_current_user_id() );
+			$out    = $err( $result ) ?? array( 'done' => true );
+		} elseif ( 'decide' === $mode ) {
+			$result = ProgressionService::decide_overflow( (int) $get( 'match' ), $get( 'decision' ), (int) $get( 'opponent' ), $get( 'reason' ), get_current_user_id() );
+			$out    = $err( $result ) ?? $result;
+		} elseif ( 'dq' === $mode ) {
+			$result = ProgressionService::disqualify( (int) $get( 'team' ), $get( 'reason' ), get_current_user_id() );
+			$out    = $err( $result ) ?? $result;
+		} elseif ( 'setting' === $mode ) {
+			Settings::set( 'auto_advance', '1' === $get( 'on', '1' ) );
+			$out = array( 'auto_advance' => Settings::get( 'auto_advance' ) );
+		} elseif ( 'misses' === $mode ) {
+			$out = array( 'misses' => ProgressionService::guarantee_misses() );
+		} elseif ( 'audit' === $mode ) {
+			$out = array(
+				'rows' => (array) $wpdb->get_results(
+					$wpdb->prepare( "SELECT action, reason, before_json, after_json FROM {$p}audit_log WHERE entity_type = 'match' AND entity_id = %d AND action = %s ORDER BY id ASC", (int) $get( 'match' ), $get( 'action', 'match.override' ) ),
+					ARRAY_A
+				),
+			);
+		}
+		wp_send_json( $out );
+	}
+);

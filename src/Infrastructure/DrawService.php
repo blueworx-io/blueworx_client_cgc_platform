@@ -96,7 +96,7 @@ final class DrawService {
 					$seed,
 					$manual
 				);
-				$fixtures = BracketEngine::build( $order, $seed );
+				$fixtures = BracketEngine::build( $order, $seed, $policy );
 
 				if ( ! GroupService::reset_drafts( array( $group_id ), $tenant_id ) || ! self::insert_fixtures( $group, $order, $fixtures, $tenant_id ) ) {
 					return StructureTransaction::db_error();
@@ -182,7 +182,7 @@ final class DrawService {
 					return new WP_Error( 'cgc_no_draw', __( 'This group has no draw to change yet. Draw it first.', 'cgc' ) );
 				}
 				$rows = self::match_rows( $group_id, $tenant_id );
-				if ( ! self::draw_matches_teams( $rows, $teams ) ) {
+				if ( ! self::draw_matches_teams( $rows, $teams, (string) $group['bye_policy'] ) ) {
 					return new WP_Error( 'cgc_draw_stale', __( 'The teams in this group changed after the draw (a team left or was moved), so two teams cannot be swapped now. Run the draw again if it is not published; for a published draw, use the Update the draw button.', 'cgc' ) );
 				}
 				foreach ( $rows as $row ) {
@@ -197,7 +197,7 @@ final class DrawService {
 
 				$seed_a = (int) array_search( $team_a, $order, true ) + 1;
 				$seed_b = (int) array_search( $team_b, $order, true ) + 1;
-				if ( ! self::save_seeds( $swapped, $tenant_id ) || ! self::update_fixtures( $rows, BracketEngine::build( $swapped, (string) $group['draw_seed'] ), $tenant_id ) ) {
+				if ( ! self::save_seeds( $swapped, $tenant_id ) || ! self::update_fixtures( $rows, BracketEngine::build( $swapped, (string) $group['draw_seed'], (string) $group['bye_policy'] ), $tenant_id ) ) {
 					return StructureTransaction::db_error();
 				}
 				$logged = AuditLogger::log(
@@ -261,7 +261,7 @@ final class DrawService {
 				if ( array() === $rows || count( $teams ) < 2 ) {
 					return new WP_Error( 'cgc_no_draw', __( 'Draw the group and check the preview before publishing.', 'cgc' ) );
 				}
-				if ( ! self::draw_matches_teams( $rows, $teams ) ) {
+				if ( ! self::draw_matches_teams( $rows, $teams, (string) $group['bye_policy'] ) ) {
 					return new WP_Error( 'cgc_draw_stale', __( 'The teams in this group changed after the draw (a team left or was moved). Draw it again before publishing.', 'cgc' ) );
 				}
 				$ineligible = self::ineligible_teams( $teams, $tenant_id );
@@ -361,9 +361,10 @@ final class DrawService {
 	 *
 	 * @param list<array<string, mixed>> $fixtures Match rows of the draw.
 	 * @param list<array<string, mixed>> $teams    Entered teams of the group.
+	 * @param string                     $policy   The group's bye policy.
 	 */
-	public static function draw_matches_teams( array $fixtures, array $teams ): bool {
-		return count( BracketEngine::structure( max( 2, count( $teams ) ) ) ) === count( $fixtures ) && self::drawn_team_ids( $fixtures ) === self::team_ids( $teams );
+	public static function draw_matches_teams( array $fixtures, array $teams, string $policy = BracketEngine::POLICY_EXACT_SIZE ): bool {
+		return count( BracketEngine::structure( max( 2, count( $teams ) ), $policy ) ) === count( $fixtures ) && self::drawn_team_ids( $fixtures ) === self::team_ids( $teams );
 	}
 
 	/**

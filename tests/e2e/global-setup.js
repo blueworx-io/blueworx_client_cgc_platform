@@ -921,6 +921,8 @@ module.exports = async ( config ) => {
 	fs.writeFileSync( path.join( dir, 'cgc-test-harness.php' ), MU_PLUGIN );
 	// M5 probes live in their own file (tests/e2e/m5-probe.php.txt), copied the same way.
 	fs.copyFileSync( path.join( __dirname, 'm5-probe.php.txt' ), path.join( dir, 'cgc-test-harness-m5.php' ) );
+	// M6 probes (progression, overrides, bye policy) the same way.
+	fs.copyFileSync( path.join( __dirname, 'm6-probe.php.txt' ), path.join( dir, 'cgc-test-harness-m6.php' ) );
 
 	if ( ensureComposerPackages( pluginDir( contentDir ) ) ) {
 		await cyclePlugin( baseURL );

@@ -22,7 +22,7 @@ final class MatchTransaction {
 	 *
 	 * @var list<string>
 	 */
-	public const TABLES = array( 'matches', 'match_proposals', 'match_events', 'match_results', 'disputes', 'notifications', 'audit_log', 'match_lineups' );
+	public const TABLES = array( 'matches', 'teams', 'match_proposals', 'match_events', 'match_results', 'disputes', 'notifications', 'audit_log', 'match_lineups' );
 
 	/**
 	 * Runs the work.

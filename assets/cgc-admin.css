@@ -3,3 +3,7 @@
 body.cgc-admin #wpcontent { padding-left: 0; }
 body.cgc-admin #wpbody-content { padding-bottom: 0; }
 body.cgc-admin #wpfooter { display: none; }
+
+/* Progression screen: the override drawer sits inside a form, and hidden must win over the design system's display rules. */
+.cgc-drawer-form { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.bw-drawer[hidden], .bw-scrim[hidden], .bw-drawer .bw-field[hidden] { display: none; }
