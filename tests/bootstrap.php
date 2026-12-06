@@ -99,6 +99,66 @@ if ( ! function_exists( 'get_current_user_id' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_get_environment_type' ) ) {
+	/**
+	 * Stub of wp_get_environment_type(): the type the test sets, production otherwise.
+	 */
+	function wp_get_environment_type(): string {
+		return (string) ( $GLOBALS['cgc_test_environment'] ?? 'production' );
+	}
+}
+
+if ( ! function_exists( 'wp_get_current_user' ) ) {
+	/**
+	 * Stub of wp_get_current_user().
+	 */
+	function wp_get_current_user(): object {
+		return (object) array(
+			'display_name' => 'Test Admin',
+			'user_login'   => 'admin',
+		);
+	}
+}
+
+if ( ! function_exists( 'wp_cache_delete' ) ) {
+	/**
+	 * Stub of wp_cache_delete(): there is no cache in unit tests.
+	 *
+	 * @param string $key   Key.
+	 * @param string $group Group.
+	 */
+	function wp_cache_delete( string $key, string $group = '' ): bool {
+		unset( $key, $group );
+		return true;
+	}
+}
+
+if ( ! function_exists( 'maybe_unserialize' ) ) {
+	/**
+	 * Stub of maybe_unserialize().
+	 *
+	 * @param mixed $data Value.
+	 */
+	function maybe_unserialize( mixed $data ): mixed {
+		if ( ! is_string( $data ) ) {
+			return $data;
+		}
+		$value = @unserialize( $data ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize, WordPress.PHP.NoSilencedErrors.Discouraged
+		return false === $value && 'b:0;' !== $data ? $data : $value;
+	}
+}
+
+if ( ! function_exists( 'maybe_serialize' ) ) {
+	/**
+	 * Stub of maybe_serialize().
+	 *
+	 * @param mixed $data Value.
+	 */
+	function maybe_serialize( mixed $data ): string {
+		return is_scalar( $data ) ? (string) $data : serialize( $data ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize
+	}
+}
+
 $GLOBALS['cgc_test_transients'] = array();
 
 if ( ! function_exists( 'apply_filters' ) ) {
@@ -215,5 +275,59 @@ if ( ! function_exists( 'as_schedule_single_action' ) ) {
 			'group' => $group,
 		);
 		return count( $GLOBALS['cgc_test_actions'] );
+	}
+}
+
+// Email notifier tests (tests/Unit/NotifierTest.php).
+if ( ! defined( 'ABSPATH' ) ) {
+	define( 'ABSPATH', __DIR__ . '/' );
+}
+if ( ! defined( 'CGC_PLUGIN_FILE' ) ) {
+	define( 'CGC_PLUGIN_FILE', dirname( __DIR__ ) . '/cgc-championship.php' );
+}
+if ( ! function_exists( 'is_email' ) ) {
+	/**
+	 * Test stand-in.
+	 *
+	 * @param string $email Address.
+	 */
+	function is_email( string $email ): bool {
+		return str_contains( $email, '@' );
+	}
+}
+if ( ! function_exists( 'locate_template' ) ) {
+	/**
+	 * Test stand-in: the theme never overrides a template.
+	 *
+	 * @param string $name Template.
+	 */
+	function locate_template( string $name ): string {
+		unset( $name );
+		return '';
+	}
+}
+if ( ! function_exists( 'wp_mail' ) ) {
+	/**
+	 * Test stand-in: records the message instead of sending it.
+	 *
+	 * @param string $to      Recipient.
+	 * @param string $subject Subject.
+	 */
+	function wp_mail( string $to, string $subject ): bool {
+		$GLOBALS['cgc_test_mail'][] = array( $to, $subject );
+		return true;
+	}
+}
+
+// Settings screen tests (tests/Unit/SettingsAdminTest.php): the person may manage the platform unless a test says not.
+if ( ! function_exists( 'current_user_can' ) ) {
+	/**
+	 * Test stand-in.
+	 *
+	 * @param string $capability Capability.
+	 */
+	function current_user_can( string $capability ): bool {
+		unset( $capability );
+		return $GLOBALS['cgc_test_can'] ?? true;
 	}
 }

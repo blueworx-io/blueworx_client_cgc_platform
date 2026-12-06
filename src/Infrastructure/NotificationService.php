@@ -25,7 +25,7 @@ final class NotificationService {
 	/**
 	 * Emails waiting for the commit.
 	 *
-	 * @var list<array{to: string, data: array<string, mixed>}>
+	 * @var list<array{to: string, data: array<string, mixed>, demo: bool}>
 	 */
 	private static array $pending = array();
 
@@ -74,6 +74,9 @@ final class NotificationService {
 						'message' => $message,
 						'link'    => $match_id > 0 ? Portal::url( array( 'cgc_match' => (string) $match_id ) ) : Portal::url(),
 					),
+					// Demo or not when it was queued: it stays in the outbox even if demo mode is switched off first.
+					// A switch that could not be read counts as demo too: such an email is never delivered for real.
+					'demo' => false !== DemoMode::state(),
 				);
 			}
 		}
@@ -86,7 +89,7 @@ final class NotificationService {
 		$pending       = self::$pending;
 		self::$pending = array();
 		foreach ( $pending as $email ) {
-			Notifier::send( $email['to'], 'match-notice', $email['data'] );
+			Notifier::send( $email['to'], 'match-notice', $email['data'], $email['demo'] );
 		}
 	}
 
