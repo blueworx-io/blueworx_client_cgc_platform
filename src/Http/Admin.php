@@ -225,6 +225,9 @@ final class Admin {
 				echo '<td class="bw-table__num">' . esc_html( Money::format( (int) $payment['amount_pence'], (string) $payment['currency'] ) ) . '</td>';
 				echo '<td>' . wp_kses_post( self::payment_badge( $payment ) ) . '</td><td>' . esc_html( self::date( (string) $payment['created_at'] ) ) . '</td><td>';
 				if ( 'paid' === $payment['status'] ) {
+					if ( 1 === (int) ( $payment['refund_confirmed'] ?? 0 ) ) {
+						echo '<span class="bw-table__sub" data-refund-unsaved>' . esc_html__( 'The provider has already refunded this. Press Refund to finish saving it; the money will not be refunded twice.', 'cgc' ) . '</span>';
+					}
 					echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="cgc_admin_refund"><input type="hidden" name="payment_id" value="' . esc_attr( (string) $payment['id'] ) . '"><input type="hidden" name="tournament" value="' . esc_attr( (string) $tournament_id ) . '">';
 					wp_nonce_field( 'cgc_admin_refund', '_cgc_nonce' );
 					echo '<input type="text" class="bw-input bw-input--sm" name="reason" required maxlength="500" placeholder="' . esc_attr__( 'Reason for the refund', 'cgc' ) . '" aria-label="' . esc_attr__( 'Reason for the refund', 'cgc' ) . '"> ';
@@ -455,6 +458,10 @@ final class Admin {
 			'failed'   => 'bw-badge bw-badge--danger',
 		);
 		$class   = $classes[ (string) $payment['status'] ] ?? 'bw-badge bw-badge--neutral';
+		if ( 'paid' === $payment['status'] && 1 === (int) ( $payment['refund_confirmed'] ?? 0 ) ) {
+			// The provider gave the money back but the site could not mark it: say so, and keep the Refund button to finish saving.
+			return '<span class="bw-badge bw-badge--warning">' . esc_html__( 'Refunded, not saved yet', 'cgc' ) . '</span>';
+		}
 		return '<span class="' . esc_attr( $class ) . '">' . esc_html( PaymentService::status_label( $payment ) ) . '</span>';
 	}
 

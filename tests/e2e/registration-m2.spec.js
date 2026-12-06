@@ -838,6 +838,56 @@ test( 'a charge the site could not save and the provider will not give back keep
 	expect( r.audit_ref ).toMatch( /^demo_pi_x/ );
 } );
 
+test( 'a stuck charge saved only in the option shows the same status on every screen', async ( { page } ) => {
+	await login( page );
+	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=charge_unsaved_nolog' ) ).json();
+	expect( r.views ).toMatchObject( { registrations: 'paid', latest: 'paid', funnel_paid: 1, list: 'paid' } );
+	// The team's ticket keeps the provider reference, which is only in the option.
+	expect( r.views.latest_ref ).toMatch( /^demo_pi_x/ );
+} );
+
+test( 'a stranded payment whose refund the provider made but the site could not save no longer blocks the captain', async ( { page } ) => {
+	await login( page );
+	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=stranded_refund_claim' ) ).json();
+	expect( r.second_before ).toBe( 'cgc_payment_in_progress' );
+	expect( r.refund_code ).toBe( 'cgc_refund_not_saved' );
+	expect( r.payment_status ).toBe( 'paid' );
+	expect( r.latest_status ).toBe( 'refunded' );
+	expect( r.second_after ).toBe( 'ok' );
+} );
+
+test( 'a stuck charge refunded by the provider but saved only in the refund claim no longer blocks the captain', async ( { page } ) => {
+	await login( page );
+	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=stuck_refund_claim' ) ).json();
+	expect( r.second_before ).toBe( 'cgc_paid_not_saved' );
+	expect( r.refund_code ).toBe( 'cgc_refund_not_saved' );
+	expect( r.listed_confirmed ).toBe( 1 );
+	expect( r.second_after ).toBe( 'ok' );
+} );
+
+test( 'the Payments list says a refund the provider made is not saved yet and keeps the Refund button', async ( { page } ) => {
+	await login( page );
+	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=stuck_refund_claim&skip_pay=1' ) ).json();
+	await page.goto( `/wp-admin/admin.php?page=cgc-payments&tournament=${ r.tid }` );
+	await noPhpProblems( page );
+	const row = page.locator( `tr[data-payment="${ r.pay_id }"]` );
+	await expect( row ).toContainText( 'Refunded, not saved yet' );
+	await expect( row.locator( '[data-refund-unsaved]' ) ).toContainText( 'already refunded' );
+	await expect( row.getByRole( 'button', { name: /Refund/ } ) ).toBeVisible();
+} );
+
+test( 'a team whose payment is paid but has no stuck marker is still refused a second charge', async ( { page } ) => {
+	await login( page );
+	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=charge_half_saved' ) ).json();
+	expect( r.code ).toBe( 'cgc_paid_not_saved' );
+	expect( r.payment_status ).toBe( 'paid' );
+	expect( r.team_status ).toBe( 'draft' );
+	// The captain is told to look again, not that the save failed (the first payment may still be finishing).
+	expect( r.second_code ).toBe( 'cgc_payment_in_progress' );
+	expect( r.payment_count ).toBe( 1 );
+	expect( r.holds_money ).toBe( true );
+} );
+
 test( 'a stuck charge whose audit row also could not be written still stops a second payment', async ( { page } ) => {
 	await login( page );
 	const r = await ( await page.request.get( '/?cgc_test_m2=review_r1&case=charge_unsaved_nolog' ) ).json();
