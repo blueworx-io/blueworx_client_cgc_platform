@@ -57,6 +57,7 @@ final class ProgressionService {
 				if ( $a <= 0 || $b <= 0 || in_array( (string) $fixture['status'], array( 'bye', 'draft', 'pending_opponent' ), true ) ) {
 					return new WP_Error( 'cgc_override_not_ready', __( 'Both teams must be known before a result can be set. Wait until the earlier matches are finished.', 'cgc' ) );
 				}
+				MatchAdvancer::take_flagged(); // Start with an empty list.
 				$problem = ResultOverride::problem( $method, $winner, $a, $b );
 				if ( '' !== $problem ) {
 					$messages = array(
@@ -82,10 +83,17 @@ final class ProgressionService {
 					'advance_state'  => (string) ( $fixture['advance_state'] ?? '' ),
 				);
 
+				// Teams already moved on from this match: the winner kept means its next match stays as it is, and the
+				// loser keeps its 2nd Chance place unless the new method changes whether the match counts as played.
+				$moved       = $done && '' === (string) ( $fixture['advance_state'] ?? '' );
+				$same_winner = $moved && $winner > 0 && (int) ( $fixture['winner_team_id'] ?? 0 ) === $winner;
+				$same_drop   = ResultOverride::counts_as_played( (string) ( $fixture['result_method'] ?? '' ) ) === ResultOverride::counts_as_played( $stored );
+				$move_on     = ! ( $same_winner && $same_drop );
+
 				// Take the old winner and loser out of the places they were moved to, but only where that match is still unplayed.
 				$flagged = array();
-				if ( $done && '' === (string) ( $fixture['advance_state'] ?? '' ) ) {
-					$flagged = self::unwind( $fixture, $reason, $tenant_id );
+				if ( $moved && $move_on ) {
+					$flagged = self::unwind( $fixture, $reason, $tenant_id, $same_winner );
 					if ( is_wp_error( $flagged ) ) {
 						return $flagged;
 					}
@@ -112,20 +120,23 @@ final class ProgressionService {
 						'played_at'    => null,
 						'source'       => 'admin',
 					),
-					true
+					true,
+					$move_on
 				);
 				if ( is_wp_error( $finished ) ) {
 					return $finished;
 				}
-				$after  = MatchRepository::get( $match_id, $tenant_id ) ?? array();
-				$state  = array(
+				// Later matches the new winner or loser should have gone into but that were already played or finished.
+				$flagged = array_values( array_unique( array_merge( $flagged, MatchAdvancer::take_flagged() ) ) );
+				$after   = MatchRepository::get( $match_id, $tenant_id ) ?? array();
+				$state   = array(
 					'status'         => (string) ( $after['status'] ?? '' ),
 					'winner_team_id' => $after['winner_team_id'] ?? null,
 					'loser_team_id'  => $after['loser_team_id'] ?? null,
 					'result_method'  => $after['result_method'] ?? null,
 					'advance_state'  => (string) ( $after['advance_state'] ?? '' ),
 				);
-				$logged = AuditLogger::log( 'match.override', 'match', $match_id, $reason, $before, $state + array( 'flagged_match_ids' => $flagged ), $tenant_id );
+				$logged  = AuditLogger::log( 'match.override', 'match', $match_id, $reason, $before, $state + array( 'flagged_match_ids' => $flagged ), $tenant_id );
 				if ( false === $logged || false === MatchRepository::add_event( $match_id, 'override', 0, $user_id, array( 'method' => $method ) + $state, $tenant_id ) ) {
 					return MatchTransaction::db_error();
 				}
@@ -138,18 +149,19 @@ final class ProgressionService {
 	 * Takes the old winner and loser of a finished match out of their next places. A later match that is no longer
 	 * unplayed keeps its teams and is flagged.
 	 *
-	 * @param array<string, mixed> $fixture   The finished match, as it was.
-	 * @param string               $reason    The organiser's reason.
-	 * @param int                  $tenant_id Tenant.
+	 * @param array<string, mixed> $fixture     The finished match, as it was.
+	 * @param string               $reason      The organiser's reason.
+	 * @param int                  $tenant_id   Tenant.
+	 * @param bool                 $keep_winner True when the override keeps the winner: its next match is left alone.
 	 * @return list<int>|WP_Error Flagged match ids.
 	 */
-	private static function unwind( array $fixture, string $reason, int $tenant_id ): array|WP_Error {
+	private static function unwind( array $fixture, string $reason, int $tenant_id, bool $keep_winner = false ): array|WP_Error {
 		global $wpdb;
 
 		$candidates = array();
 		$winner     = (int) ( $fixture['winner_team_id'] ?? 0 );
 		$loser      = (int) ( $fixture['loser_team_id'] ?? 0 );
-		if ( $winner > 0 && (int) ( $fixture['next_match_id'] ?? 0 ) > 0 ) {
+		if ( ! $keep_winner && $winner > 0 && (int) ( $fixture['next_match_id'] ?? 0 ) > 0 ) {
 			$candidates[] = array( (int) $fixture['next_match_id'], $winner );
 		}
 		if ( $loser > 0 ) {

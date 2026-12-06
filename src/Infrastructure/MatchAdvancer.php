@@ -47,6 +47,13 @@ final class MatchAdvancer {
 	private const PLAYED = array( 'regulation', 'sudden_death', 'putt_off', 'admin_override' );
 
 	/**
+	 * Later matches a team should have moved into but that were already played or finished, since take_flagged() was last called.
+	 *
+	 * @var list<int>
+	 */
+	private static array $flagged = array();
+
+	/**
 	 * Ends a match.
 	 *
 	 * @param array<string, mixed> $fixture     Match row.
@@ -56,9 +63,10 @@ final class MatchAdvancer {
 	 * @param int                  $tenant_id Tenant.
 	 * @param array<string, mixed> $extra     More match columns to set at the same time (margin_text, holes_played, played_at, source).
 	 * @param bool                 $force     True when an organiser decided this (an override, a disqualification): the teams move on at once, whatever "Auto-advance winners" says.
+	 * @param bool                 $move_on   False when the teams are already where this result sends them (an override that keeps the winner): only the result is recorded.
 	 * @return bool|WP_Error
 	 */
-	public static function finish( array $fixture, ?int $winner, string $method, string $reason, int $tenant_id = 1, array $extra = array(), bool $force = false ): bool|WP_Error {
+	public static function finish( array $fixture, ?int $winner, string $method, string $reason, int $tenant_id = 1, array $extra = array(), bool $force = false, bool $move_on = true ): bool|WP_Error {
 		global $wpdb;
 
 		$match_id = (int) $fixture['id'];
@@ -112,10 +120,11 @@ final class MatchAdvancer {
 		}
 		self::notify( $fixture, $winner, $method, $tenant_id, (string) ( $extra['margin_text'] ?? '' ) );
 
-		$fixture = array_merge( $fixture, $set );
-		$moved   = self::advance( $fixture, $winner, $method, $tenant_id, $force, false );
-		if ( true !== $moved ) {
-			return $moved;
+		if ( $move_on ) {
+			$moved = self::advance( array_merge( $fixture, $set ), $winner, $method, $tenant_id, $force, false );
+			if ( true !== $moved ) {
+				return $moved;
+			}
 		}
 		do_action( 'cgc_match_changed', $match_id, $tenant_id );
 		return true;
@@ -160,13 +169,27 @@ final class MatchAdvancer {
 			if ( $target <= 0 ) {
 				continue;
 			}
-			// A place that already holds another team (a played match an override could not take its old team out of) is left alone.
-			if ( null !== $team && $team > 0 && self::place_taken( $target, $slot, $team, $tenant_id ) ) {
-				continue;
-			}
-			// A team that has since left (a refund, a disqualification) is not placed; settle() then treats its place as empty.
-			if ( null !== $team && $team > 0 && ! self::team_gone( $team, $tenant_id ) && ! self::place( $target, $slot, $team, $tenant_id ) ) {
-				return MatchTransaction::db_error();
+			if ( null !== $team && $team > 0 ) {
+				$row = MatchRepository::get( $target, $tenant_id );
+				if ( null === $row ) {
+					continue;
+				}
+				$holder = (int) ( 1 === $slot ? $row['team_a_id'] : $row['team_b_id'] );
+				// A place that already holds another team (a played match an override could not take its old team out of) is left alone.
+				if ( $holder > 0 && $holder !== $team ) {
+					continue;
+				}
+				// A match that has been played or finished is never changed: the team is not put in, and the match is flagged for an organiser.
+				if ( $holder !== $team && ! in_array( (string) $row['status'], self::UNPLAYED, true ) ) {
+					if ( ! self::flag_closed( $row, $team, $fixture, $tenant_id ) ) {
+						return MatchTransaction::db_error();
+					}
+					continue;
+				}
+				// A team that has since left (a refund, a disqualification) is not placed; settle() then treats its place as empty.
+				if ( $holder !== $team && ! self::team_gone( $team, $tenant_id ) && ! self::place( $target, $slot, $team, $tenant_id ) ) {
+					return MatchTransaction::db_error();
+				}
 			}
 			$settled = self::settle( $target, $tenant_id, $force );
 			if ( true !== $settled ) {
@@ -174,6 +197,44 @@ final class MatchAdvancer {
 			}
 		}
 		return self::close_late_entry_if_ready( (int) $fixture['group_id'], $tenant_id, $force );
+	}
+
+	/**
+	 * Flags a later match a team should have moved into but that was already played or finished.
+	 *
+	 * @param array<string, mixed> $target    The later match.
+	 * @param int                  $team      Team that was not moved in.
+	 * @param array<string, mixed> $source    The match whose result would have moved it.
+	 * @param int                  $tenant_id Tenant.
+	 */
+	private static function flag_closed( array $target, int $team, array $source, int $tenant_id ): bool {
+		$event = MatchRepository::add_event(
+			(int) $target['id'],
+			'override_flag',
+			$team,
+			0,
+			array(
+				'source_match_id' => (int) $source['id'],
+				'reason'          => sprintf( '%1$s was not moved into this match from match %2$s because it was already played or finished.', MatchRepository::team_name( $team ), (string) ( $source['code'] ?? $source['id'] ) ),
+			),
+			$tenant_id
+		);
+		if ( false === $event ) {
+			return false;
+		}
+		self::$flagged[] = (int) $target['id'];
+		return true;
+	}
+
+	/**
+	 * Later matches flagged since the last call, because a team could not be moved into them. Clears the list.
+	 *
+	 * @return list<int>
+	 */
+	public static function take_flagged(): array {
+		$out           = array_values( array_unique( self::$flagged ) );
+		self::$flagged = array();
+		return $out;
 	}
 
 	/**
@@ -273,7 +334,7 @@ final class MatchAdvancer {
 	}
 
 	/**
-	 * The first empty 2nd Chance Round 2 place that no match feeds: a place the draw kept for a late entry.
+	 * The first empty 2nd Chance Round 2 place that no match feeds, in a match nobody has played: a place the draw kept for a late entry.
 	 *
 	 * @param int $group_id  Group.
 	 * @param int $tenant_id Tenant.
@@ -284,10 +345,14 @@ final class MatchAdvancer {
 
 		$table = Schema::table( 'matches' );
 		$rows  = $wpdb->get_results(
-			$wpdb->prepare( "SELECT id, team_a_id, team_b_id FROM {$table} WHERE group_id = %d AND tenant_id = %d AND bracket = 'second_chance' AND round_no = 2 ORDER BY slot ASC, id ASC", $group_id, $tenant_id ),
+			$wpdb->prepare( "SELECT id, team_a_id, team_b_id, status FROM {$table} WHERE group_id = %d AND tenant_id = %d AND bracket = 'second_chance' AND round_no = 2 ORDER BY slot ASC, id ASC", $group_id, $tenant_id ),
 			ARRAY_A
 		);
 		foreach ( is_array( $rows ) ? $rows : array() as $row ) {
+			// A place whose match was already settled (closed as a walkover once late entry closed) is not free.
+			if ( ! in_array( (string) $row['status'], self::UNPLAYED, true ) ) {
+				continue;
+			}
 			foreach ( array(
 				1 => 'team_a_id',
 				2 => 'team_b_id',
@@ -488,23 +553,6 @@ final class MatchAdvancer {
 			return MatchTransaction::db_error();
 		}
 		return false === MatchRepository::add_event( $match_id, 'place_vacated', $team_id, 0, array(), $tenant_id ) ? MatchTransaction::db_error() : true;
-	}
-
-	/**
-	 * Whether a place of a later fixture already holds a different team.
-	 *
-	 * @param int $target    Fixture id.
-	 * @param int $slot      1 for team A, 2 for team B.
-	 * @param int $team      Team that wants the place.
-	 * @param int $tenant_id Tenant.
-	 */
-	private static function place_taken( int $target, int $slot, int $team, int $tenant_id ): bool {
-		$row = MatchRepository::get( $target, $tenant_id );
-		if ( null === $row ) {
-			return true;
-		}
-		$holder = (int) ( 1 === $slot ? $row['team_a_id'] : $row['team_b_id'] );
-		return $holder > 0 && $holder !== $team;
 	}
 
 	/**
