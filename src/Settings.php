@@ -80,9 +80,12 @@ final class Settings {
 		if ( 'coin_toss_mode' === $key && ! in_array( $value, array( 'winner', 'date' ), true ) ) {
 			return false;
 		}
-		$all         = self::all();
+		$all = self::all();
+		if ( $all[ $key ] === $value ) {
+			return true;
+		}
 		$all[ $key ] = $value;
-		update_option( self::OPTION, $all );
-		return true;
+		// False when WordPress could not save it (update_option() also says false when nothing changed, handled above).
+		return update_option( self::OPTION, $all );
 	}
 }

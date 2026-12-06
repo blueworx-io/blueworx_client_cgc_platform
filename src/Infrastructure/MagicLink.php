@@ -41,13 +41,27 @@ final class MagicLink {
 			|| ! RateLimiter::allow( 'magic-mail:' . strtolower( $email ), 5, HOUR_IN_SECONDS ) ) {
 			return false;
 		}
+		// The account lookup, the link and the email all happen after the answer has gone back, so how long the answer
+		// takes is the same for every email: it can never show which emails belong to players.
+		self::after_answer( fn() => self::send_link( $email ) );
+		return true;
+	}
+
+	/**
+	 * Makes and emails the sign-in link for an email address, when it belongs to a plain player account.
+	 *
+	 * @param string $email Address typed by the visitor, already cleaned.
+	 */
+	private static function send_link( string $email ): void {
 		$user = is_email( $email ) ? get_user_by( 'email', $email ) : false;
 		if ( false === $user || ! self::allowed( $user ) ) {
-			return true;
+			return;
 		}
-		$token = self::issue( (int) $user->ID );
+		// Whether demo mode is on (or cannot be read) while the link is made: it stays in the outbox even if demo mode
+		// is switched off before the email goes out, because a demo link must never be sent for real.
+		list( $was_demo, $token ) = Notifier::demo_while_making( fn() => self::issue( (int) $user->ID ) );
 		if ( '' === $token ) {
-			return true;
+			return;
 		}
 		Notifier::send(
 			(string) $user->user_email,
@@ -55,9 +69,28 @@ final class MagicLink {
 			array(
 				'link'    => Portal::url( array( 'cgc_magic' => $token ) ),
 				'minutes' => self::MINUTES,
-			)
+			),
+			$was_demo
 		);
-		return true;
+	}
+
+	/**
+	 * Runs a step once the answer to the visitor has been sent. Where the server cannot send the answer early, the step
+	 * runs when the request ends, so it still never changes what the answer says.
+	 *
+	 * @param callable $step The work to do.
+	 */
+	private static function after_answer( callable $step ): void {
+		add_action(
+			'shutdown',
+			static function () use ( $step ): void {
+				if ( function_exists( 'fastcgi_finish_request' ) ) {
+					fastcgi_finish_request();
+				}
+				$step();
+			},
+			1
+		);
 	}
 
 	/**

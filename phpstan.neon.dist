@@ -6,12 +6,9 @@ parameters:
     scanFiles:
         - vendor/woocommerce/action-scheduler/action-scheduler.php
         - assets/blueworx-admin-design.php
+        - blueworx-page-editor/Registry.php
+        - blueworx-page-editor/v1/Editor.php
     excludePaths:
         - vendor
     bootstrapFiles:
         - tests/phpstan-bootstrap.php
-    ignoreErrors:
-        # CGC_DEMO_MODE defaults to false in the main file but wp-config.php may set it to true.
-        -
-            message: '#always (false|evaluate to false)#'
-            path: src/DemoMode.php

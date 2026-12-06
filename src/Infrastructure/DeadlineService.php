@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace CGC\Championship\Infrastructure;
 
 use CGC\Championship\Clock;
+use CGC\Championship\DemoMode;
 use CGC\Championship\Domain\Scheduling\Escalation;
 use CGC\Championship\Domain\Scheduling\ForfeitPolicy;
 use CGC\Championship\Settings;
@@ -39,6 +40,12 @@ final class DeadlineService {
 			static function () use ( $match_id, $tenant_id ): string|WP_Error {
 				global $wpdb;
 
+				// Read again now that the lock is held (the wait may have been long): the clock below follows this answer. When
+				// the database will not say whether demo mode is on, the clock could be real time while the demo clock is set
+				// back, and a forfeit could be recorded before the deadline on the demo clock. Do nothing; the next sweep retries.
+				if ( null === DemoMode::state( true ) ) {
+					return '';
+				}
 				$fixture  = MatchRepository::get( $match_id, $tenant_id );
 				$deadline = null === $fixture ? null : MatchRepository::time( (string) $fixture['deadline_at'] );
 				if ( null === $fixture || null === $deadline || $deadline > Clock::now() || empty( $fixture['team_a_id'] ) || empty( $fixture['team_b_id'] ) ) {

@@ -58,6 +58,27 @@ class FakeWpdb {
 	public string $last_error = '';
 
 	/**
+	 * Whether errors are suppressed right now, like wpdb's.
+	 *
+	 * @var bool
+	 */
+	public bool $suppressed = false;
+
+	/**
+	 * For each statement, whether errors were suppressed while it ran.
+	 *
+	 * @var list<bool>
+	 */
+	public array $suppressed_log = array();
+
+	/**
+	 * Rows of the last SELECT run with query(), as objects, like wpdb's.
+	 *
+	 * @var array<int, object>
+	 */
+	public array $last_result = array();
+
+	/**
 	 * Id of the last insert.
 	 *
 	 * @var int
@@ -152,6 +173,19 @@ class FakeWpdb {
 	}
 
 	/**
+	 * What the demo switch query answers: one row with the count and the stored value.
+	 *
+	 * @param string|null $value The stored value, or null for no row.
+	 * @return array{found: int, option_value: string|null}
+	 */
+	public static function demo_switch( ?string $value ): array {
+		return array(
+			'found'        => null === $value ? 0 : 1,
+			'option_value' => $value,
+		);
+	}
+
+	/**
 	 * Statements matching a pattern.
 	 *
 	 * @param string $pattern Regex.
@@ -169,8 +203,9 @@ class FakeWpdb {
 	 * @param mixed  $failure  Answer when the rule says it fails.
 	 */
 	private function run( string $sql, mixed $fallback, mixed $failure ): mixed {
-		$this->log[]      = $sql;
-		$this->last_error = '';
+		$this->log[]            = $sql;
+		$this->suppressed_log[] = $this->suppressed;
+		$this->last_error       = '';
 		foreach ( $this->rules as $rule ) {
 			if ( 1 === preg_match( $rule[0], $sql ) ) {
 				if ( $rule[2] ) {
@@ -179,6 +214,9 @@ class FakeWpdb {
 				}
 				return $rule[1] instanceof \Closure ? ( $rule[1] )( $sql ) : $rule[1];
 			}
+		}
+		if ( str_contains( $sql, 'GET_LOCK' ) ) {
+			return '1'; // A named lock is given unless a test says it is busy.
 		}
 		if ( str_contains( $sql, 'CONNECTION_ID' ) ) {
 			return '42'; // The same connection throughout, unless a test says otherwise.
@@ -226,8 +264,17 @@ class FakeWpdb {
 	 * @param bool $suppress Whether to suppress.
 	 */
 	public function suppress_errors( bool $suppress = true ): bool {
-		unset( $suppress );
-		return false;
+		$was              = $this->suppressed;
+		$this->suppressed = $suppress;
+		return $was;
+	}
+
+	/**
+	 * Like wpdb::flush(): forgets the last result and error.
+	 */
+	public function flush(): void {
+		$this->last_result = array();
+		$this->last_error  = '';
 	}
 
 	/**
@@ -236,7 +283,16 @@ class FakeWpdb {
 	 * @param string $sql SQL.
 	 */
 	public function query( string $sql ): int|bool {
-		return $this->run( $sql, 1, false ); // @phpstan-ignore-line
+		$answer = $this->run( $sql, 1, false );
+		if ( is_array( $answer ) && ! array_is_list( $answer ) ) {
+			// A row answer: kept as the last result, like wpdb does for a SELECT.
+			$this->last_result = array( (object) $answer );
+			return 1;
+		}
+		if ( null === $answer ) {
+			return false; // A rule that answers nothing makes the statement fail quietly, with last_error left empty.
+		}
+		return $answer; // @phpstan-ignore-line
 	}
 
 	/**
