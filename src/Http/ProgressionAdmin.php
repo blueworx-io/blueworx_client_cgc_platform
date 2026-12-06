@@ -236,16 +236,20 @@ final class ProgressionAdmin {
 
 	/**
 	 * The override drawer. One drawer for the page: the script fills in the match when a row's button is pressed.
+	 * While closed, the scrim and drawer sit in a plain hidden wrapper, so nothing of them is drawn (as the design
+	 * system's Drawer). The form stays outside the drawer and its fields join it with the form attribute, so the
+	 * drawer's head, body and foot keep the design system's own layout.
 	 */
 	private static function drawer(): void {
-		echo '<div class="bw-scrim cgc-scrim" data-cgc-scrim hidden></div>';
-		echo '<aside class="bw-drawer" role="dialog" aria-modal="true" aria-label="' . esc_attr__( 'Override a result', 'cgc' ) . '" data-cgc-drawer hidden>';
-		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" class="cgc-drawer-form"><input type="hidden" name="action" value="cgc_progression_override"><input type="hidden" name="match_id" value="" data-cgc-drawer-match>';
+		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" id="cgc-override-form"><input type="hidden" name="action" value="cgc_progression_override"><input type="hidden" name="match_id" value="" data-cgc-drawer-match>';
 		wp_nonce_field( 'cgc_progression_override', '_cgc_nonce', false );
+		echo '</form>';
+		echo '<div data-cgc-drawer-wrap hidden><div class="bw-scrim" data-cgc-scrim></div>';
+		echo '<aside class="bw-drawer" role="dialog" aria-modal="true" aria-label="' . esc_attr__( 'Override a result', 'cgc' ) . '" data-cgc-drawer>';
 		echo '<div class="bw-drawer__head"><div><h2 class="bw-drawer__title">' . esc_html__( 'Override a result', 'cgc' ) . '</h2><p class="bw-drawer__sub" data-cgc-drawer-title></p></div>';
 		echo '<button type="button" class="bw-iconbtn" aria-label="' . esc_attr__( 'Close', 'cgc' ) . '" title="' . esc_attr__( 'Close', 'cgc' ) . '" data-cgc-drawer-close><i class="bw-icon" data-lucide="x"></i></button></div>';
 		echo '<div class="bw-drawer__body"><div class="bw-fields">';
-		echo '<div class="bw-field"><label class="bw-field__label" for="cgc-drawer-method">' . esc_html__( 'How the match ended', 'cgc' ) . '</label><span class="bw-select"><select id="cgc-drawer-method" class="bw-select__el" name="method" data-cgc-drawer-method>';
+		echo '<div class="bw-field"><label class="bw-field__label" for="cgc-drawer-method">' . esc_html__( 'How the match ended', 'cgc' ) . '</label><span class="bw-select"><select id="cgc-drawer-method" class="bw-select__el" name="method" form="cgc-override-form" data-cgc-drawer-method>';
 		$labels = array(
 			'walkover'       => __( 'Walkover', 'cgc' ),
 			'forfeit'        => __( 'Forfeit', 'cgc' ),
@@ -258,11 +262,12 @@ final class ProgressionAdmin {
 			echo '<option value="' . esc_attr( $method ) . '">' . esc_html( $labels[ $method ] ?? $method ) . '</option>';
 		}
 		echo '</select></span></div>';
-		echo '<div class="bw-field" data-cgc-drawer-winner-field><label class="bw-field__label" for="cgc-drawer-winner">' . esc_html__( 'Winner', 'cgc' ) . '</label><span class="bw-select"><select id="cgc-drawer-winner" class="bw-select__el" name="winner" data-cgc-drawer-winner></select></span></div>';
-		echo '<div class="bw-field"><label class="bw-field__label" for="cgc-drawer-reason">' . esc_html__( 'Reason (kept in the audit log)', 'cgc' ) . '</label><textarea class="bw-textarea" id="cgc-drawer-reason" name="reason" required maxlength="500"></textarea></div>';
+		// The winner field goes away for a double forfeit: the plain wrapper is what is hidden, so the field keeps its own layout.
+		echo '<div data-cgc-drawer-winner-field><div class="bw-field"><label class="bw-field__label" for="cgc-drawer-winner">' . esc_html__( 'Winner', 'cgc' ) . '</label><span class="bw-select"><select id="cgc-drawer-winner" class="bw-select__el" name="winner" form="cgc-override-form" data-cgc-drawer-winner></select></span></div></div>';
+		echo '<div class="bw-field"><label class="bw-field__label" for="cgc-drawer-reason">' . esc_html__( 'Reason (kept in the audit log)', 'cgc' ) . '</label><textarea class="bw-textarea" id="cgc-drawer-reason" name="reason" form="cgc-override-form" required maxlength="500"></textarea></div>';
 		echo '</div><p class="bw-field__help">' . esc_html__( 'Matches that follow and have not been played are changed to match. A later match that has been played is flagged and left as it is.', 'cgc' ) . '</p></div>';
-		echo '<div class="bw-drawer__foot"><button type="button" class="bw-btn bw-btn--secondary" data-cgc-drawer-close>' . esc_html__( 'Cancel', 'cgc' ) . '</button><button type="submit" class="bw-btn bw-btn--primary">' . esc_html__( 'Save the override', 'cgc' ) . '</button></div>';
-		echo '</form></aside>';
+		echo '<div class="bw-drawer__foot"><button type="button" class="bw-btn bw-btn--secondary" data-cgc-drawer-close>' . esc_html__( 'Cancel', 'cgc' ) . '</button><button type="submit" class="bw-btn bw-btn--primary" form="cgc-override-form">' . esc_html__( 'Save the override', 'cgc' ) . '</button></div>';
+		echo '</aside></div>';
 	}
 
 	/**

@@ -1,12 +1,13 @@
 ( function () {
 	// Opens the override drawer for a match. The server draws every row and the form; this only fills in the
 	// match name and the two teams, and hides the winner when the method has none (a double forfeit).
+	var wrap = document.querySelector( '[data-cgc-drawer-wrap]' );
 	var drawer = document.querySelector( '[data-cgc-drawer]' );
 	var scrim = document.querySelector( '[data-cgc-scrim]' );
-	if ( ! drawer || ! scrim ) {
+	var matchField = document.querySelector( '[data-cgc-drawer-match]' );
+	if ( ! wrap || ! drawer || ! scrim || ! matchField ) {
 		return;
 	}
-	var matchField = drawer.querySelector( '[data-cgc-drawer-match]' );
 	var title = drawer.querySelector( '[data-cgc-drawer-title]' );
 	var winner = drawer.querySelector( '[data-cgc-drawer-winner]' );
 	var winnerField = drawer.querySelector( '[data-cgc-drawer-winner-field]' );
@@ -34,14 +35,12 @@
 		winner.appendChild( option( button.getAttribute( 'data-team-a' ), button.getAttribute( 'data-name-a' ) ) );
 		winner.appendChild( option( button.getAttribute( 'data-team-b' ), button.getAttribute( 'data-name-b' ) ) );
 		syncWinner();
-		scrim.hidden = false;
-		drawer.hidden = false;
+		wrap.hidden = false;
 		method.focus();
 	}
 
 	function close() {
-		scrim.hidden = true;
-		drawer.hidden = true;
+		wrap.hidden = true;
 		if ( opener ) {
 			opener.focus();
 		}
@@ -59,7 +58,7 @@
 		el.addEventListener( 'click', close );
 	} );
 	document.addEventListener( 'keydown', function ( event ) {
-		if ( event.key === 'Escape' && ! drawer.hidden ) {
+		if ( event.key === 'Escape' && ! wrap.hidden ) {
 			close();
 		}
 	} );
