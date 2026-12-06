@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.2
+
+- Releases and self-updating. Pushing a version tag (for example v0.7.0) now builds the plugin zip (one folder, cgc-championship, with cgc-championship.php inside) and publishes it as a GitHub Release, using the shared BlueWorx release workflow (.github/workflows/release.yml). The plugin now carries the Plugin Update Checker (v5.7, same as Hiraste) pointed at this repo's Releases, so the CGC site shows "Check for updates" and offers new versions on its own. It loads before the Composer check, so a copy without its vendor folder can still be updated. The folder name cgc-championship is a placeholder until Luke confirms the folder on the CGC site. The release runs Composer (no dev tools) and ships vendor/ through the shared workflow's composer_install option (Foundation pull request 147); the first tag waits until that is merged and v1 is moved. Plugin version 0.7.0.
+
 ## 0.7.1
 
 - Demo mode: no real email can leave the site while demo mode is on or cannot be read, including WordPress's own emails (a last check right before sending). Asking for a sign-in link now takes the same time for every email address and does its work after the answer is sent, so the answer can no longer show which addresses belong to players. Version raised on this fix commit, as the card's rule says.
