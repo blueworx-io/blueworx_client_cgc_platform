@@ -99,6 +99,7 @@ final class Schema {
 					'kind'                    => 'status', // uk_region, europe, row.
 					'regional_final_venue_id' => 'fkn',
 					'travel_allowance_pence'  => 'pence',
+					'grand_final_places'      => 'int', // How many teams this region's Regional Final sends to the Grand Final. 0 = use the stage rule (top_n).
 				),
 				'keys' => array( 'KEY tournament_id (tournament_id)' ),
 			),
@@ -366,18 +367,74 @@ final class Schema {
 					'eligible_count' => 'int',
 					'drawn_by'       => 'fkn',
 					'drawn_at'       => 'dt',
+					'order_json'     => 'json', // Every eligible team id in drawn order: the first four hold the tickets, the rest are the order for reassigning.
 				),
 				'keys' => array( 'KEY tournament_id (tournament_id)' ),
 			),
 			'golden_tickets'         => array(
 				'cols' => array(
-					'draw_id'    => 'fk',
-					'team_id'    => 'fk',
-					'venue_id'   => 'fkn',
-					'status'     => 'status', // offered, accepted, declined, expired, reassigned.
-					'respond_by' => 'dt',
+					'draw_id'      => 'fk',
+					'team_id'      => 'fk',
+					'venue_id'     => 'fkn',
+					'event_id'     => 'fkn', // The Regional Final the organiser assigned.
+					'status'       => 'status', // offered, accepted, declined, expired, reassigned.
+					'respond_by'   => 'dt',
+					'offered_at'   => 'dt',
+					'responded_at' => 'dt',
+					'replaces_id'  => 'fkn', // The expired or declined ticket this one was reassigned from.
 				),
 				'keys' => array( 'KEY draw_id (draw_id)', 'KEY team_id (team_id)', 'KEY status_respond (status, respond_by)' ),
+			),
+			'final_events'           => array(
+				'cols' => array(
+					'tournament_id' => 'fk',
+					'stage_id'      => 'fk',
+					'kind'          => 'status', // regional_final or grand_final.
+					'region_id'     => 'fkn',
+					'name'          => 'str',
+					'venue_id'      => 'fkn',
+					'event_date'    => 'date',
+					'status'        => 'status', // open or complete.
+					'tie_seed'      => 'strn', // Seed of the recorded random draw for ties nothing else could split.
+					'closed_at'     => 'dt',
+				),
+				'keys' => array( 'KEY tournament_kind (tournament_id, kind)', 'KEY region_id (region_id)' ),
+			),
+			'final_rounds'           => array(
+				'cols' => array(
+					'event_id'       => 'fk',
+					'round_no'       => 'int',
+					'format'         => 'status', // fourball_stableford or matchplay.
+					'course_id'      => 'fkn',
+					'play_date'      => 'date',
+					'winner_team_id' => 'fkn', // A matchplay round: the winner.
+					'margin_text'    => 'strn',
+				),
+				'keys' => array( 'UNIQUE KEY event_round (event_id, round_no)' ),
+			),
+			'final_entries'          => array(
+				'cols' => array(
+					'event_id'         => 'fk',
+					'team_id'          => 'fk',
+					'route'            => 'status', // main, second_chance, golden_ticket, group_final.
+					'penalty'          => 'bool', // The 2nd Chance penalty applies (Regional Final only).
+					'source_group_id'  => 'fkn',
+					'golden_ticket_id' => 'fkn',
+					'status'           => 'status', // entered, qualified, eliminated, withdrawn, superseded.
+					'position'         => 'intn',
+				),
+				'keys' => array( 'UNIQUE KEY event_team (event_id, team_id)', 'KEY team_id (team_id)' ),
+			),
+			'final_scores'           => array(
+				'cols' => array(
+					'round_id'   => 'fk',
+					'team_id'    => 'fk',
+					'points'     => 'int',
+					'holes_json' => 'json', // Hole number to the team's better-ball points.
+					'card_json'  => 'json', // Each player's gross scores, strokes and tee, as scored.
+					'entered_by' => 'fkn',
+				),
+				'keys' => array( 'UNIQUE KEY round_team (round_id, team_id)' ),
 			),
 			'threads'                => array(
 				'cols' => array(

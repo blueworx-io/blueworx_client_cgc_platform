@@ -26,20 +26,24 @@ final class Settings {
 	public static function defaults(): array {
 		return array(
 			// "cgc" applies the allowance before subtracting the lowest handicap; "whs" after.
-			'handicap_method'       => 'cgc',
-			'confirm_window_hours'  => 48,
-			'escalation_hours'      => 48,
+			'handicap_method'             => 'cgc',
+			'confirm_window_hours'        => 48,
+			'escalation_hours'            => 48,
 			// A coin toss at the deadline decides the winner (Rule 5.7) or the date (the FAQ). The sources disagree: winner or date.
-			'coin_toss_mode'        => 'winner',
-			'second_chance_rule'    => 'first_played_match',
+			'coin_toss_mode'              => 'winner',
+			'second_chance_rule'          => 'first_played_match',
 			// When true a confirmed result moves the winner on at once; when false an organiser approves each advance (CGC > Progression).
-			'auto_advance'          => true,
-			'second_chance_penalty' => 1,
-			'default_tenant_id'     => 1,
+			'auto_advance'                => true,
+			'second_chance_penalty'       => 1,
+			// per_player: every 2nd Chance player gets one stroke fewer. per_team: only the team's highest handicap does. CGC has not said (Rule 9.2).
+			'second_chance_penalty_scope' => 'per_player',
+			// Days a Golden Ticket winner has to answer before the ticket expires and is reassigned (Seb: 7 days).
+			'golden_ticket_days'          => 7,
+			'default_tenant_id'           => 1,
 			// Demo switch: when true the mock payment gateway reports a failed payment.
-			'mock_payment_fail'     => false,
+			'mock_payment_fail'           => false,
 			// Page that holds the player portal block. 0 = find it from the page content.
-			'portal_page_id'        => 0,
+			'portal_page_id'              => 0,
 		);
 	}
 
@@ -80,6 +84,12 @@ final class Settings {
 			return false;
 		}
 		if ( 'coin_toss_mode' === $key && ! in_array( $value, array( 'winner', 'date' ), true ) ) {
+			return false;
+		}
+		if ( 'second_chance_penalty_scope' === $key && ! in_array( $value, array( 'per_player', 'per_team' ), true ) ) {
+			return false;
+		}
+		if ( 'golden_ticket_days' === $key && ( ! is_int( $value ) || $value < 1 || $value > 60 ) ) {
 			return false;
 		}
 		if ( 'auto_advance' === $key && ! is_bool( $value ) ) {

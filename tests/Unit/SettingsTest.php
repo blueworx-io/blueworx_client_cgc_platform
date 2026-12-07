@@ -40,6 +40,18 @@ final class SettingsTest extends TestCase {
 		$this->assertFalse( Settings::get( 'auto_advance' ) );
 	}
 
+	public function test_the_finals_settings_have_defaults_and_refuse_bad_values(): void {
+		$this->assertSame( 1, Settings::get( 'second_chance_penalty' ) );
+		$this->assertSame( 'per_player', Settings::get( 'second_chance_penalty_scope' ) );
+		$this->assertSame( 7, Settings::get( 'golden_ticket_days' ) );
+		$this->assertTrue( Settings::set( 'second_chance_penalty_scope', 'per_team' ) );
+		$this->assertFalse( Settings::set( 'second_chance_penalty_scope', 'everyone' ) );
+		$this->assertTrue( Settings::set( 'golden_ticket_days', 10 ) );
+		$this->assertFalse( Settings::set( 'golden_ticket_days', 0 ) );
+		$this->assertFalse( Settings::set( 'golden_ticket_days', '7' ) );
+		$this->assertSame( 10, Settings::get( 'golden_ticket_days' ) );
+	}
+
 	public function test_unknown_keys_are_rejected(): void {
 		$this->assertFalse( Settings::set( 'nope', 1 ) );
 		$this->assertSame( 'fallback', Settings::get( 'nope', 'fallback' ) );

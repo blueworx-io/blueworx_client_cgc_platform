@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0
+
+- M7 Finals and Golden Ticket. New screens CGC > Finals and CGC > Golden Tickets.
+- Qualification: when the last Main match and the last 2nd Chance match of a group are played, the two winners are sent on by the group's region. A UK or Europe group enters its Main winner and its 2nd Chance winner in that region's Regional Final (made automatically, with its venue and date); a Rest of World group gets a Group Final with the Main winner at home against the 2nd Chance winner (28 Sep to 20 Oct on the 2026 grid, moved on a year for 2027), and its winner is entered in the Grand Final. Each team's route (main, second_chance, golden_ticket, group_final) is stored on the team when it qualifies. It is safe to run again, and the Finals screen has a "Work out again" button. If a result is changed by hand the entries follow, unless scores are already in.
+- Regional Final: one round of four-ball Stableford (a team scores its better player's points on each hole, worked out from each player's gross scores and strokes). A 2nd Chance team plays one stroke fewer (a new setting says whether it is every player or once per team; default every player). Ties: points, then the last 9, 6, 3 and 1 holes, then the lower combined index, then a random draw whose seed is stored and written to the audit log when the event is closed. The top places go to the Grand Final: how many is a setting per region (default 2).
+- Grand Final: three rounds, each with its own format setting (default four-ball Stableford; a matchplay final for the top two is the other choice), one combined leaderboard, no penalty.
+- Golden Tickets: four tickets drawn from UK, Ireland and Europe teams that paid before the cut-off (23:59 on 8 April of the season, editable until the draw), from a stored seed that repeats the draw exactly. The organiser assigns each ticket's Regional Final; the team has 7 days (setting) to answer; an unanswered or declined ticket is reassigned to the next team in the stored draw order. A team that qualifies by playing keeps its playing route; its ticket stays as the backup and is not passed down.
+- New tables final_events, final_rounds, final_entries, final_scores; new columns regions.grand_final_places, golden_ticket_draws.order_json and golden_tickets.event_id, offered_at, responded_at, replaces_id (CGC_DB_VERSION 11). New settings second_chance_penalty_scope and golden_ticket_days.
+- Plugin version 0.8.0.
+
 ## 0.7.5
 
 - No change to how the plugin works. This release exists to check that the CGC site finds and installs new versions by itself.
