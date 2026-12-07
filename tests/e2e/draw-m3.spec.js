@@ -39,8 +39,8 @@ async function groupIds( page ) {
 }
 
 test.beforeAll( async ( { browser, baseURL } ) => {
-	// Tall, so a group far down the page is on screen while a team is dragged to it.
-	const context = await browser.newContext( { baseURL, viewport: { width: 1280, height: 2600 } } );
+	// Tall, so a group far down the page (below the 64-team South West group, which comes first now that groups follow the regions) is on screen while a team is dragged to it.
+	const context = await browser.newContext( { baseURL, viewport: { width: 1280, height: 8200 } } );
 	S.page = await context.newPage();
 	await loginAsAdmin( S.page );
 } );
@@ -70,19 +70,21 @@ test( 'build groups: 64 UK teams make one South West group, and the others go to
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Built 3 groups from 72 teams' );
 	await noPhpProblems( S.page );
 
+	// The 64-team South West card comes first and takes a moment to draw: wait for all three cards.
+	await expect( S.page.locator( '[data-group-card]' ) ).toHaveCount( 3 );
 	S.groups = await groupIds( S.page );
-	expect( Object.keys( S.groups ).sort() ).toEqual( [ 'Australia 1', 'Europe 1', 'South West 1' ] );
+	expect( Object.keys( S.groups ).sort() ).toEqual( [ 'Europe 1', 'Rest of World 1', 'South West 1' ] );
 	await expect( S.page.locator( '[data-summary=groups]' ) ).toHaveText( '3' );
 	await expect( S.page.locator( '[data-summary=unassigned]' ) ).toHaveText( '0' );
 	await expect( S.page.locator( `[data-group-card="${ S.groups[ 'South West 1' ] }"] [data-cgc-team]` ) ).toHaveCount( 64 );
 	// Three and five teams are not powers of two: the screen warns about the byes.
 	await expect( S.page.locator( `[data-group-card="${ S.groups[ 'Europe 1' ] }"] [data-cgc-warning=byes]` ) ).toContainText( '1 bye' );
-	await expect( S.page.locator( `[data-group-card="${ S.groups[ 'Australia 1' ] }"] [data-cgc-warning=byes]` ) ).toContainText( '3 byes' );
+	await expect( S.page.locator( `[data-group-card="${ S.groups[ 'Rest of World 1' ] }"] [data-cgc-warning=byes]` ) ).toContainText( '3 byes' );
 	await expect( S.page.locator( `[data-group-card="${ S.groups[ 'South West 1' ] }"] [data-cgc-warning]` ) ).toHaveCount( 0 );
 	// Each card says where its winners go next.
 	await expect( S.page.locator( `[data-group-card="${ S.groups[ 'South West 1' ] }"] [data-cgc-venue]` ) ).toContainText( 'Celtic Manor, 30 Sep 2027' );
 	await expect( S.page.locator( `[data-group-card="${ S.groups[ 'Europe 1' ] }"] [data-cgc-venue]` ) ).toContainText( 'not assigned yet' );
-	await expect( S.page.locator( `[data-group-card="${ S.groups[ 'Australia 1' ] }"] [data-cgc-venue]` ) ).toContainText( 'No Regional Final' );
+	await expect( S.page.locator( `[data-group-card="${ S.groups[ 'Rest of World 1' ] }"] [data-cgc-venue]` ) ).toContainText( 'No Regional Final' );
 } );
 
 test( 'drag a team to another group: the move is saved and audited', async () => {
@@ -91,18 +93,18 @@ test( 'drag a team to another group: the move is saved and audited', async () =>
 	const teamId = await row.getAttribute( 'data-cgc-team' );
 	const name = ( await row.locator( '.bw-table__primary' ).innerText() ).trim();
 
-	await dragTo( S.page, row.locator( '.bw-table__primary' ), S.page.locator( `[data-group-card="${ S.groups[ 'Australia 1' ] }"] [data-cgc-group]` ) );
+	await dragTo( S.page, row.locator( '.bw-table__primary' ), S.page.locator( `[data-group-card="${ S.groups[ 'Rest of World 1' ] }"] [data-cgc-group]` ) );
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Team moved' );
 	await noPhpProblems( S.page );
 
-	await expect( S.page.locator( `[data-group-card="${ S.groups[ 'Australia 1' ] }"] [data-cgc-team="${ teamId }"]` ) ).toHaveCount( 1 );
+	await expect( S.page.locator( `[data-group-card="${ S.groups[ 'Rest of World 1' ] }"] [data-cgc-team="${ teamId }"]` ) ).toHaveCount( 1 );
 	await expect( S.page.locator( `[data-group-card="${ S.groups[ 'Europe 1' ] }"] [data-cgc-team]` ) ).toHaveCount( 2 );
 	const moved = await probe( S.page, 'team_group', { name } );
-	expect( String( moved.group_id ) ).toBe( S.groups[ 'Australia 1' ] );
+	expect( String( moved.group_id ) ).toBe( S.groups[ 'Rest of World 1' ] );
 	expect( moved.moves ).toBe( 1 );
 
 	// The "Move to" drop-down does the same without dragging: move the team back.
-	const back = S.page.locator( `[data-group-card="${ S.groups[ 'Australia 1' ] }"] [data-cgc-team="${ teamId }"]` );
+	const back = S.page.locator( `[data-group-card="${ S.groups[ 'Rest of World 1' ] }"] [data-cgc-team="${ teamId }"]` );
 	await back.locator( 'select[name=to_group]' ).selectOption( S.groups[ 'Europe 1' ] );
 	await back.locator( 'button[type=submit]' ).click();
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Team moved' );
@@ -247,6 +249,8 @@ test( 'teams that are in no group can form a new group after a draw is published
 	await noPhpProblems( S.page );
 
 	await expect( S.page.locator( '[data-summary=unassigned]' ) ).toHaveText( '0' );
+	// The cards below the 64-team group take a moment to draw.
+	await expect( S.page.locator( '[data-group-card] .bw-card__title', { hasText: 'South West 2' } ) ).toBeVisible();
 	const groups = await groupIds( S.page );
 	expect( Object.keys( groups ) ).toContain( 'South West 2' );
 	await expect( S.page.locator( `[data-group-card="${ groups[ 'South West 2' ] }"] [data-cgc-team]` ) ).toHaveCount( 2 );
@@ -273,10 +277,10 @@ test( 'when a team withdraws from a published draw, its opponent wins by walkove
 	await expect( S.page.locator( '[data-cgc-result]' ).first() ).toContainText( 'Walkover:' );
 } );
 
-test( 'byes go to seeds 1 to b, and the default bye policy will not publish an uneven group', async () => {
-	// Europe 1 has 3 teams: one bye, to seed 1.
+test( 'byes go to seeds 1 to b, and a group smaller than 64 is published as it is, with byes', async () => {
+	// Europe 1 has 3 teams: one bye, to seed 1. It is never topped up to 16, 32 or 64.
 	await S.page.goto( `/wp-admin/admin.php?page=cgc-draw&group=${ S.groups[ 'Europe 1' ] }` );
-	await expect( S.page.locator( '[data-cgc-warning=not_exact]' ) ).toBeVisible();
+	await expect( S.page.locator( '[data-cgc-warning=not_exact]' ) ).toHaveCount( 0 );
 	await S.page.selectOption( '#cgc-method', 'combined_index' );
 	await S.page.click( '[data-cgc-preview]' );
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Draft draw made: 4 fixtures' );
@@ -284,13 +288,6 @@ test( 'byes go to seeds 1 to b, and the default bye policy will not publish an u
 	expect( state.bye_seeds ).toEqual( [ 1 ] );
 	expect( state.counts ).toEqual( { main: '3', second_chance: '1' } );
 
-	await S.page.click( '[data-cgc-publish]' );
-	await expect( S.page.locator( '.bw-notice--danger' ) ).toContainText( 'cannot be published' );
-	expect( ( await probe( S.page, 'group', { id: S.groups[ 'Europe 1' ] } ) ).group.draw_published_at ).toBeNull();
-
-	// Another policy accepts the byes.
-	await S.page.selectOption( '#cgc-policy', 'r1_losers_only' );
-	await S.page.click( '[data-cgc-preview]' );
 	await expect( S.page.locator( '[data-cgc-warning=guarantee]' ) ).toContainText( 'Two-match guarantee not met' );
 	await S.page.click( '[data-cgc-publish]' );
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Draw published' );
@@ -299,7 +296,7 @@ test( 'byes go to seeds 1 to b, and the default bye policy will not publish an u
 } );
 
 test( 'manual seeding keeps the organiser order', async () => {
-	await S.page.goto( `/wp-admin/admin.php?page=cgc-draw&group=${ S.groups[ 'Australia 1' ] }` );
+	await S.page.goto( `/wp-admin/admin.php?page=cgc-draw&group=${ S.groups[ 'Rest of World 1' ] }` );
 	await S.page.selectOption( '#cgc-method', 'manual' );
 	await S.page.selectOption( '#cgc-policy', 'late_entry' );
 	await S.page.locator( 'summary:has-text("Manual seeds")' ).click();
@@ -310,7 +307,7 @@ test( 'manual seeding keeps the organiser order', async () => {
 	}
 	await S.page.click( '[data-cgc-preview]' );
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Draft draw made' );
-	const state = await probe( S.page, 'group', { id: S.groups[ 'Australia 1' ] } );
+	const state = await probe( S.page, 'group', { id: S.groups[ 'Rest of World 1' ] } );
 	expect( state.group.seeding_method ).toBe( 'manual' );
 	expect( state.bye_seeds ).toEqual( [ 1, 2, 3 ] );
 	await expect( S.page.locator( '[data-cgc-warning=overflow]' ) ).toBeVisible();
@@ -318,9 +315,9 @@ test( 'manual seeding keeps the organiser order', async () => {
 } );
 
 test( 'the bye warnings describe the draw that will be published, and a changed group is flagged', async () => {
-	// Australia 1 was drawn for 5 teams (3 byes). A team leaves without anyone running the draw again.
-	await probe( S.page, 'withdraw_first', { id: S.groups[ 'Australia 1' ], status: 'draft', raw: '1' } );
-	await S.page.goto( `/wp-admin/admin.php?page=cgc-draw&group=${ S.groups[ 'Australia 1' ] }` );
+	// Rest of World 1 was drawn for 5 teams (3 byes). A team leaves without anyone running the draw again.
+	await probe( S.page, 'withdraw_first', { id: S.groups[ 'Rest of World 1' ], status: 'draft', raw: '1' } );
+	await S.page.goto( `/wp-admin/admin.php?page=cgc-draw&group=${ S.groups[ 'Rest of World 1' ] }` );
 	await noPhpProblems( S.page );
 	await expect( S.page.locator( '[data-summary=teams]' ) ).toHaveText( '4' );
 	await expect( S.page.locator( '[data-summary=byes]' ) ).toHaveText( '3' );
@@ -330,7 +327,7 @@ test( 'the bye warnings describe the draw that will be published, and a changed 
 	// Publishing it is refused until the draw is run again.
 	await S.page.click( '[data-cgc-publish]' );
 	await expect( S.page.locator( '.bw-notice--danger' ) ).toContainText( 'Draw it again before publishing' );
-	expect( ( await probe( S.page, 'group', { id: S.groups[ 'Australia 1' ] } ) ).group.draw_published_at ).toBeNull();
+	expect( ( await probe( S.page, 'group', { id: S.groups[ 'Rest of World 1' ] } ) ).group.draw_published_at ).toBeNull();
 
 	// The team that left is still in the draft: one button settles it without any payment (the draft is removed).
 	await expect( S.page.locator( '[data-cgc-left]' ) ).toContainText( 'still in the draw' );
@@ -338,6 +335,38 @@ test( 'the bye warnings describe the draw that will be published, and a changed 
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'The draw was updated' );
 	await expect( S.page.locator( '[data-summary=status]' ) ).toHaveText( 'Not drawn' );
 	await expect( S.page.locator( '[data-cgc-left]' ) ).toHaveCount( 0 );
+} );
+
+test( 'a team with no region is left out until an organiser sets its region by hand, and a group is never topped up', async () => {
+	await probe( S.page, 'add_teams', { count: '2', noregion: '1' } );
+	await S.page.goto( '/wp-admin/admin.php?page=cgc-groups' );
+	await noPhpProblems( S.page );
+	await expect( S.page.locator( '[data-summary=unassigned]' ) ).toHaveText( '2' );
+	await expect( S.page.locator( '[data-cgc-team-regions]' ) ).toContainText( '2 teams have no region yet' );
+	// How many the published South West group holds now (a team withdrew earlier), to show it is not topped up.
+	const southWest = S.page.locator( `[data-group-card="${ S.groups[ 'South West 1' ] }"] [data-cgc-team]` );
+	const before = await southWest.count();
+	// With no region they cannot form a group.
+	await S.page.click( '[data-cgc-group-unassigned]' );
+	await expect( S.page.locator( '.bw-notice--danger' ) ).toContainText( 'and have a region' );
+
+	// An organiser chooses the region for each team: nothing is worked out from a postcode.
+	for ( let i = 0; i < 2; i++ ) {
+		const row = S.page.locator( '[data-cgc-team-region]:has(option[value="0"][selected])' ).first();
+		await row.locator( 'select[name=region_id]' ).selectOption( { label: 'North West' } );
+		await row.getByRole( 'button', { name: 'Save region' } ).click();
+		await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Region saved' );
+	}
+	await expect( S.page.locator( '[data-cgc-team-regions]' ) ).toContainText( 'Every team has a region' );
+	await S.page.click( '[data-cgc-group-unassigned]' );
+	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Formed 1 new groups from 2 teams' );
+	await expect( S.page.locator( '[data-group-card] .bw-card__title', { hasText: 'North West 1' } ) ).toBeVisible();
+	const groups = await groupIds( S.page );
+	expect( Object.keys( groups ) ).toContain( 'North West 1' );
+	await expect( S.page.locator( `[data-group-card="${ groups[ 'North West 1' ] }"] [data-cgc-team]` ) ).toHaveCount( 2 );
+	// The existing South West group (published) was not topped up.
+	await expect( southWest ).toHaveCount( before );
+	await noPhpProblems( S.page );
 } );
 
 test( 'a signed-out visitor is sent to sign in and cannot build groups', async ( { browser, baseURL } ) => {

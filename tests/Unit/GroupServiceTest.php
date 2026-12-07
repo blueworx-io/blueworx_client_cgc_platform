@@ -43,7 +43,7 @@ final class GroupServiceTest extends TestCase {
 					),
 				)
 			)
-			->when( '/SELECT t\.id, l\.country, l\.city/', null, true );
+			->when( '/SELECT t\.id, t\.region_id/', null, true );
 		$result = GroupService::build( 1 );
 
 		$this->assertInstanceOf( \WP_Error::class, $result );
@@ -109,21 +109,19 @@ final class GroupServiceTest extends TestCase {
 				)
 			)
 			->when( '/SELECT id, name FROM wp_cgc_regions/', $regions )
-			->when( '/SELECT t\.id, l\.country, l\.city/', $teams );
+			->when( '/SELECT t\.id, t\.region_id/', $teams );
 	}
 
 	public function test_teams_not_in_a_group_can_form_a_new_group_after_a_draw_is_published(): void {
 		$this->published_tournament(
 			array(
 				array(
-					'id'      => '21',
-					'country' => 'United Kingdom',
-					'city'    => '',
+					'id'        => '21',
+					'region_id' => '40',
 				),
 				array(
-					'id'      => '22',
-					'country' => 'United Kingdom',
-					'city'    => '',
+					'id'        => '22',
+					'region_id' => '40',
 				),
 			)
 		);
@@ -146,9 +144,8 @@ final class GroupServiceTest extends TestCase {
 		$this->published_tournament(
 			array(
 				array(
-					'id'      => '21',
-					'country' => 'United Kingdom',
-					'city'    => '',
+					'id'        => '21',
+					'region_id' => '40',
 				),
 			)
 		);

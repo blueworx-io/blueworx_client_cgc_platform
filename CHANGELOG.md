@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.2
+
+- Group-builder tests fixed: they wait for every group card to appear, expect the error message the screen actually shows, and check the published group is not topped up against its own size.
+
+## 0.8.0
+
+- Rework to match Seb's answers (Demo Build Brief section 10). Handicaps (M1): CGC now works the playing handicap out in this order: the WHS index, then the tier allowance applied to the index, then the course handicap from the tee played on the day, then the lowest playing handicap in the match comes off (.5 still rounds up). The old way (allowance on the course handicap) is still a profile setting. A pro's playing handicap is now a setting, default +2 (it was 0), and the 2nd Chance penalty is a setting (default one stroke per player). Both are settings in `cgc_settings` (`pro_playing_handicap`, `second_chance_penalty`). Registration (M2): a player needs a WHS handicap with at least 3 rounds in the last 12 months to enter (an organiser can no longer approve a player without one); an index over 28 is capped at 28 automatically and the player is told in a note on the profile and when saving it; the entry fee per team is a setting (`entry_fee_pence`, default 15000 = £150) used for the charge and the portal; the captain can hand the captaincy to another team member (portal), and an organiser can do it too (CGC > Registrations), both audited as `team.captain_change`. Groups and draw (M3): an organiser sets each team's region by hand (CGC > Groups > Team regions, audited as `team.region`; new column `teams.region_id`, CGC_DB_VERSION 11); the automatic country and "UK teams in turn" region mapping is removed, and teams with no region are left out of the build. Groups are cut into groups of at most 64 per region, the last one smaller; a smaller group is never topped up, plays with byes and can be published under any bye policy (2 to 64 teams); a full group takes no more teams. The random draw keeps teams in the same city or country together in Round 1 where possible and the seed is stored as before. Results (M5): both teams confirm a result (sending the scorecard confirms it for the sender; the other team confirms, or it is confirmed automatically after 48 hours), and the result screen shows who has confirmed. The 24 hour dispute SLA and the 48 hour appeal are gone: the team raises the dispute in the app, an organiser decides with a reason, and the decision is final; a placeholder link to "CGC support's dispute process" (filter `cgc_dispute_process_url`) is shown. The CGC scorecard is the scoring route; "Simulate Wedge result" stays as a demo-only option.
+
 ## 0.7.5
 
 - No change to how the plugin works. This release exists to check that the CGC site finds and installs new versions by itself.

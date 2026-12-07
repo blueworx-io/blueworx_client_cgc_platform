@@ -68,10 +68,11 @@ final class ChampionshipSetupTest extends TestCase {
 		$this->assertFalse( ChampionshipSetup::ensure( 1 ) );
 	}
 
-	public function test_a_failed_location_lookup_makes_the_setup_fail_so_it_is_tried_again(): void {
-		$this->db->when( '/FROM wp_cgc_locations/', null, true );
+	public function test_the_setup_never_maps_a_location_to_a_region(): void {
+		ChampionshipSetup::ensure( 1 );
 
-		$this->assertFalse( ChampionshipSetup::ensure( 1 ) );
+		$this->assertSame( array(), $this->db->matching( '/wp_cgc_locations/' ), 'Regions are set by an organiser for each team, never worked out from a country.' );
+		$this->assertSame( array(), array_filter( $this->db->updates, static fn( array $u ): bool => 'wp_cgc_locations' === $u[0] ) );
 	}
 
 	public function test_a_saved_venue_is_reused_when_linking_it_failed_on_an_earlier_try(): void {

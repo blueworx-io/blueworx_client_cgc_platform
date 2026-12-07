@@ -45,8 +45,8 @@ test( 'courses, tees and handicap snapshots save, validate and read back on a re
 	// The database allows one snapshot per player per match.
 	expect( out.duplicate_blocked ).toBe( true );
 
-	// The stored snapshots hold the worked-example strokes (the tee was read before it was changed).
-	expect( out.stored_strokes ).toEqual( [ 0, 7, 15, 20 ] );
+	// The stored snapshots hold the worked-example strokes in CGC's order (allowance on the index, then the tee; the tee was read before it was changed).
+	expect( out.stored_strokes ).toEqual( [ 0, 7, 15, 19 ] );
 
 	// Deleting a course takes its tees and holes with it.
 	expect( out.course_deleted ).toBe( true );

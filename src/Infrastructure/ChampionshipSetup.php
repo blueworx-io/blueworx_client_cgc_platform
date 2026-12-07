@@ -179,7 +179,7 @@ final class ChampionshipSetup {
 			$stage_ids[ $stage['type'] ] = $id;
 		}
 
-		$region_ids = array();
+		// Regions are not worked out from a country or a postcode: an organiser sets each team's region by hand.
 		foreach ( ChampionshipTemplate::regions() as $region ) {
 			if ( ! $renew() ) {
 				return false;
@@ -188,10 +188,9 @@ final class ChampionshipSetup {
 			if ( 0 === $id ) {
 				return false;
 			}
-			$region_ids[ $region['kind'] . ':' . $region['code'] ] = $id;
 		}
 
-		return $renew() && self::map_locations( $tournament_id, $region_ids, $tenant_id );
+		return $renew();
 	}
 
 	/**
@@ -380,49 +379,6 @@ final class ChampionshipSetup {
 			)
 		);
 		return false === $ok ? 0 : (int) $wpdb->insert_id;
-	}
-
-	/**
-	 * Points each non-UK location at its region. UK locations stay unset: the group builder spreads
-	 * UK teams over the four UK regions.
-	 *
-	 * @param int               $tournament_id Tournament id.
-	 * @param array<string,int> $region_ids    Region id by "kind:code".
-	 * @param int               $tenant_id     Tenant.
-	 */
-	private static function map_locations( int $tournament_id, array $region_ids, int $tenant_id ): bool {
-		global $wpdb;
-
-		$table = Schema::table( 'locations' );
-		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT id, country FROM {$table} WHERE tournament_id = %d AND tenant_id = %d AND region_id IS NULL", $tournament_id, $tenant_id ), ARRAY_A );
-		if ( ! is_array( $rows ) || Db::last_query_failed() ) {
-			return false; // Not an empty list: the install tries again.
-		}
-		foreach ( $rows as $row ) {
-			$kind = ChampionshipTemplate::kind_for_country( (string) $row['country'] );
-			if ( ChampionshipTemplate::KIND_UK === $kind ) {
-				continue;
-			}
-			$region_id = $region_ids[ $kind . ':' . ( ChampionshipTemplate::KIND_EUROPE === $kind ? 'EU' : 'ROW' ) ] ?? 0;
-			if ( 0 === $region_id ) {
-				continue;
-			}
-			$done = $wpdb->update(
-				$table,
-				array(
-					'region_id'  => $region_id,
-					'updated_at' => Clock::mysql(),
-				),
-				array(
-					'id'        => (int) $row['id'],
-					'tenant_id' => $tenant_id,
-				)
-			);
-			if ( false === $done ) {
-				return false;
-			}
-		}
-		return true;
 	}
 
 	/**

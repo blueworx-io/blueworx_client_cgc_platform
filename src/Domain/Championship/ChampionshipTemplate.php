@@ -129,9 +129,9 @@ final class ChampionshipTemplate {
 				'to'     => '2026-09-27',
 				'rule'   => array(
 					'uk_europe' => array(
-						'main_winner'           => 'regional_final',
-						'second_chance_winner'  => 'regional_final',
-						'second_chance_penalty' => 1,
+						// The 2nd Chance penalty (one stroke per player) is the "second_chance_penalty" setting, not part of the template.
+						'main_winner'          => 'regional_final',
+						'second_chance_winner' => 'regional_final',
 					),
 					'row'       => array(
 						'main_winner'          => 'group_final',

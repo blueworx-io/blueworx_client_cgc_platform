@@ -25,13 +25,6 @@ final class BracketEngine {
 
 	public const MAX_SIZE = 64;
 
-	/**
-	 * The group sizes the default bye policy publishes (BUILD_BRIEF section 6).
-	 *
-	 * @var array<int, int>
-	 */
-	public const EXACT_SIZES = array( 64, 32, 16 );
-
 	public const POLICY_EXACT_SIZE = 'exact_size';
 	public const POLICY_LATE_ENTRY = 'late_entry';
 	public const POLICY_R1_ONLY    = 'r1_losers_only';
@@ -281,16 +274,18 @@ final class BracketEngine {
 	/**
 	 * Puts teams in seed order. Returns team ids, the first being seed 1.
 	 *
-	 * @param list<array{id: int, combined_index: float|null}> $teams  Teams of the group.
-	 * @param string                                           $method random, combined_index or manual.
-	 * @param string                                           $seed   Seed text (random method).
-	 * @param array<int, int>                                  $manual Team ids in the organiser's order (manual method).
+	 * @param list<array{id: int, combined_index: float|null, place?: string}> $teams Teams of the group. "place" is "country|city" (random method: teams near each other are drawn together).
+	 * @param string                                                           $method random, combined_index or manual.
+	 * @param string                                                           $seed   Seed text (random method).
+	 * @param array<int, int>                                                  $manual Team ids in the organiser's order (manual method).
 	 * @return list<int>
 	 */
 	public static function order_teams( array $teams, string $method, string $seed, array $manual = array() ): array {
-		$by_id = array();
+		$by_id  = array();
+		$places = array();
 		foreach ( $teams as $team ) {
-			$by_id[ $team['id'] ] = $team['combined_index'];
+			$by_id[ $team['id'] ]  = $team['combined_index'];
+			$places[ $team['id'] ] = (string) ( $team['place'] ?? '' );
 		}
 		$ids = array_keys( $by_id );
 		sort( $ids );
@@ -321,7 +316,77 @@ final class BracketEngine {
 			}
 			return $ordered;
 		}
-		return ( new SeededRandom( $seed . ':shuffle' ) )->shuffle( $ids );
+		$shuffled = ( new SeededRandom( $seed . ':shuffle' ) )->shuffle( $ids );
+		return self::keep_near_together( $shuffled, $places );
+	}
+
+	/**
+	 * Makes a random draw geographical: the seeds are drawn at random, then each Round 1 match is given the team that
+	 * is nearest to its first team, so teams near each other meet first where possible. The same seed always gives the
+	 * same draw. Teams with no known place are left where the shuffle put them.
+	 *
+	 * Seeds that have a bye are filled first, from the shuffle. Then each Round 1 match takes the next unplaced team
+	 * (in shuffle order) and the closest unplaced team to it: the same city, then the same country, then anyone.
+	 *
+	 * @param array<int, int>    $shuffled Team ids in random order.
+	 * @param array<int, string> $places   "country|city" by team id. Empty text means unknown.
+	 * @return list<int> Team ids by seed.
+	 */
+	private static function keep_near_together( array $shuffled, array $places ): array {
+		$n = count( $shuffled );
+		if ( $n < 4 || array() === array_filter( $places, static fn( string $place ): bool => '' !== $place ) ) {
+			return $shuffled;
+		}
+		$p     = self::next_pow2( $n );
+		$order = self::seed_order( $p );
+		$slots = array(); // Seed number => team id.
+		$pool  = $shuffled;
+
+		// Seeds 1 to b skip Round 1: they are filled from the shuffle.
+		for ( $seed = 1; $seed <= $p - $n; $seed++ ) {
+			$slots[ $seed ] = array_shift( $pool );
+		}
+		// Round 1 matches: consecutive pairs of the seed order, both seeds real teams.
+		for ( $i = 0; $i + 1 < $p; $i += 2 ) {
+			$a = $order[ $i ];
+			$b = $order[ $i + 1 ];
+			if ( $a > $n || $b > $n || isset( $slots[ $a ] ) || isset( $slots[ $b ] ) ) {
+				continue;
+			}
+			$first         = array_shift( $pool );
+			$slots[ $a ]   = $first;
+			$best          = 0;
+			$best_distance = PHP_INT_MAX;
+			foreach ( $pool as $position => $candidate ) {
+				$distance = self::distance( $places[ $first ] ?? '', $places[ $candidate ] ?? '' );
+				if ( $distance < $best_distance ) {
+					$best          = $position;
+					$best_distance = $distance;
+				}
+			}
+			$slots[ $b ] = $pool[ $best ];
+			array_splice( $pool, $best, 1 );
+		}
+		ksort( $slots );
+		return array_values( $slots );
+	}
+
+	/**
+	 * How far apart two places are: 0 for the same city, 1 for the same country, 2 otherwise (or when either is unknown).
+	 *
+	 * @param string $a "country|city".
+	 * @param string $b "country|city".
+	 */
+	private static function distance( string $a, string $b ): int {
+		if ( '' === $a || '' === $b ) {
+			return 2;
+		}
+		if ( $a === $b ) {
+			return 0;
+		}
+		$country_a = explode( '|', $a )[0];
+		$country_b = explode( '|', $b )[0];
+		return $country_a === $country_b ? 1 : 2;
 	}
 
 	/**
@@ -371,22 +436,12 @@ final class BracketEngine {
 		}
 		$byes = self::sizes( $n )['byes'];
 		if ( 0 === $byes ) {
-			// A full bracket of 2, 4 or 8 is not one of the sizes the default policy publishes.
-			return self::POLICY_EXACT_SIZE === $policy && ! in_array( $n, self::EXACT_SIZES, true )
-				? array(
-					array(
-						'code'     => 'not_exact',
-						'byes'     => 0,
-						'reserved' => 0,
-					),
-				)
-				: array();
+			return array();
 		}
 		$reserved = intdiv( $byes, 2 );
 		$second   = match ( $policy ) {
 			self::POLICY_LATE_ENTRY => 'overflow',
-			self::POLICY_R1_ONLY => 'guarantee',
-			default => 'not_exact',
+			default => 'guarantee',
 		};
 		return array(
 			array(
@@ -403,36 +458,42 @@ final class BracketEngine {
 	}
 
 	/**
-	 * Whether a group of this size can be published under a bye policy. The default policy
-	 * publishes only groups of 64, 32 or 16; the other two accept byes.
+	 * Whether a group of this size can be published: 2 to 64 teams, under any bye policy. A group smaller than 64 is
+	 * never topped up: it plays with byes (CGC, Demo Build Brief section 10).
 	 *
 	 * @param int    $n      Number of teams.
-	 * @param string $policy Bye policy.
+	 * @param string $policy Bye policy (not used: every policy publishes every size from 2 to 64).
 	 */
 	public static function can_publish( int $n, string $policy ): bool {
-		if ( $n < 2 || $n > self::MAX_SIZE ) {
-			return false;
-		}
-		return in_array( $n, self::EXACT_SIZES, true ) || self::POLICY_EXACT_SIZE !== $policy;
+		unset( $policy );
+		return $n >= 2 && $n <= self::MAX_SIZE;
 	}
 
 	/**
-	 * Cuts a pool of teams into groups the default bye policy can publish: 64s first, then 32 and 16. Fewer than 16 teams, or any other rest of two or more, is one group that needs a decision. A single team left over is never merged into a full group, as that would break a group of 64, 32 or 16: it stays unassigned until more teams arrive (see GroupService::build_unassigned()). A pool of one team makes no group.
+	 * Cuts a region's teams into groups: full groups of 64, then one smaller group with the rest. A group smaller than
+	 * 64 is never filled up with teams from elsewhere, and none is over 64; the smaller group plays with byes. Only when
+	 * the rest is a single team (which cannot play on its own) is the last full group shared with it, so 65 teams make
+	 * groups of 33 and 32. A region with one team makes no group: the team stays unassigned until another joins.
 	 *
-	 * @param int $teams Teams in the pool.
+	 * @param int $teams Teams in the region.
 	 * @return array<int, int> Group sizes, largest first.
 	 */
 	public static function group_sizes( int $teams ): array {
+		if ( $teams < 2 ) {
+			return array();
+		}
 		$sizes = array();
-		foreach ( self::EXACT_SIZES as $size ) {
-			while ( $teams >= $size ) {
-				$sizes[] = $size;
-				$teams  -= $size;
-			}
+		while ( $teams > self::MAX_SIZE ) {
+			$sizes[] = self::MAX_SIZE;
+			$teams  -= self::MAX_SIZE;
 		}
-		if ( $teams > 1 ) {
-			$sizes[] = $teams;
+		if ( 1 === $teams && array() !== $sizes ) {
+			// A lone team cannot play: share the last full group with it.
+			array_pop( $sizes );
+			$sizes[] = intdiv( self::MAX_SIZE + 2, 2 );
+			$teams   = intdiv( self::MAX_SIZE + 1, 2 );
 		}
+		$sizes[] = $teams;
 		return $sizes;
 	}
 

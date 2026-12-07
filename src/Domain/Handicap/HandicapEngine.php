@@ -237,9 +237,10 @@ final class HandicapEngine {
 			$on_diff = true;
 		}
 
-		if ( $player->is_pro && HandicapProfile::PRO_PH_ZERO === $profile->pro_handling ) {
-			$base   = 0;
-			$ph_raw = 0.0;
+		if ( $player->is_pro && HandicapProfile::PRO_PH_FIXED === $profile->pro_handling ) {
+			// A pro plays off a set playing handicap (+2 by default, held as -2), whatever the index says.
+			$base   = $profile->pro_playing_handicap;
+			$ph_raw = (float) $profile->pro_playing_handicap;
 		}
 
 		return array(
