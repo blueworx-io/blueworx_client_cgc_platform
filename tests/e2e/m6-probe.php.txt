@@ -42,7 +42,7 @@ add_action(
 		$dump = static function ( $gid ) use ( $wpdb, $p, $ids, $in ) {
 			$rows    = (array) $wpdb->get_results( $wpdb->prepare( "SELECT id, code, bracket, round_no, slot, status, team_a_id, team_b_id, home_team_id, winner_team_id, loser_team_id, result_method, advance_state, next_match_id, next_slot, loser_next_match_id, loser_next_slot, completed_at FROM {$p}matches WHERE group_id = %d ORDER BY id ASC", $gid ), ARRAY_A );
 			$matches = $ids( $wpdb->prepare( "SELECT id FROM {$p}matches WHERE group_id = %d", $gid ) );
-			$events  = (array) $wpdb->get_results( "SELECT match_id, kind, payload_json FROM {$p}match_events WHERE match_id IN (" . $in( $matches ) . ") AND kind IN ( 'home_set', 'override_flag', 'advance_held', 'overflow_decided' ) ORDER BY id ASC", ARRAY_A );
+			$events  = (array) $wpdb->get_results( "SELECT match_id, kind, payload_json FROM {$p}match_events WHERE match_id IN (" . $in( $matches ) . ") AND kind IN ( 'home_set', 'override_flag', 'advance_held', 'overflow_decided', 'walkover_reopened' ) ORDER BY id ASC", ARRAY_A );
 			$teams   = (array) $wpdb->get_results( $wpdb->prepare( "SELECT id, name, status, seed FROM {$p}teams WHERE group_id = %d ORDER BY seed ASC", $gid ), ARRAY_A );
 			return array(
 				'group'   => $gid,
@@ -170,6 +170,15 @@ add_action(
 			$out = array( 'auto_advance' => Settings::get( 'auto_advance' ) );
 		} elseif ( 'misses' === $mode ) {
 			$out = array( 'misses' => ProgressionService::guarantee_misses() );
+		} elseif ( 'setting_audit' === $mode ) {
+			// Audit rows of the auto-advance setting written after a given row id (the audit log is never deleted from).
+			$out = array(
+				'last' => (int) $wpdb->get_var( "SELECT COALESCE( MAX(id), 0 ) FROM {$p}audit_log" ),
+				'rows' => (array) $wpdb->get_results(
+					$wpdb->prepare( "SELECT id, action, entity_type, reason, before_json, after_json FROM {$p}audit_log WHERE action = 'settings.auto_advance' AND id > %d ORDER BY id ASC", (int) $get( 'after', '0' ) ),
+					ARRAY_A
+				),
+			);
 		} elseif ( 'audit' === $mode ) {
 			$out = array(
 				'rows' => (array) $wpdb->get_results(

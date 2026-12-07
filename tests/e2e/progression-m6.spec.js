@@ -305,6 +305,80 @@ test( 'an override re-cascades unplayed matches, keeps an audit trail, and flags
 	await expect( S.admin.locator( '[data-flag="' + r2m1.id + '"]' ) ).toHaveCount( 0 );
 } );
 
+test( 'an override moves the new winner through the automatic walkovers the old winner had and takes the old winner out', async () => {
+	const t = await seed( 'aw', 8, 'exact_size' );
+	const r1 = round( t, 'main', 1 );
+	const m = r1[ 0 ];
+	const r2a = byId( t, m.next_match_id );
+	const final = byId( t, r2a.next_match_id );
+	const sibling = r1.find( ( x ) => +x.next_match_id === +r2a.id && +x.id !== +m.id );
+	const r2b = round( t, 'main', 2 ).find( ( x ) => +x.id !== +r2a.id );
+	const old = +m.team_a_id;
+	const neu = +m.team_b_id;
+	// The other three Round 1 matches end as double forfeits, so neither the Round 2 match nor the final can ever get a second team.
+	for ( const x of r1.filter( ( y ) => +y.id !== +m.id ) ) {
+		expect( ( await finish( x.id, 0, '', 'double_forfeit' ) ).error ).toBeUndefined();
+	}
+	let s = await state( t.group );
+	expect( byId( s, r2b.id ).result_method ).toBe( 'double_forfeit' );
+	expect( byId( s, sibling.id ).result_method ).toBe( 'double_forfeit' );
+	// The old winner walks over in Round 2 and again in the final.
+	await finish( m.id, old, '2027-05-10 10:00:00' );
+	s = await state( t.group );
+	for ( const id of [ r2a.id, final.id ] ) {
+		expect( byId( s, id ).status ).toBe( 'completed' );
+		expect( byId( s, id ).result_method ).toBe( 'walkover' );
+		expect( +byId( s, id ).winner_team_id ).toBe( old );
+	}
+
+	const ov = await probe( 'override', { match: String( m.id ), method: 'admin_decision', winner: String( neu ), reason: 'Scorecard re-checked: the other team won' } );
+	expect( ov.error ).toBeUndefined();
+	expect( ov.flagged ).toEqual( [] );
+	s = await state( t.group );
+	// Nobody played those walkovers: the new winner gets them, and the old winner is no longer in either match.
+	for ( const id of [ r2a.id, final.id ] ) {
+		const x = byId( s, id );
+		expect( x.status ).toBe( 'completed' );
+		expect( x.result_method ).toBe( 'walkover' );
+		expect( +x.winner_team_id ).toBe( neu );
+		expect( teamIn( x ) ).toEqual( [ neu ] );
+		expect( events( s, id, 'walkover_reopened' ) ).toHaveLength( 1 );
+		expect( events( s, id, 'override_flag' ) ).toHaveLength( 0 );
+	}
+	// The old winner lost a played match, so it drops to the 2nd Chance Bracket.
+	expect( round( s, 'second_chance', 1 ).flatMap( teamIn ) ).toContain( old );
+	expect( round( s, 'second_chance', 1 ).flatMap( teamIn ) ).not.toContain( neu );
+	const audit = await probe( 'audit', { match: String( m.id ) } );
+	// The old loser had walked over in the 2nd Chance Bracket the same way, so those matches are reopened too.
+	expect( JSON.parse( audit.rows[ 0 ].after_json ).reopened_match_ids.map( Number ) ).toEqual( expect.arrayContaining( [ +r2a.id, +final.id ] ) );
+} );
+
+test( 'a walkover between two real teams is a real result: an override flags it and leaves it alone', async () => {
+	const t = await seed( 'rw', 8, 'exact_size' );
+	const r1 = round( t, 'main', 1 );
+	const m = r1[ 0 ];
+	const r2a = byId( t, m.next_match_id );
+	const sibling = r1.find( ( x ) => +x.next_match_id === +r2a.id && +x.id !== +m.id );
+	const old = +m.team_a_id;
+	await finish( m.id, old, '2027-05-10 10:00:00' );
+	await finish( sibling.id, sibling.team_a_id, '2027-05-11 10:00:00' );
+	// The other team missed the scheduling deadline.
+	await finish( r2a.id, old, '', 'walkover' );
+	let s = await state( t.group );
+	expect( +byId( s, r2a.id ).loser_team_id ).toBe( +sibling.team_a_id );
+
+	const ov = await probe( 'override', { match: String( m.id ), method: 'admin_decision', winner: String( m.team_b_id ), reason: 'Scorecard re-checked: the other team won' } );
+	expect( ov.error ).toBeUndefined();
+	expect( ov.flagged ).toEqual( [ +r2a.id ] );
+	s = await state( t.group );
+	const x = byId( s, r2a.id );
+	expect( x.status ).toBe( 'completed' );
+	expect( +x.winner_team_id ).toBe( old );
+	expect( teamIn( x ).sort() ).toEqual( [ old, +sibling.team_a_id ].sort() );
+	expect( events( s, r2a.id, 'override_flag' ) ).toHaveLength( 1 );
+	expect( events( s, r2a.id, 'walkover_reopened' ) ).toHaveLength( 0 );
+} );
+
 test( 'the override drawer sets a winner and method with a reason', async () => {
 	const t = await seed( 'ui', 4, 'exact_size' );
 	const m = round( t, 'main', 1 )[ 0 ];
@@ -357,6 +431,30 @@ test( 'with Auto-advance winners off, a result waits for approval', async () => 
 	expect( round( s, 'main', 2 ).flatMap( teamIn ) ).toContain( +m.team_a_id );
 	expect( round( s, 'second_chance', 1 ).flatMap( teamIn ) ).toContain( +m.team_b_id );
 	await probe( 'setting', { on: '1' } );
+} );
+
+test( 'changing Auto-advance winners writes an audit entry with the value before and after', async () => {
+	await probe( 'setting', { on: '1' } );
+	const start = ( await probe( 'setting_audit' ) ).last;
+	const save = async ( value ) => {
+		await S.admin.goto( '/wp-admin/admin.php?page=cgc-progression' );
+		await S.admin.locator( 'select[name="auto_advance"]' ).selectOption( value );
+		await S.admin.locator( '[data-cgc-setting] button[type="submit"]' ).click();
+		await expect( S.admin.locator( '.bw-notice--success' ) ).toContainText( 'Saved' );
+	};
+	await save( '0' );
+	let rows = ( await probe( 'setting_audit', { after: String( start ) } ) ).rows;
+	expect( rows ).toHaveLength( 1 );
+	expect( rows[ 0 ].entity_type ).toBe( 'settings' );
+	expect( JSON.parse( rows[ 0 ].before_json ) ).toEqual( { auto_advance: true } );
+	expect( JSON.parse( rows[ 0 ].after_json ) ).toEqual( { auto_advance: false } );
+	// Saving the same value again is not a change, so nothing more is written.
+	await save( '0' );
+	expect( ( await probe( 'setting_audit', { after: String( start ) } ) ).rows ).toHaveLength( 1 );
+	await save( '1' );
+	rows = ( await probe( 'setting_audit', { after: String( start ) } ) ).rows;
+	expect( rows ).toHaveLength( 2 );
+	expect( JSON.parse( rows[ 1 ].after_json ) ).toEqual( { auto_advance: true } );
 } );
 
 test( 'disqualifying a team forfeits its matches and the opponent moves on', async () => {
