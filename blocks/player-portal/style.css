@@ -107,3 +107,21 @@
 .cgc-portal__stroke { font-size: 0.8em; opacity: 0.75; }
 .cgc-portal__extra { background: #f6f7f9; }
 .cgc-portal__putt { margin: 1em 0; border: 1px solid #d0d5dd; padding: 0.5em 1em; }
+
+/* Notification bell and list (M8). */
+.cgc-portal__bell { position: relative; display: inline-flex; align-items: center; margin-left: 0.5rem; color: inherit; vertical-align: middle; }
+.cgc-portal__bell-count {
+	position: absolute;
+	top: -0.5rem;
+	right: -0.75rem;
+	min-width: 1.1rem;
+	padding: 0 0.3rem;
+	border-radius: 999px;
+	background: var(--color-primary, #0a0c29);
+	color: #fff;
+	font-size: 0.7rem;
+	line-height: 1.1rem;
+	text-align: center;
+}
+.cgc-portal__notification--unread { border-left: 3px solid var(--color-primary, currentColor); padding-left: 0.5rem; }
+.cgc-portal__notification .cgc-portal__form { display: inline; margin-left: 0.5rem; }

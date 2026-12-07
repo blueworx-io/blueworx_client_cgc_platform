@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.0
+
+- M8 Notifications and announcements. Every notification type now has its own email template in templates/emails/ (a theme can override with cgc/emails/<name>.php): opponent drawn, proposal received, date agreed, dates declined, escalation, deadline reminder, result needs confirming, result overdue, dispute, forfeit, match result, advanced, dropped to 2nd Chance, qualified, Golden Ticket, reserve player requested and decided, and announcements. The winner is now told when it advances, and a first-match loser when it drops to the 2nd Chance Bracket. New CGC > Announcements screen: pick an audience (region, group, bracket, round, unplayed with under 72 hours to the deadline, captains only; the filters combine), see how many people it reaches, send it in-app and by email, and see read receipts (who has read it). New notification bell and list in the player portal, with Mark as read and Mark all as read. In demo mode every email, announcements included, is logged in the Email outbox (which now shows the template) and nothing is sent. New column notifications.announcement_id (CGC_DB_VERSION 12). Qualified, Golden Ticket (7 day reply window, a backup if the team also qualifies by playing) and reserve player notifications are ready to call but their screens are not built yet.
+
 ## 0.8.2
 
 - Group-builder tests fixed: they wait for every group card to appear, expect the error message the screen actually shows, and check the published group is not topped up against its own size.

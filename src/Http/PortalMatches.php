@@ -13,7 +13,6 @@ use CGC\Championship\Clock;
 use CGC\Championship\Infrastructure\ChatService;
 use CGC\Championship\Infrastructure\CourseRepository;
 use CGC\Championship\Infrastructure\MatchRepository;
-use CGC\Championship\Infrastructure\NotificationService;
 use CGC\Championship\Infrastructure\ProposalService;
 use CGC\Championship\Infrastructure\ScheduleService;
 use CGC\Championship\Infrastructure\TeamRepository;
@@ -150,7 +149,6 @@ final class PortalMatches {
 			return;
 		}
 		echo '<div class="cgc-portal__card" id="cgc-matches"><h3>' . esc_html__( 'Your matches', 'cgc' ) . '</h3>';
-		self::notifications();
 		if ( array() === $matches ) {
 			echo '<p class="cgc-portal__help">' . esc_html__( 'Your matches appear here once the draw is published.', 'cgc' ) . '</p>';
 		}
@@ -167,23 +165,6 @@ final class PortalMatches {
 			self::detail( $wanted, (int) $player['id'] );
 		}
 		echo '</div>';
-	}
-
-	/**
-	 * The latest notifications of the signed-in person.
-	 */
-	private static function notifications(): void {
-		$rows = NotificationService::for_user( get_current_user_id(), 5 );
-		if ( array() === $rows ) {
-			return;
-		}
-		echo '<ul class="cgc-portal__members" data-cgc-notifications>';
-		foreach ( $rows as $row ) {
-			$payload = json_decode( (string) $row['payload_json'], true );
-			$payload = is_array( $payload ) ? $payload : array();
-			echo '<li><strong>' . esc_html( (string) ( $payload['subject'] ?? $row['type'] ) ) . '</strong> <span class="cgc-portal__help">' . esc_html( (string) ( $payload['message'] ?? '' ) ) . '</span></li>';
-		}
-		echo '</ul>';
 	}
 
 	/**

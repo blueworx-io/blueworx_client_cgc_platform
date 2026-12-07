@@ -74,6 +74,7 @@ final class Admin {
 		MatchAdmin::add_menu( self::SLUG );
 		ResultsAdmin::add_menu( self::SLUG );
 		ProgressionAdmin::add_menu( self::SLUG );
+		AnnouncementsAdmin::add_menu( self::SLUG );
 		if ( DemoMode::enabled() ) {
 			self::$screens[] = (string) add_submenu_page( self::SLUG, __( 'Email outbox', 'cgc' ), __( 'Email outbox', 'cgc' ), 'cgc_manage_platform', 'cgc-emails', array( self::class, 'page_emails' ) );
 		}
@@ -307,15 +308,15 @@ final class Admin {
 		self::open( __( 'Email outbox', 'cgc' ), __( 'Demo mode sends no email. Each message is kept here instead.', 'cgc' ) );
 		echo '<section class="bw-card bw-card--flush"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Latest messages', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
 		if ( array() === $rows ) {
-			self::empty_state( __( 'No messages yet', 'cgc' ), __( 'Sign-in links and team invites appear here.', 'cgc' ) );
+			self::empty_state( __( 'No messages yet', 'cgc' ), __( 'Sign-in links, team invites, match notices and announcements appear here.', 'cgc' ) );
 		} else {
 			echo '<div class="bw-tablescroll"><table class="bw-table"><thead><tr>';
-			foreach ( array( __( 'To', 'cgc' ), __( 'Subject', 'cgc' ), __( 'Message', 'cgc' ), __( 'Date', 'cgc' ) ) as $heading ) {
+			foreach ( array( __( 'To', 'cgc' ), __( 'Subject', 'cgc' ), __( 'Template', 'cgc' ), __( 'Message', 'cgc' ), __( 'Date', 'cgc' ) ) as $heading ) {
 				echo '<th>' . esc_html( $heading ) . '</th>';
 			}
 			echo '</tr></thead><tbody>';
 			foreach ( $rows as $row ) {
-				echo '<tr><td>' . esc_html( (string) $row['to_email'] ) . '</td><td>' . esc_html( (string) $row['subject'] ) . '</td><td><pre class="bw-input--mono" data-email-body>' . esc_html( (string) $row['body_html'] ) . '</pre></td><td>' . esc_html( self::date( (string) $row['created_at'] ) ) . '</td></tr>';
+				echo '<tr><td>' . esc_html( (string) $row['to_email'] ) . '</td><td>' . esc_html( (string) $row['subject'] ) . '</td><td><span class="bw-badge bw-badge--neutral" data-email-template>' . esc_html( (string) $row['template'] ) . '</span></td><td><pre class="bw-input--mono" data-email-body>' . esc_html( (string) $row['body_html'] ) . '</pre></td><td>' . esc_html( self::date( (string) $row['created_at'] ) ) . '</td></tr>';
 			}
 			echo '</tbody></table></div>';
 		}

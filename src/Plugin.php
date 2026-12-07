@@ -10,10 +10,12 @@ declare(strict_types=1);
 namespace CGC\Championship;
 
 use CGC\Championship\Http\Admin;
+use CGC\Championship\Http\AnnouncementsAdmin;
 use CGC\Championship\Http\DrawAdmin;
 use CGC\Championship\Http\MatchAdmin;
 use CGC\Championship\Http\Portal;
 use CGC\Championship\Http\PortalMatches;
+use CGC\Championship\Http\PortalNotifications;
 use CGC\Championship\Http\ProgressionAdmin;
 use CGC\Championship\Http\ResultsAdmin;
 use CGC\Championship\Http\SettingsAdmin;
@@ -40,6 +42,8 @@ final class Plugin {
 		PortalMatches::register();
 		ResultsAdmin::register();
 		ProgressionAdmin::register();
+		AnnouncementsAdmin::register();
+		PortalNotifications::register();
 		SettingsAdmin::register();
 		WedgeController::register();
 		MatchJobs::register();
