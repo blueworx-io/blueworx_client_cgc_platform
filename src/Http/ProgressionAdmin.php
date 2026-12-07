@@ -15,7 +15,6 @@ use CGC\Championship\Infrastructure\MatchRepository;
 use CGC\Championship\Infrastructure\ProgressionService;
 use CGC\Championship\Infrastructure\TeamRepository;
 use CGC\Championship\Settings;
-use WP_Error;
 
 /**
  * Built from the shared blueworx-admin-design system. Every action posts to admin-post.php with a nonce and a
@@ -275,8 +274,7 @@ final class ProgressionAdmin {
 	 */
 	public static function handle_setting(): void {
 		self::guard( 'cgc_progression_setting', 'cgc_manage_tournament' );
-		$saved = Settings::set( 'auto_advance', '1' === self::post_text( 'auto_advance' ) );
-		Admin::back( self::PAGE, $saved ? true : new WP_Error( 'cgc_bad_setting', __( 'That setting could not be saved.', 'cgc' ) ), __( 'Saved.', 'cgc' ) );
+		Admin::back( self::PAGE, ProgressionService::set_auto_advance( '1' === self::post_text( 'auto_advance' ) ), __( 'Saved.', 'cgc' ) );
 	}
 
 	/**

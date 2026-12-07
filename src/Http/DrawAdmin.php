@@ -643,12 +643,23 @@ final class DrawAdmin {
 					$warning['byes']
 				),
 			'not_exact' => __( 'This group is not 64, 32 or 16 teams. The default bye policy will not publish it: move teams between groups, or choose another bye policy.', 'cgc' ),
-			'overflow' => sprintf(
-				/* translators: 1: number of bye teams, 2: places the brief says to hold back. */
-				__( 'Up to %1$d bye teams could lose in Round 2 and need a 2nd Chance place (the brief holds back %2$d). No places are reserved or linked yet: this policy is a warning only until the match lifecycle is built, and an organiser will then choose a play-in or a guarantee match.', 'cgc' ),
-				$warning['byes'],
-				$warning['reserved']
-			),
+			'overflow' => 0 === $warning['reserved']
+				? sprintf(
+					/* translators: %d: number of bye teams. */
+					_n( 'Up to %d bye team could lose in Round 2, and this group size leaves no 2nd Chance place reserved for it.', 'Up to %d bye teams could lose in Round 2, and this group size leaves no 2nd Chance place reserved for them.', $warning['byes'], 'cgc' ),
+					$warning['byes']
+				)
+				: sprintf(
+					/* translators: 1: number of bye teams, 2: number of reserved places. */
+					_n(
+						'Up to %1$d bye teams could lose in Round 2 and need a 2nd Chance place. %2$d place is reserved for them in 2nd Chance Round 2. If more bye teams than that lose, an organiser chooses a play-in or a guarantee match for each extra one in CGC > Progression.',
+						'Up to %1$d bye teams could lose in Round 2 and need a 2nd Chance place. %2$d places are reserved for them in 2nd Chance Round 2. If more bye teams than that lose, an organiser chooses a play-in or a guarantee match for each extra one in CGC > Progression.',
+						$warning['reserved'],
+						'cgc'
+					),
+					$warning['byes'],
+					$warning['reserved']
+				),
 			default => sprintf(
 				/* translators: %d: number of teams. */
 				__( 'Two-match guarantee not met for %d teams: a bye team that loses in Round 2 plays only once.', 'cgc' ),
@@ -687,7 +698,7 @@ final class DrawAdmin {
 	private static function policies(): array {
 		return array(
 			BracketEngine::POLICY_EXACT_SIZE => __( 'Exact size: publish groups of 64, 32 or 16 only', 'cgc' ),
-			BracketEngine::POLICY_LATE_ENTRY => __( 'Late entry: warning only, 2nd Chance places are not reserved yet', 'cgc' ),
+			BracketEngine::POLICY_LATE_ENTRY => __( 'Late entry: reserves 2nd Chance Round 2 places for bye teams that lose in Round 2', 'cgc' ),
 			BracketEngine::POLICY_R1_ONLY    => __( 'Round 1 losers only: warn about the two-match guarantee', 'cgc' ),
 		);
 	}

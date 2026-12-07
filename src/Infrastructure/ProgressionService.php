@@ -11,6 +11,7 @@ namespace CGC\Championship\Infrastructure;
 
 use CGC\Championship\Clock;
 use CGC\Championship\Domain\Bracket\ResultOverride;
+use CGC\Championship\Settings;
 use WP_Error;
 
 // Table names come from Schema::table(), never from input.
@@ -91,9 +92,10 @@ final class ProgressionService {
 				$move_on     = ! ( $same_winner && $same_drop );
 
 				// Take the old winner and loser out of the places they were moved to, but only where that match is still unplayed.
-				$flagged = array();
+				$flagged  = array();
+				$reopened = array();
 				if ( $moved && $move_on ) {
-					$flagged = self::unwind( $fixture, $reason, $tenant_id, $same_winner );
+					$flagged = self::unwind( $fixture, $reason, $user_id, $tenant_id, $same_winner, $reopened );
 					if ( is_wp_error( $flagged ) ) {
 						return $flagged;
 					}
@@ -136,7 +138,11 @@ final class ProgressionService {
 					'result_method'  => $after['result_method'] ?? null,
 					'advance_state'  => (string) ( $after['advance_state'] ?? '' ),
 				);
-				$logged  = AuditLogger::log( 'match.override', 'match', $match_id, $reason, $before, $state + array( 'flagged_match_ids' => $flagged ), $tenant_id );
+				$audited = $state + array(
+					'flagged_match_ids'  => $flagged,
+					'reopened_match_ids' => $reopened,
+				);
+				$logged  = AuditLogger::log( 'match.override', 'match', $match_id, $reason, $before, $audited, $tenant_id );
 				if ( false === $logged || false === MatchRepository::add_event( $match_id, 'override', 0, $user_id, array( 'method' => $method ) + $state, $tenant_id ) ) {
 					return MatchTransaction::db_error();
 				}
@@ -147,15 +153,18 @@ final class ProgressionService {
 
 	/**
 	 * Takes the old winner and loser of a finished match out of their next places. A later match that is no longer
-	 * unplayed keeps its teams and is flagged.
+	 * unplayed keeps its teams and is flagged, except a walkover the team got only because the other place could never
+	 * be filled: nobody played it, so it is undone and reopened, and the override then settles it again.
 	 *
 	 * @param array<string, mixed> $fixture     The finished match, as it was.
 	 * @param string               $reason      The organiser's reason.
+	 * @param int                  $user_id     Organiser.
 	 * @param int                  $tenant_id   Tenant.
 	 * @param bool                 $keep_winner True when the override keeps the winner: its next match is left alone.
+	 * @param int[]                $reopened    Filled with the ids of the automatic walkovers that were reopened.
 	 * @return list<int>|WP_Error Flagged match ids.
 	 */
-	private static function unwind( array $fixture, string $reason, int $tenant_id, bool $keep_winner = false ): array|WP_Error {
+	private static function unwind( array $fixture, string $reason, int $user_id, int $tenant_id, bool $keep_winner, array &$reopened ): array|WP_Error {
 		global $wpdb;
 
 		$candidates = array();
@@ -180,6 +189,14 @@ final class ProgressionService {
 		foreach ( $candidates as list( $target_id, $team ) ) {
 			$target = MatchRepository::get( $target_id, $tenant_id );
 			if ( null === $target || ( (int) $target['team_a_id'] !== $team && (int) $target['team_b_id'] !== $team ) ) {
+				continue;
+			}
+			if ( self::automatic_walkover( $target, $team ) ) {
+				$further = self::reopen_walkover( $target, $team, $fixture, $reason, $user_id, $tenant_id, $reopened );
+				if ( is_wp_error( $further ) ) {
+					return $further;
+				}
+				$flagged = array_merge( $flagged, $further );
 				continue;
 			}
 			if ( in_array( (string) $target['status'], MatchAdvancer::UNPLAYED, true ) ) {
@@ -207,6 +224,119 @@ final class ProgressionService {
 			$flagged[] = $target_id;
 		}
 		return $flagged;
+	}
+
+	/**
+	 * Whether a finished match is a walkover a team got only because the other place could never be filled
+	 * (MatchAdvancer::settle()): the team is alone in the match and there is no loser. A walkover between two real
+	 * teams, such as one for missing the scheduling deadline, is a real result and is not one of these.
+	 *
+	 * @param array<string, mixed> $target The later match.
+	 * @param int                  $team   The team that was moved into it.
+	 */
+	public static function automatic_walkover( array $target, int $team ): bool {
+		$a = (int) ( $target['team_a_id'] ?? 0 );
+		$b = (int) ( $target['team_b_id'] ?? 0 );
+		return $team > 0
+			&& MatchRepository::COMPLETED === (string) ( $target['status'] ?? '' )
+			&& 'walkover' === (string) ( $target['result_method'] ?? '' )
+			&& (int) ( $target['loser_team_id'] ?? 0 ) <= 0
+			&& (int) ( $target['winner_team_id'] ?? 0 ) === $team
+			&& ( ( $a === $team && $b <= 0 ) || ( $b === $team && $a <= 0 ) );
+	}
+
+	/**
+	 * Undoes an automatic walkover. The team is first taken out of the places the walkover moved it on to (undoing any
+	 * further automatic walkovers the same way); then the result is cleared, so the match waits for its opponent
+	 * again, and the team is taken out of it.
+	 *
+	 * @param array<string, mixed> $target    The automatic walkover.
+	 * @param int                  $team      Its winner, the team being taken out.
+	 * @param array<string, mixed> $source    The match whose override started this.
+	 * @param string               $reason    The organiser's reason.
+	 * @param int                  $user_id   Organiser.
+	 * @param int                  $tenant_id Tenant.
+	 * @param int[]                $reopened  Filled with the ids of the matches reopened.
+	 * @return list<int>|WP_Error Later matches flagged on the way.
+	 */
+	private static function reopen_walkover( array $target, int $team, array $source, string $reason, int $user_id, int $tenant_id, array &$reopened ): array|WP_Error {
+		global $wpdb;
+
+		$target_id = (int) $target['id'];
+		// A walkover still waiting for approval ("Auto-advance winners" off) has not moved its winner on yet.
+		$flagged = '' === (string) ( $target['advance_state'] ?? '' ) ? self::unwind( $target, $reason, $user_id, $tenant_id, false, $reopened ) : array();
+		if ( is_wp_error( $flagged ) ) {
+			return $flagged;
+		}
+		$done  = $wpdb->update(
+			Schema::table( 'matches' ),
+			array(
+				'status'         => 'pending_opponent',
+				'winner_team_id' => null,
+				'loser_team_id'  => null,
+				'result_method'  => null,
+				'completed_at'   => null,
+				'home_team_id'   => null,
+				'advance_state'  => '',
+				'updated_at'     => Clock::mysql(),
+			),
+			array(
+				'id'        => $target_id,
+				'tenant_id' => $tenant_id,
+			)
+		);
+		$event = false === $done ? false : MatchRepository::add_event(
+			$target_id,
+			'walkover_reopened',
+			$team,
+			$user_id,
+			array(
+				'source_match_id' => (int) $source['id'],
+				'reason'          => $reason,
+				'completed_at'    => $target['completed_at'] ?? null,
+			),
+			$tenant_id
+		);
+		if ( false === $event ) {
+			return MatchTransaction::db_error();
+		}
+		$vacated = MatchAdvancer::vacate( $target_id, $team, $tenant_id );
+		if ( is_wp_error( $vacated ) ) {
+			return $vacated;
+		}
+		$reopened[] = $target_id;
+		return $flagged;
+	}
+
+	/**
+	 * Turns "Auto-advance winners" on or off. A real change is written to the audit log with the value before and after.
+	 *
+	 * @param bool $on        The new value.
+	 * @param int  $tenant_id Tenant.
+	 * @return bool|WP_Error True when saved, or when nothing changed. A WP_Error when it could not be saved, or when it
+	 *                       was saved but the audit entry could not be written.
+	 */
+	public static function set_auto_advance( bool $on, int $tenant_id = 1 ): bool|WP_Error {
+		$was = (bool) Settings::get( 'auto_advance', true );
+		if ( ! Settings::set( 'auto_advance', $on ) ) {
+			return new WP_Error( 'cgc_bad_setting', __( 'That setting could not be saved.', 'cgc' ) );
+		}
+		if ( $was === $on ) {
+			return true;
+		}
+		$logged = AuditLogger::log(
+			'settings.auto_advance',
+			'settings',
+			0,
+			$on ? 'Auto-advance winners switched on.' : 'Auto-advance winners switched off.',
+			array( 'auto_advance' => $was ),
+			array( 'auto_advance' => $on ),
+			$tenant_id
+		);
+		if ( false === $logged ) {
+			return new WP_Error( 'cgc_setting_not_audited', __( 'The setting was saved, but the change could not be written to the audit log.', 'cgc' ) );
+		}
+		return true;
 	}
 
 	/**
