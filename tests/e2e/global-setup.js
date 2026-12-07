@@ -1038,6 +1038,9 @@ module.exports = async ( config ) => {
 	// M6 probes (progression, overrides, bye policy) the same way.
 	fs.copyFileSync( path.join( __dirname, 'm6-probe.php.txt' ), path.join( dir, 'cgc-test-harness-m6.php' ) );
 
+	// M7 probes (finals, Golden Tickets) the same way.
+	fs.copyFileSync( path.join( __dirname, 'm7-probe.php.txt' ), path.join( dir, 'cgc-test-harness-m7.php' ) );
+
 	if ( ensureComposerPackages( pluginDir( contentDir ) ) ) {
 		await cyclePlugin( baseURL );
 	}

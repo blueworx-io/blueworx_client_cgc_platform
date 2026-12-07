@@ -11,6 +11,7 @@ namespace CGC\Championship;
 
 use CGC\Championship\Http\Admin;
 use CGC\Championship\Http\DrawAdmin;
+use CGC\Championship\Http\FinalsAdmin;
 use CGC\Championship\Http\MatchAdmin;
 use CGC\Championship\Http\Portal;
 use CGC\Championship\Http\PortalMatches;
@@ -18,8 +19,10 @@ use CGC\Championship\Http\ProgressionAdmin;
 use CGC\Championship\Http\ResultsAdmin;
 use CGC\Championship\Http\SettingsAdmin;
 use CGC\Championship\Http\WedgeController;
+use CGC\Championship\Infrastructure\GoldenTicketService;
 use CGC\Championship\Infrastructure\Installer;
 use CGC\Championship\Infrastructure\Notifier;
+use CGC\Championship\Infrastructure\QualificationService;
 use CGC\Championship\Jobs\MatchJobs;
 
 /**
@@ -40,6 +43,9 @@ final class Plugin {
 		PortalMatches::register();
 		ResultsAdmin::register();
 		ProgressionAdmin::register();
+		FinalsAdmin::register();
+		QualificationService::register();
+		GoldenTicketService::register();
 		SettingsAdmin::register();
 		WedgeController::register();
 		MatchJobs::register();

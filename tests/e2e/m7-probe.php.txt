@@ -1,0 +1,366 @@
+<?php
+/**
+ * Plugin Name: CGC test harness M7
+ * Description: Copied by tests/e2e/global-setup.js into the disposable test site only (never shipped). Builds small published
+ *              groups with the real bracket engine, plays them through the real advance code and drives the finals and
+ *              Golden Ticket services for the M7 tests.
+ */
+
+use CGC\Championship\Clock;
+use CGC\Championship\Domain\Bracket\BracketEngine;
+use CGC\Championship\Domain\Finals\GoldenTicketDraw;
+use CGC\Championship\Infrastructure\CourseRepository;
+use CGC\Championship\Infrastructure\DrawService;
+use CGC\Championship\Infrastructure\FinalsService;
+use CGC\Championship\Infrastructure\GoldenTicketService;
+use CGC\Championship\Infrastructure\GroupService;
+use CGC\Championship\Infrastructure\MatchAdvancer;
+use CGC\Championship\Infrastructure\MatchRepository;
+use CGC\Championship\Infrastructure\MatchTransaction;
+use CGC\Championship\Infrastructure\ProgressionService;
+use CGC\Championship\Infrastructure\QualificationService;
+use CGC\Championship\Infrastructure\TournamentRepository;
+use CGC\Championship\Settings;
+
+add_action(
+	'init',
+	function () {
+		if ( ! isset( $_GET['cgc_test_m7'] ) || ! current_user_can( 'manage_options' ) || ! class_exists( FinalsService::class ) ) {
+			return;
+		}
+		global $wpdb;
+		$p    = $wpdb->prefix . 'cgc_';
+		$mode = sanitize_key( wp_unslash( $_GET['cgc_test_m7'] ) );
+		$get  = static function ( $key, $default = '' ) {
+			return isset( $_GET[ $key ] ) ? sanitize_text_field( wp_unslash( $_GET[ $key ] ) ) : $default;
+		};
+		$now  = '2027-05-01 09:00:00';
+		$ids  = static function ( $sql ) use ( $wpdb ) {
+			return array_map( 'intval', (array) $wpdb->get_col( $sql ) );
+		};
+		$in   = static function ( $list ) {
+			return $list ? implode( ',', $list ) : '0';
+		};
+		$err  = static function ( $result ) {
+			return is_wp_error( $result ) ? array( 'error' => $result->get_error_message(), 'code' => $result->get_error_code() ) : null;
+		};
+		$tid  = TournamentRepository::default_id();
+
+		$clean = static function () use ( $wpdb, $p, $ids, $in ) {
+			$groups  = $ids( "SELECT id FROM {$p}groups WHERE name LIKE 'M7 %'" );
+			$matches = $groups ? $ids( "SELECT id FROM {$p}matches WHERE group_id IN (" . $in( $groups ) . ')' ) : array();
+			$teams   = $ids( "SELECT id FROM {$p}teams WHERE name LIKE 'M7 %'" );
+			$events  = $ids( "SELECT id FROM {$p}final_events" );
+			$rounds  = $ids( "SELECT id FROM {$p}final_rounds" );
+			$draws   = $ids( "SELECT id FROM {$p}golden_ticket_draws" );
+			foreach ( array( 'match_events', 'match_results', 'disputes', 'match_lineups', 'match_proposals' ) as $table ) {
+				$wpdb->query( "DELETE FROM {$p}{$table} WHERE match_id IN (" . $in( $matches ) . ')' );
+			}
+			$wpdb->query( "DELETE FROM {$p}matches WHERE id IN (" . $in( $matches ) . ')' );
+			$wpdb->query( "DELETE FROM {$p}rounds WHERE group_id IN (" . $in( $groups ) . ')' );
+			$wpdb->query( "DELETE FROM {$p}final_scores WHERE round_id IN (" . $in( $rounds ) . ')' );
+			$wpdb->query( "DELETE FROM {$p}final_rounds WHERE id IN (" . $in( $rounds ) . ')' );
+			$wpdb->query( "DELETE FROM {$p}final_entries WHERE event_id IN (" . $in( $events ) . ')' );
+			$wpdb->query( "DELETE FROM {$p}final_events WHERE id IN (" . $in( $events ) . ')' );
+			$wpdb->query( "DELETE FROM {$p}golden_tickets WHERE draw_id IN (" . $in( $draws ) . ')' );
+			$wpdb->query( "DELETE FROM {$p}golden_ticket_draws WHERE id IN (" . $in( $draws ) . ')' );
+			$wpdb->query( "DELETE FROM {$p}team_members WHERE team_id IN (" . $in( $teams ) . ')' );
+			$wpdb->query( "DELETE FROM {$p}players WHERE display_name LIKE 'M7 %'" );
+			$wpdb->query( "DELETE FROM {$p}teams WHERE name LIKE 'M7 %'" );
+			$wpdb->query( "DELETE FROM {$p}groups WHERE id IN (" . $in( $groups ) . ')' );
+			$wpdb->query( "UPDATE {$p}regions SET grand_final_places = 0" );
+			$wpdb->query( "UPDATE {$p}tournaments SET golden_ticket_cutoff_at = NULL" );
+			$wpdb->query( "DELETE FROM {$p}audit_log WHERE action LIKE 'finals.%' OR action LIKE 'golden_ticket.%' OR action LIKE 'qualification.%'" );
+		};
+
+		$dump = static function () use ( $wpdb, $p, $tid ) {
+			$events = (array) $wpdb->get_results( "SELECT * FROM {$p}final_events ORDER BY id ASC", ARRAY_A );
+			$out    = array(
+				'events'  => array(),
+				'tickets' => (array) $wpdb->get_results( "SELECT k.*, t.name AS team_name FROM {$p}golden_tickets k JOIN {$p}teams t ON t.id = k.team_id ORDER BY k.id ASC", ARRAY_A ),
+				'draw'    => $wpdb->get_row( "SELECT * FROM {$p}golden_ticket_draws ORDER BY id ASC LIMIT 1", ARRAY_A ),
+			);
+			foreach ( $events as $event ) {
+				$event['entries'] = (array) $wpdb->get_results( $wpdb->prepare( "SELECT e.*, t.name AS team_name, t.route AS team_route, t.status AS team_status FROM {$p}final_entries e JOIN {$p}teams t ON t.id = e.team_id WHERE e.event_id = %d ORDER BY e.id ASC", (int) $event['id'] ), ARRAY_A );
+				$event['rounds']  = (array) $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$p}final_rounds WHERE event_id = %d ORDER BY round_no ASC", (int) $event['id'] ), ARRAY_A );
+				$board            = FinalsService::leaderboard( (int) $event['id'] );
+				$event['board']   = is_wp_error( $board ) ? null : $board;
+				$out['events'][]  = $event;
+			}
+			return $out;
+		};
+
+		$out = array();
+		if ( 'clean' === $mode ) {
+			$clean();
+			delete_option( 'cgc_demo_now' );
+			$out = array( 'cleaned' => true );
+		} elseif ( 'hide_others' === $mode ) {
+			// Groups other tests left published would (rightly) hold the Regional Finals open: set them aside for this file.
+			$others = $ids( "SELECT id FROM {$p}groups WHERE name NOT LIKE 'M7 %' AND draw_published_at IS NOT NULL" );
+			update_option( 'cgc_m7_hidden_groups', $others, false );
+			$wpdb->query( "UPDATE {$p}groups SET draw_published_at = NULL WHERE id IN (" . $in( $others ) . ')' );
+			$out = array( 'hidden' => count( $others ) );
+		} elseif ( 'restore_others' === $mode ) {
+			$others = array_map( 'intval', (array) get_option( 'cgc_m7_hidden_groups', array() ) );
+			$wpdb->query( "UPDATE {$p}groups SET draw_published_at = '2027-05-01 09:00:00' WHERE id IN (" . $in( $others ) . ')' );
+			delete_option( 'cgc_m7_hidden_groups' );
+			$out = array( 'restored' => count( $others ) );
+		} elseif ( 'clock' === $mode ) {
+			update_option( 'cgc_demo_now', $get( 'now' ) );
+			$out = array( 'now' => Clock::mysql() );
+		} elseif ( 'course' === $mode ) {
+			// A course with a full scorecard (par 72), set as the course of every round of every event.
+			$course = (int) $wpdb->get_var( "SELECT id FROM {$p}courses WHERE name = 'M7 Test Links' LIMIT 1" );
+			if ( ! $course ) {
+				$course = CourseRepository::create_course( array( 'name' => 'M7 Test Links', 'club' => 'M7 Test Links' ) );
+				$pars   = array( 4, 4, 3, 5, 4, 4, 3, 5, 4, 4, 4, 3, 5, 4, 4, 3, 5, 4 );
+				$holes  = array();
+				foreach ( $pars as $i => $par ) {
+					$holes[] = array(
+						'hole'  => $i + 1,
+						'par'   => $par,
+						'si'    => ( ( $i * 7 ) % 18 ) + 1,
+						'yards' => 400,
+					);
+				}
+				$tee = CourseRepository::create_tee( (int) $course, array( 'name' => 'Yellow', 'gender' => 'male', 'par' => 72, 'course_rating' => 71.5, 'slope' => 125 ), $holes );
+				if ( is_wp_error( $tee ) ) {
+					wp_send_json( $err( $tee ) );
+				}
+			}
+			$wpdb->query( $wpdb->prepare( "UPDATE {$p}final_rounds SET course_id = %d", (int) $course ) );
+			$out = array( 'course' => (int) $course );
+		} elseif ( 'seed' === $mode ) {
+			// A published group of n teams (each with two verified players) in the region named by "region" and the country of "country".
+			$tag     = sanitize_key( $get( 'tag', 'a' ) );
+			$n       = max( 2, (int) $get( 'n', '4' ) );
+			$region  = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}regions WHERE tournament_id = %d AND name = %s", $tid, $get( 'region', 'South West' ) ) );
+			$country = $get( 'country', 'United Kingdom' );
+			$paid    = $get( 'paid', '2027-03-01 10:00:00' );
+			$status  = $get( 'status', 'approved' );
+			$stage   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}stages WHERE tournament_id = %d AND type = 'group_ko' ORDER BY seq ASC LIMIT 1", $tid ) );
+			$loc     = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}locations WHERE tournament_id = %d AND country = %s ORDER BY id ASC LIMIT 1", $tid, $country ) );
+			$base    = array( 'tenant_id' => 1, 'created_at' => $now, 'updated_at' => $now );
+			$wpdb->insert(
+				$p . 'groups',
+				$base + array(
+					'stage_id'          => $stage,
+					'region_id'         => $region,
+					'name'              => 'M7 ' . $tag,
+					'target_size'       => $n,
+					'bracket_size'      => BracketEngine::next_pow2( $n ),
+					'seeding_method'    => 'random',
+					'bye_policy'        => 'exact_size',
+					'draw_seed'         => 'm7' . $tag,
+					'draw_published_at' => $now,
+				)
+			);
+			$gid   = (int) $wpdb->insert_id;
+			$order = array();
+			for ( $i = 1; $i <= $n; $i++ ) {
+				$team_name = sprintf( 'M7 %s T%02d', $tag, $i );
+				$players   = array();
+				foreach ( array( 'captain' => 8.4, 'player2' => 17.2 ) as $role => $index ) {
+					$wpdb->insert(
+						$p . 'players',
+						$base + array(
+							'user_id'             => 700000 + (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$p}players" ) + 1,
+							'display_name'        => $team_name . ' ' . $role,
+							'gender'              => 'male',
+							'dob'                 => '1990-01-01',
+							'handicap_index'      => $index,
+							'rounds_12m'          => 20,
+							'verification_status' => 'verified',
+						)
+					);
+					$players[ $role ] = (int) $wpdb->insert_id;
+				}
+				$wpdb->insert(
+					$p . 'teams',
+					$base + array(
+						'tournament_id'     => $tid,
+						'name'              => $team_name,
+						'captain_player_id' => $players['captain'],
+						'location_id'       => $loc,
+						'region_id'         => $region ?: null,
+						'group_id'          => $gid,
+						'status'            => $status,
+						'route'             => 'main',
+						'paid_at'           => '' === $paid ? null : $paid,
+					)
+				);
+				$team_id = (int) $wpdb->insert_id;
+				foreach ( $players as $role => $player_id ) {
+					$wpdb->insert(
+						$p . 'team_members',
+						$base + array(
+							'tournament_id'    => $tid,
+							'team_id'          => $team_id,
+							'player_id'        => $player_id,
+							'active_player_id' => $player_id,
+							'role'             => $role,
+							'invite_status'    => 'accepted',
+							'joined_at'        => $now,
+						)
+					);
+				}
+				$order[] = $team_id;
+			}
+			$group    = GroupService::get( $gid );
+			$fixtures = BracketEngine::build( $order, 'm7' . $tag, 'exact_size' );
+			$insert   = new ReflectionMethod( DrawService::class, 'insert_fixtures' );
+			$insert->setAccessible( true );
+			$ok = $insert->invoke( null, $group, $order, $fixtures, 1 );
+			foreach ( (array) $wpdb->get_results( $wpdb->prepare( "SELECT id, status, team_a_id, team_b_id FROM {$p}matches WHERE group_id = %d", $gid ), ARRAY_A ) as $row ) {
+				if ( 'bye' !== $row['status'] ) {
+					$wpdb->update( $p . 'matches', array( 'status' => $row['team_a_id'] && $row['team_b_id'] ? 'open' : 'pending_opponent' ), array( 'id' => (int) $row['id'] ) );
+				}
+			}
+			$out = array(
+				'ok'    => (bool) $ok,
+				'group' => $gid,
+				'teams' => (array) $wpdb->get_results( $wpdb->prepare( "SELECT id, name FROM {$p}teams WHERE group_id = %d ORDER BY id ASC", $gid ), ARRAY_A ),
+			);
+		} elseif ( 'play' === $mode ) {
+			// Plays every match of the group, side A winning each, through the real advance code (Main first).
+			$gid   = (int) $get( 'group' );
+			$moved = 0;
+			for ( $guard = 0; $guard < 200; $guard++ ) {
+				$next = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$p}matches WHERE group_id = %d AND bracket <> 'final' AND status = 'open' AND team_a_id IS NOT NULL AND team_b_id IS NOT NULL ORDER BY bracket = 'second_chance' ASC, bracket = 'final' ASC, round_no ASC, slot ASC LIMIT 1", $gid ), ARRAY_A );
+				if ( ! is_array( $next ) ) {
+					break;
+				}
+				$winner = (int) $next['team_a_id'];
+				$prefer = array_map( 'intval', array_filter( explode( ',', $get( 'prefer' ) ) ) );
+				if ( in_array( (int) $next['team_b_id'], $prefer, true ) ) {
+					$winner = (int) $next['team_b_id'];
+				}
+				if ( '' !== $get( 'b_wins_bracket' ) && $get( 'b_wins_bracket' ) === $next['bracket'] ) {
+					$winner = (int) $next['team_b_id'];
+				}
+				$result = MatchTransaction::run(
+					1,
+					static function () use ( $next, $winner ) {
+						return MatchAdvancer::finish( $next, $winner, 'regulation', 'test result', 1, array( 'source' => 'manual', 'played_at' => '2027-05-10 10:00:00' ) );
+					}
+				);
+				if ( is_wp_error( $result ) ) {
+					wp_send_json( $err( $result ) );
+				}
+				++$moved;
+			}
+			$out = array(
+				'played'  => $moved,
+				'matches' => (array) $wpdb->get_results( $wpdb->prepare( "SELECT id, code, bracket, round_no, status, team_a_id, team_b_id, home_team_id, winner_team_id, deadline_at FROM {$p}matches WHERE group_id = %d ORDER BY id ASC", $gid ), ARRAY_A ),
+				'rounds'  => (array) $wpdb->get_results( $wpdb->prepare( "SELECT bracket, round_no, opens_at, closes_at FROM {$p}rounds WHERE group_id = %d AND bracket = 'final'", $gid ), ARRAY_A ),
+			);
+		} elseif ( 'finish' === $mode ) {
+			$match  = (int) $get( 'match' );
+			$winner = (int) $get( 'winner' );
+			$result = MatchTransaction::run(
+				1,
+				static function () use ( $match, $winner ) {
+					$fixture = MatchRepository::get( $match );
+					return null === $fixture ? new WP_Error( 'x', 'no match' ) : MatchAdvancer::finish( $fixture, $winner, 'regulation', 'test result', 1, array( 'source' => 'manual', 'played_at' => '2027-10-05 10:00:00' ) );
+				}
+			);
+			$out = $err( $result ) ?? array( 'done' => true );
+		} elseif ( 'override' === $mode ) {
+			$result = ProgressionService::override( (int) $get( 'match' ), $get( 'method', 'admin_decision' ), (int) $get( 'winner', '0' ), 'test ruling', get_current_user_id() );
+			$out    = $err( $result ) ?? array( 'done' => true );
+		} elseif ( 'schedule' === $mode ) {
+			$wpdb->update( $p . 'matches', array( 'status' => 'agreed', 'scheduled_at' => '2027-10-01 10:00:00', 'course_id' => (int) $wpdb->get_var( "SELECT id FROM {$p}courses LIMIT 1" ) ), array( 'id' => (int) $get( 'match' ) ) );
+			$out = (array) $wpdb->get_row( $wpdb->prepare( "SELECT id, status, scheduled_at, course_id, team_a_id, team_b_id FROM {$p}matches WHERE id = %d", (int) $get( 'match' ) ), ARRAY_A );
+		} elseif ( 'match' === $mode ) {
+			$out = (array) $wpdb->get_row( $wpdb->prepare( "SELECT id, status, scheduled_at, course_id, team_a_id, team_b_id, home_team_id, winner_team_id FROM {$p}matches WHERE id = %d", (int) $get( 'match' ) ), ARRAY_A );
+		} elseif ( 'evaluate' === $mode ) {
+			$result = QualificationService::evaluate_group_now( (int) $get( 'group' ) );
+			$out    = $err( $result ) ?? $result;
+		} elseif ( 'state' === $mode ) {
+			$out = $dump();
+		} elseif ( 'handicaps' === $mode ) {
+			// Strokes of the two players of a team in a round, with the penalty the entry carries.
+			$round = FinalsService::round( (int) $get( 'round' ) );
+			$entry = null === $round ? null : FinalsService::entry_of( (int) $round['event_id'], (int) $get( 'team' ) );
+			if ( null === $round || null === $entry ) {
+				wp_send_json( array( 'error' => 'no entry' ) );
+			}
+			$players = FinalsService::playing_handicaps( $round, $entry );
+			$out     = $err( $players ) ?? array(
+				'entry'   => $entry,
+				'players' => array_map(
+					static fn( $pl ) => array(
+						'player_id' => $pl['player_id'],
+						'strokes'   => $pl['strokes'],
+						'penalty'   => $pl['penalty'],
+					),
+					$players
+				),
+			);
+		} elseif ( 'score' === $mode ) {
+			// A team's round: every hole is par plus "delta" for the captain and one more for the second player. "bump" gives
+			// hole number "bump_hole" one fewer stroke so two teams on the same total can differ on the countback.
+			$round = FinalsService::round( (int) $get( 'round' ) );
+			$entry = null === $round ? null : FinalsService::entry_of( (int) $round['event_id'], (int) $get( 'team' ) );
+			if ( null === $round || null === $entry ) {
+				wp_send_json( array( 'error' => 'no entry' ) );
+			}
+			$players = FinalsService::playing_handicaps( $round, $entry );
+			if ( is_wp_error( $players ) ) {
+				wp_send_json( $err( $players ) );
+			}
+			$delta = (int) $get( 'delta', '0' );
+			$gross = array();
+			foreach ( $players as $i => $player ) {
+				foreach ( $player['tee']->holes as $hole ) {
+					$value = $hole->par + $delta + $i;
+					if ( (int) $get( 'bump_hole', '0' ) === $hole->hole && 0 === $i ) {
+						$value -= 1;
+					}
+					$gross[ $player['player_id'] ][ $hole->hole ] = $value;
+				}
+			}
+			$result = MatchTransaction::run( 1, static fn() => FinalsService::record_scores( (int) $get( 'round' ), (int) $get( 'team' ), $gross, get_current_user_id() ) );
+			$out    = $err( $result ) ?? $result;
+		} elseif ( 'close' === $mode ) {
+			$result = FinalsService::close_event( (int) $get( 'event' ), get_current_user_id() );
+			$out    = $err( $result ) ?? $result;
+		} elseif ( 'round_format' === $mode ) {
+			$round  = FinalsService::round( (int) $get( 'round' ) );
+			$result = FinalsService::configure_round( (int) $get( 'round' ), $get( 'format' ), (int) $round['course_id'], '' );
+			$out    = $err( $result ) ?? array( 'done' => true );
+		} elseif ( 'matchplay' === $mode ) {
+			$result = MatchTransaction::run( 1, static fn() => FinalsService::record_matchplay( (int) $get( 'round' ), (int) $get( 'winner' ), '3&2' ) );
+			$out    = $err( $result ) ?? array( 'done' => true );
+		} elseif ( 'places' === $mode ) {
+			$result = FinalsService::set_places( (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}regions WHERE tournament_id = %d AND name = %s", $tid, $get( 'region' ) ) ), (int) $get( 'places' ), get_current_user_id() );
+			$out    = $err( $result ) ?? array( 'done' => true );
+		} elseif ( 'eligible' === $mode ) {
+			$out = array(
+				'eligible' => GoldenTicketService::eligible( $tid ),
+				'cutoff'   => GoldenTicketService::cutoff( $tid ),
+				'picks'    => GoldenTicketDraw::pick( GoldenTicketService::eligible( $tid ), $get( 'seed', 'x' ) ),
+			);
+		} elseif ( 'draw' === $mode ) {
+			$result = GoldenTicketService::draw( $tid, $get( 'seed' ), get_current_user_id() );
+			$out    = $err( $result ) ?? $result;
+		} elseif ( 'assign' === $mode ) {
+			$result = GoldenTicketService::assign( (int) $get( 'ticket' ), (int) $get( 'event' ) );
+			$out    = $err( $result ) ?? array( 'done' => true );
+		} elseif ( 'respond' === $mode ) {
+			$result = GoldenTicketService::respond( (int) $get( 'ticket' ), '1' === $get( 'accept', '1' ) );
+			$out    = $err( $result ) ?? array( 'done' => true );
+		} elseif ( 'expire' === $mode ) {
+			$out = array( 'expired' => GoldenTicketService::expire_due() );
+		} elseif ( 'withdraw_team' === $mode ) {
+			$wpdb->update( $p . 'teams', array( 'status' => 'withdrawn' ), array( 'id' => (int) $get( 'team' ) ) );
+			$out = array( 'done' => true );
+		} elseif ( 'event' === $mode ) {
+			$region = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}regions WHERE tournament_id = %d AND name = %s", $tid, $get( 'region', '' ) ) );
+			$event  = FinalsService::ensure_event( $tid, $get( 'kind', 'regional_final' ), $region > 0 ? $region : null );
+			$out   = $err( $event ) ?? $event;
+		}
+		wp_send_json( $out );
+	}
+);
