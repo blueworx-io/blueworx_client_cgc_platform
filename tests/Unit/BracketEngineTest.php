@@ -316,24 +316,26 @@ final class BracketEngineTest extends TestCase {
 		$this->assertSame( array(), BracketEngine::warnings( 64, 'exact_size' ) );
 		$codes = static fn( int $n, string $policy ): array => array_column( BracketEngine::warnings( $n, $policy ), 'code' );
 
-		$this->assertSame( array( 'byes', 'not_exact' ), $codes( 50, 'exact_size' ) );
+		$this->assertSame( array( 'byes', 'guarantee' ), $codes( 50, 'exact_size' ) );
 		$this->assertSame( array( 'byes', 'overflow' ), $codes( 50, 'late_entry' ) );
 		$this->assertSame( array( 'byes', 'guarantee' ), $codes( 50, 'r1_losers_only' ) );
 		$this->assertSame( 14, BracketEngine::warnings( 50, 'late_entry' )[0]['byes'] );
 		$this->assertSame( 7, BracketEngine::warnings( 50, 'late_entry' )[0]['reserved'] );
-		$this->assertSame( array( 'not_exact' ), $codes( 8, 'exact_size' ) );
+		$this->assertSame( array(), $codes( 8, 'exact_size' ), 'A full bracket of 8 needs no warning.' );
 		$this->assertSame( array(), $codes( 8, 'late_entry' ) );
 		$this->assertSame( array(), $codes( 16, 'exact_size' ) );
 		$this->assertSame( array( 'too_small' ), $codes( 1, 'exact_size' ) );
 		$this->assertSame( array( 'too_large' ), $codes( 65, 'exact_size' ) );
 	}
 
-	public function test_the_default_policy_publishes_only_power_of_two_groups(): void {
+	public function test_every_group_from_2_to_64_teams_can_be_published_with_byes(): void {
 		$this->assertTrue( BracketEngine::can_publish( 64, 'exact_size' ) );
 		$this->assertTrue( BracketEngine::can_publish( 32, 'exact_size' ) );
-		$this->assertFalse( BracketEngine::can_publish( 50, 'exact_size' ) );
-		$this->assertFalse( BracketEngine::can_publish( 8, 'exact_size' ), 'A full bracket of 8 is not one of the listed sizes.' );
-		$this->assertFalse( BracketEngine::can_publish( 2, 'exact_size' ) );
+		$this->assertTrue( BracketEngine::can_publish( 50, 'exact_size' ), 'An undersized group plays with byes.' );
+		$this->assertTrue( BracketEngine::can_publish( 8, 'exact_size' ) );
+		$this->assertTrue( BracketEngine::can_publish( 2, 'exact_size' ) );
+		$this->assertFalse( BracketEngine::can_publish( 65, 'exact_size' ), 'No group is over 64.' );
+		$this->assertFalse( BracketEngine::can_publish( 1, 'exact_size' ) );
 		$this->assertTrue( BracketEngine::can_publish( 16, 'exact_size' ) );
 		$this->assertTrue( BracketEngine::can_publish( 8, 'late_entry' ) );
 		$this->assertTrue( BracketEngine::can_publish( 50, 'late_entry' ) );
@@ -342,30 +344,66 @@ final class BracketEngineTest extends TestCase {
 		$this->assertFalse( BracketEngine::can_publish( 1, 'late_entry' ) );
 	}
 
-	public function test_groups_are_cut_into_sizes_the_default_policy_can_publish(): void {
-		$this->assertSame( array( 64, 32, 16 ), BracketEngine::group_sizes( 112 ) );
+	public function test_a_region_is_cut_into_groups_of_64_and_one_smaller_group_that_is_never_filled_up(): void {
+		$this->assertSame( array( 64, 48 ), BracketEngine::group_sizes( 112 ) );
 		$this->assertSame( array( 64, 64 ), BracketEngine::group_sizes( 128 ) );
 		$this->assertSame( array( 64, 6 ), BracketEngine::group_sizes( 70 ) );
-		$this->assertSame( array( 64, 32, 4 ), BracketEngine::group_sizes( 100 ) );
+		$this->assertSame( array( 64, 36 ), BracketEngine::group_sizes( 100 ) );
 		$this->assertSame( array( 10 ), BracketEngine::group_sizes( 10 ) );
 		$this->assertSame( array( 16 ), BracketEngine::group_sizes( 16 ) );
+		$this->assertSame( array( 50 ), BracketEngine::group_sizes( 50 ), 'A group of 50 is not topped up to 64.' );
 		$this->assertSame( array(), BracketEngine::group_sizes( 0 ) );
-		foreach ( array( 18, 31, 47, 63, 95, 130 ) as $n ) {
+		foreach ( array( 2, 18, 31, 47, 63, 64, 95, 130, 193 ) as $n ) {
 			$this->assertSame( $n, array_sum( BracketEngine::group_sizes( $n ) ), "n=$n: every team is placed" );
 		}
-		// A lone team left over is never merged into a full group: full groups stay 64, 32 or 16 so the default policy can publish them.
-		$this->assertSame( array( 64 ), BracketEngine::group_sizes( 65 ), 'One team over 64 does not break the full group.' );
-		$this->assertSame( array( 16 ), BracketEngine::group_sizes( 17 ) );
-		$this->assertSame( array( 64, 64 ), BracketEngine::group_sizes( 129 ) );
-		$this->assertSame( array( 64, 16 ), BracketEngine::group_sizes( 81 ) );
-		$this->assertSame( array( 64, 64, 64 ), BracketEngine::group_sizes( 193 ) );
-		$this->assertSame( array(), BracketEngine::group_sizes( 1 ), 'A pool of one team makes no group: the team stays unassigned.' );
-		foreach ( array( 17, 33, 65, 81, 129, 193 ) as $n ) {
-			$this->assertSame( $n - 1, array_sum( BracketEngine::group_sizes( $n ) ), "n=$n: only the one lone team waits unassigned" );
+		// A lone team cannot play: it shares the last full group, so 65 makes 33 and 32 (never one group of 65, never a team left out).
+		$this->assertSame( array( 33, 32 ), BracketEngine::group_sizes( 65 ) );
+		$this->assertSame( array( 64, 33, 32 ), BracketEngine::group_sizes( 129 ) );
+		$this->assertSame( array(), BracketEngine::group_sizes( 1 ), 'A region with one team makes no group: the team stays unassigned.' );
+		foreach ( range( 2, 260 ) as $n ) {
 			foreach ( BracketEngine::group_sizes( $n ) as $size ) {
-				$this->assertContains( $size, BracketEngine::EXACT_SIZES, "n=$n: every group is one the default policy publishes" );
+				$this->assertGreaterThanOrEqual( 2, $size, "n=$n: every group can play" );
+				$this->assertLessThanOrEqual( 64, $size, "n=$n: no group is over 64" );
 			}
 		}
+	}
+
+	public function test_a_random_draw_keeps_nearby_teams_together_and_is_repeatable(): void {
+		$teams = array();
+		foreach ( range( 1, 16 ) as $id ) {
+			$teams[] = array(
+				'id'             => $id,
+				'combined_index' => null,
+				'place'          => $id <= 8 ? 'United Kingdom|Bristol' : 'United Kingdom|Leeds',
+			);
+		}
+		$order = BracketEngine::order_teams( $teams, BracketEngine::SEED_RANDOM, 'abc' );
+		$this->assertSame( $order, BracketEngine::order_teams( $teams, BracketEngine::SEED_RANDOM, 'abc' ), 'The same seed gives the same draw.' );
+		$this->assertNotSame( $order, BracketEngine::order_teams( $teams, BracketEngine::SEED_RANDOM, 'other' ), 'A different seed gives a different draw.' );
+		$this->assertCount( 16, array_unique( $order ) );
+		// Round 1 matches are consecutive pairs of the seed order. Every pair is two Bristol teams or two Leeds teams.
+		$seeds = BracketEngine::seed_order( 16 );
+		for ( $i = 0; $i < 16; $i += 2 ) {
+			$a = $order[ $seeds[ $i ] - 1 ];
+			$b = $order[ $seeds[ $i + 1 ] - 1 ];
+			$this->assertSame( $a <= 8, $b <= 8, "Seeds {$seeds[$i]} and {$seeds[$i + 1]} are from the same city." );
+		}
+	}
+
+	public function test_a_random_draw_with_byes_still_places_every_team_once(): void {
+		$teams = array();
+		foreach ( range( 1, 11 ) as $id ) {
+			$teams[] = array(
+				'id'             => $id,
+				'combined_index' => null,
+				'place'          => $id % 3 ? 'United Kingdom|Bristol' : 'Ireland|Dublin',
+			);
+		}
+		$order = BracketEngine::order_teams( $teams, BracketEngine::SEED_RANDOM, 'byes' );
+		$this->assertCount( 11, $order );
+		$sorted = $order;
+		sort( $sorted );
+		$this->assertSame( range( 1, 11 ), $sorted );
 	}
 
 	public function test_seeded_random_is_repeatable_and_in_range(): void {

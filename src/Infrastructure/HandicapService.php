@@ -180,6 +180,17 @@ final class HandicapService {
 	}
 
 	/**
+	 * Why a player's saved handicap does not allow them to enter: no WHS index, or fewer than 3 rounds in 12 months.
+	 *
+	 * @param array<string, mixed> $player Player row.
+	 * @return list<array{code: string, message: string}> Empty when the player has an eligible WHS handicap.
+	 */
+	public static function handicap_problems( array $player ): array {
+		$index = isset( $player['handicap_index'] ) && '' !== (string) $player['handicap_index'] ? (float) $player['handicap_index'] : null;
+		return Eligibility::handicap_issues( $index, (int) ( $player['rounds_12m'] ?? 0 ) );
+	}
+
+	/**
 	 * Takes a handicap screenshot and puts the player's current figures in the verification queue.
 	 *
 	 * @param int                  $player_id Player.
@@ -194,7 +205,7 @@ final class HandicapService {
 		if ( null === $player ) {
 			return new WP_Error( 'cgc_no_player', __( 'Your player profile could not be found.', 'cgc' ) );
 		}
-		if ( null === $player['handicap_index'] || null === TierBadge::tier_for_rounds( (int) $player['rounds_12m'] ) ) {
+		if ( array() !== self::handicap_problems( $player ) ) {
 			return new WP_Error( 'cgc_profile_incomplete', __( 'Save your handicap index and at least 3 rounds from the last 12 months before you send a screenshot.', 'cgc' ) );
 		}
 
@@ -321,6 +332,12 @@ final class HandicapService {
 		$update        = array();
 		$status        = self::APPROVED;
 		$player_status = PlayerRepository::VERIFIED;
+
+		// A player with no WHS handicap, or fewer than 3 rounds, is not eligible: an organiser cannot approve them as they are.
+		// Adjusting sets the figures first (below), and rejecting is always allowed.
+		if ( 'approve' === $decision && array() !== self::handicap_problems( $player ) ) {
+			return new WP_Error( 'cgc_not_eligible', self::handicap_problems( $player )[0]['message'] . ' ' . __( 'Reject the verification, or adjust the figures to what the screenshot shows.', 'cgc' ) );
+		}
 
 		if ( 'reject' === $decision ) {
 			$status        = self::REJECTED;

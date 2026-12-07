@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace CGC\Championship\Domain\Registration;
 
+use CGC\Championship\Domain\Handicap\HandicapProfile;
 use DateTimeImmutable;
 use DateTimeZone;
 
@@ -34,6 +35,65 @@ final class Eligibility {
 	public const ROLE_RESERVE = 'reserve';
 
 	public const MAX_RESERVES = 2;
+
+	/**
+	 * Problems with a player's WHS handicap. To enter, a player needs a WHS handicap index and at least the
+	 * minimum number of rounds in the last 12 months (3): with fewer they are not eligible, and there is no lower tier
+	 * to fall back on (CGC, Demo Build Brief section 10).
+	 *
+	 * @param float|null $index      The player's WHS handicap index, or null when they have not entered one.
+	 * @param int        $rounds_12m Rounds recorded in the last 12 months.
+	 * @return list<array{code: string, message: string}>
+	 */
+	public static function handicap_issues( ?float $index, int $rounds_12m ): array {
+		if ( null === $index ) {
+			return array(
+				array(
+					'code'    => 'no_whs_handicap',
+					'message' => __( 'A player needs a WHS handicap index to enter. Add yours to your profile.', 'cgc' ),
+				),
+			);
+		}
+		$min = HandicapProfile::cgc()->min_rounds_12m;
+		if ( $rounds_12m < $min ) {
+			return array(
+				array(
+					'code'    => 'too_few_rounds',
+					/* translators: %d: rounds needed, such as 3. */
+					'message' => sprintf( __( 'A player needs at least %d rounds in the last 12 months to enter.', 'cgc' ), $min ),
+				),
+			);
+		}
+		return array();
+	}
+
+	/**
+	 * The index CGC plays a player off: an index above the cap (28.0) is capped automatically. A plus (negative)
+	 * index is never touched.
+	 *
+	 * @param float $index The player's WHS handicap index.
+	 */
+	public static function capped_index( float $index ): float {
+		$cap = HandicapProfile::cgc()->index_cap;
+		return null !== $cap ? min( $index, $cap ) : $index;
+	}
+
+	/**
+	 * The note for a player whose index is above the cap, or an empty string when nothing is capped.
+	 *
+	 * @param float|null $index The player's WHS handicap index.
+	 */
+	public static function cap_note( ?float $index ): string {
+		if ( null === $index || self::capped_index( $index ) >= $index ) {
+			return '';
+		}
+		return sprintf(
+			/* translators: 1: the player's index, such as 31.0; 2: the cap, such as 28.0. */
+			__( 'Your index of %1$s is above the CGC limit, so it is capped at %2$s automatically. Nothing else is needed from you.', 'cgc' ),
+			number_format( $index, 1, '.', '' ),
+			number_format( self::capped_index( $index ), 1, '.', '' )
+		);
+	}
 
 	/**
 	 * Age in whole years on a date, or null when the date of birth is missing or wrong.

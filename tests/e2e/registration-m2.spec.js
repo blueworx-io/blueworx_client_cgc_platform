@@ -362,6 +362,9 @@ test( 'a profile shows the tier live, and a screenshot goes to the admin queue t
 	await d.fill( '#cgc-pf-rounds', '4' );
 	await d.getByRole( 'button', { name: 'Save profile' } ).click();
 	await expect( d.locator( '.cgc-portal__notice--success' ) ).toContainText( 'Profile saved' );
+	// An index above 28 is capped automatically, and the player is told so (here and on the profile).
+	await expect( d.locator( '.cgc-portal__notice--success' ) ).toContainText( 'capped at 28.0 automatically' );
+	await expect( d.locator( '[data-cgc-cap-note]' ) ).toContainText( 'Your index of 30.0' );
 
 	for ( const p of [ a, guardian, d ] ) {
 		await p.setInputFiles( '#cgc-hu-file', { name: 'handicap.png', mimeType: 'image/png', buffer: PNG } );
@@ -459,6 +462,37 @@ test( 'a paid team cannot take a player who breaks the entry rules, and a profil
 	await expect( parent.locator( '.cgc-portal__notice--error' ) ).toContainText( 'Players under 18 need a parent or guardian' );
 	await parent.goto( S.portal );
 	await expect( parent.locator( '#cgc-pf-dob' ) ).toHaveValue( '1975-03-03' );
+} );
+
+test( 'the captain can hand the captaincy to another member, and an organiser can too, and both are audited', async ( { browser, baseURL } ) => {
+	const parent = S.pages.pam;
+	const admin = await adminPage( browser, baseURL );
+	const team = await adminFind( admin, `Team Pam ${ uniq }` );
+	await parent.goto( S.portal );
+	const kid = parent.locator( '.cgc-portal__members li', { hasText: 'Kid Two' } );
+	await kid.locator( '[data-cgc-make-captain]' ).click();
+	await expect( parent.locator( '.cgc-portal__notice--success' ) ).toContainText( 'The captain was changed' );
+	await expect( parent.locator( '.cgc-portal__members li' ).first() ).toContainText( 'Kid Two' );
+	let audit = await ( await admin.request.get( `/?cgc_test_m2=audit&entity=team&id=${ team.team.id }` ) ).json();
+	audit = audit.filter( ( row ) => row.action === 'team.captain_change' );
+	expect( audit ).toHaveLength( 1 );
+	expect( audit[ 0 ].reason ).toContain( 'Kid Two is now the captain, in place of Pam Parent' );
+	expect( audit[ 0 ].reason ).toContain( 'the captain' );
+
+	// Pam is no longer the captain, so she cannot do it again. An organiser can put her back, from the Registrations screen.
+	await parent.goto( S.portal );
+	await expect( parent.locator( '[data-cgc-make-captain]' ) ).toHaveCount( 0 );
+	await admin.goto( '/wp-admin/admin.php?page=cgc-registrations' );
+	await noPhpProblems( admin );
+	const form = admin.locator( `[data-cgc-captain-form="${ team.team.id }"]` );
+	await form.locator( 'select[name=member_id]' ).selectOption( { label: 'Pam Parent' } );
+	await form.getByRole( 'button', { name: 'Make captain' } ).click();
+	await expect( admin.locator( '.bw-notice--success' ) ).toContainText( 'The captain was changed' );
+	audit = ( await ( await admin.request.get( `/?cgc_test_m2=audit&entity=team&id=${ team.team.id }` ) ).json() ).filter( ( row ) => row.action === 'team.captain_change' );
+	expect( audit ).toHaveLength( 2 );
+	expect( audit[ 1 ].reason ).toContain( 'Pam Parent is now the captain' );
+	expect( audit[ 1 ].reason ).toContain( 'an organiser' );
+	expect( JSON.parse( audit[ 1 ].after_json ).captain_player_id ).not.toBe( JSON.parse( audit[ 1 ].before_json ).captain_player_id );
 } );
 
 test( 'a refused profile save leaves a waiting verification in the queue', async ( { browser, baseURL } ) => {

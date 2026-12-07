@@ -1,6 +1,6 @@
 <?php
 /**
- * Result disputes: the queue, the 24 hour SLA, messages to both teams and the ruling.
+ * Result disputes: the queue, messages to both teams and the ruling.
  *
  * @package CGC\Championship
  */
@@ -17,15 +17,32 @@ use WP_Error;
 
 /**
  * A dispute is raised when the other team says a result is wrong, or when Wedge's result does not match the one
- * worked out from the gross scores. The organisers have 24 hours to rule (the SLA). They see every scorecard, can
- * message both teams, and "Rule & resolve" ends the match with a reason that is audited.
+ * worked out from the gross scores. This is a simple example flow, not CGC's real process: the team raises the dispute
+ * in the app, an organiser sees every scorecard, can message both teams, and decides with a reason ("Rule & resolve").
+ * The decision is final: there is no appeal step and no time limit. process_url() is a placeholder for a link to CGC
+ * support's own dispute process.
  */
 final class DisputeService {
 
 	public const OPEN     = 'open';
 	public const RESOLVED = 'resolved';
 
-	public const SLA_HOURS = 24;
+	/**
+	 * Where CGC support's own dispute process is described. A placeholder until CGC gives the real address: it can be
+	 * pointed there with the cgc_dispute_process_url filter. Empty means no address is known yet.
+	 */
+	public static function process_url(): string {
+		return (string) apply_filters( 'cgc_dispute_process_url', '' );
+	}
+
+	/**
+	 * A short line with a link to "CGC support's dispute process", for screens that mention disputes. The link is a
+	 * placeholder (it goes nowhere) until process_url() is set.
+	 */
+	public static function process_link(): string {
+		$url = self::process_url();
+		return '<a href="' . ( '' === $url ? '#' : esc_url( $url ) ) . '" data-cgc-dispute-process' . ( '' === $url ? ' aria-disabled="true"' : ' target="_blank" rel="noopener"' ) . '>' . esc_html__( "CGC support's dispute process", 'cgc' ) . '</a>';
+	}
 
 	/**
 	 * Opens a dispute on a result that is waiting. Must run inside a MatchTransaction.
@@ -43,16 +60,14 @@ final class DisputeService {
 
 		$match_id = (int) $fixture['id'];
 		$now      = Clock::mysql();
-		$due      = Clock::now()->modify( '+' . self::SLA_HOURS . ' hours' )->format( 'Y-m-d H:i:s' );
 		$results  = Schema::table( 'match_results' );
 		$ok       = $wpdb->insert(
 			Schema::table( 'disputes' ),
 			MatchRepository::base_row( $tenant_id ) + array(
-				'match_id'   => $match_id,
-				'raised_by'  => $user_id,
-				'reason'     => mb_substr( $reason, 0, 2000 ),
-				'status'     => self::OPEN,
-				'sla_due_at' => $due,
+				'match_id'  => $match_id,
+				'raised_by' => $user_id,
+				'reason'    => mb_substr( $reason, 0, 2000 ),
+				'status'    => self::OPEN,
 			)
 		);
 		if ( false === $ok ) {
@@ -71,10 +86,7 @@ final class DisputeService {
 			'dispute_opened',
 			$team,
 			$user_id,
-			array(
-				'dispute_id' => $dispute_id,
-				'sla_due_at' => $due,
-			),
+			array( 'dispute_id' => $dispute_id ),
 			$tenant_id
 		)
 			|| false === AuditLogger::log(
@@ -86,7 +98,6 @@ final class DisputeService {
 				array(
 					'status'     => MatchRepository::DISPUTED,
 					'dispute_id' => $dispute_id,
-					'sla_due_at' => $due,
 				),
 				$tenant_id
 			) ) {
@@ -101,7 +112,7 @@ final class DisputeService {
 					__( 'The result of match %s is disputed', 'cgc' ),
 					(string) $fixture['code']
 				),
-				__( 'An organiser will look at both scorecards and rule within 24 hours. You may get a message from them here.', 'cgc' ),
+				__( 'An organiser will look at both scorecards and decide. The decision is final. You may get a message from them here.', 'cgc' ),
 				$match_id,
 				array(),
 				$tenant_id
@@ -126,64 +137,33 @@ final class DisputeService {
 	}
 
 	/**
-	 * Open disputes, the one due first on top, each with the match and every scorecard.
+	 * Open disputes, the oldest on top, each with the match and every scorecard.
 	 *
 	 * @param int $tenant_id Tenant.
-	 * @return list<array<string, mixed>> Dispute rows plus "match", "results", "left_seconds" (negative when overdue) and "messages".
+	 * @return list<array<string, mixed>> Dispute rows plus "match", "results" and "messages".
 	 */
 	public static function queue( int $tenant_id = 1 ): array {
 		global $wpdb;
 
 		$table = Schema::table( 'disputes' );
-		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE tenant_id = %d AND status = %s ORDER BY sla_due_at ASC, id ASC LIMIT 200", $tenant_id, self::OPEN ), ARRAY_A );
+		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE tenant_id = %d AND status = %s ORDER BY id ASC LIMIT 200", $tenant_id, self::OPEN ), ARRAY_A );
 		$out   = array();
-		$now   = Clock::now()->getTimestamp();
 		foreach ( is_array( $rows ) ? $rows : array() as $row ) {
 			$fixture = MatchRepository::get( (int) $row['match_id'], $tenant_id );
 			if ( null === $fixture ) {
 				continue;
 			}
-			$due                 = MatchRepository::time( (string) $row['sla_due_at'] );
-			$row['match']        = MatchRepository::with_names( $fixture );
-			$row['results']      = ResultService::for_match( (int) $row['match_id'], array( ResultService::DISPUTED ), $tenant_id );
-			$row['left_seconds'] = null === $due ? 0 : $due->getTimestamp() - $now;
-			$row['messages']     = array_values(
+			$row['match']    = MatchRepository::with_names( $fixture );
+			$row['results']  = ResultService::for_match( (int) $row['match_id'], array( ResultService::DISPUTED ), $tenant_id );
+			$row['messages'] = array_values(
 				array_filter(
 					MatchRepository::events( (int) $row['match_id'], 'dispute_message', $tenant_id ),
 					static fn( array $event ): bool => (int) ( $event['payload']['dispute_id'] ?? 0 ) === (int) $row['id']
 				)
 			);
-			$out[]               = $row;
+			$out[]           = $row;
 		}
 		return $out;
-	}
-
-	/**
-	 * A plain description of the time left on the SLA.
-	 *
-	 * @param int $seconds Seconds left, negative when overdue.
-	 */
-	public static function sla_text( int $seconds ): string {
-		$abs   = abs( $seconds );
-		$hours = intdiv( $abs, 3600 );
-		$mins  = intdiv( $abs % 3600, 60 );
-		$span  = sprintf(
-			/* translators: 1: hours, 2: minutes. */
-			__( '%1$dh %2$02dm', 'cgc' ),
-			$hours,
-			$mins
-		);
-		return $seconds < 0
-			? sprintf(
-				/* translators: %s: time such as 2h 05m. */
-				__( 'Overdue by %s', 'cgc' ),
-				$span
-			)
-			: sprintf(
-				/* translators: %s: time such as 23h 10m. */
-				__( '%s left', 'cgc' ),
-				$span
-			);
 	}
 
 	/**

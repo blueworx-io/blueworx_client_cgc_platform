@@ -267,6 +267,25 @@ final class Registration {
 	}
 
 	/**
+	 * The signed-in captain hands the captaincy to another member of the team.
+	 *
+	 * @param int $user_id   WordPress user.
+	 * @param int $member_id Row of the team member who becomes captain.
+	 * @return true|WP_Error
+	 */
+	public static function change_captain( int $user_id, int $member_id ): bool|WP_Error {
+		global $wpdb;
+
+		$table = Schema::table( 'team_members' );
+		$team  = (int) $wpdb->get_var( $wpdb->prepare( "SELECT team_id FROM {$table} WHERE id = %d AND tenant_id = 1", $member_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$check = self::captain_of( $user_id, $team );
+		if ( is_wp_error( $check ) ) {
+			return $check;
+		}
+		return TeamRepository::change_captain( $team, $member_id, __( 'the captain', 'cgc' ) );
+	}
+
+	/**
 	 * Pays for the signed-in captain's team.
 	 *
 	 * @param int $user_id WordPress user.

@@ -12,27 +12,19 @@ namespace CGC\Championship\Infrastructure;
 use CGC\Championship\Clock;
 use CGC\Championship\DemoMode;
 use CGC\Championship\Domain\Bracket\BracketEngine;
-use CGC\Championship\Domain\Championship\ChampionshipTemplate;
 use WP_Error;
 
 // Table names come from Schema::table(), never from input.
 // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
 /**
- * Data layer for cgc_groups (called cohorts in the brief). Teams are grouped by location: UK teams
- * spread over the four UK regions, Ireland, Belgium and the Netherlands form Europe, and every
- * other country is its own Rest of World pool. A pool is cut into groups of at most 64 teams.
- * Nothing here changes a group whose draw is published.
+ * Data layer for cgc_groups (called cohorts in the brief). An organiser sets each team's region by hand; the teams of a
+ * region are cut into groups of at most 64, and the last group may be smaller. A group is never filled up with
+ * teams from elsewhere: a smaller group plays with byes. Nothing here changes a group whose draw is published.
  */
 final class GroupService {
 
 	public const TARGET_SIZE = 64;
-
-	/**
-	 * A Rest of World city with at least this many teams (the smallest group that can be published)
-	 * gets groups of its own. Smaller cities share their country's groups.
-	 */
-	public const MIN_LOCAL_POOL = 16;
 
 	/**
 	 * Team statuses that are in the championship and so go into a group.
@@ -252,7 +244,7 @@ final class GroupService {
 					return $plan;
 				}
 				if ( array() === $plan ) {
-					return new WP_Error( 'cgc_nothing_to_group', __( 'At least two teams that are not in a group are needed to form a new group.', 'cgc' ) );
+					return new WP_Error( 'cgc_nothing_to_group', __( 'At least two teams that are not in a group, and have a region, are needed to form a new group.', 'cgc' ) );
 				}
 				$made = self::create_groups( $plan, $stage_id, array_map( static fn( array $row ): string => (string) $row['name'], $locked ), $tenant_id );
 				if ( null === $made ) {
@@ -312,6 +304,11 @@ final class GroupService {
 				}
 				if ( null !== $source && (int) $source['stage_id'] !== (int) $target['stage_id'] ) {
 					return new WP_Error( 'cgc_group_not_found', __( 'Both groups must be in the same stage.', 'cgc' ) );
+				}
+
+				// No group is ever over 64: a full group takes no more teams.
+				if ( count( self::locked_team_ids( $to_group, $tenant_id ) ?? array() ) >= self::TARGET_SIZE ) {
+					return new WP_Error( 'cgc_group_full', __( 'That group already has 64 teams, so it cannot take another. A group is never over 64.', 'cgc' ) );
 				}
 
 				$affected = array_values( array_filter( array( $from_id, $to_group ) ) );
@@ -425,7 +422,9 @@ final class GroupService {
 	}
 
 	/**
-	 * Works out the groups: pools by location, cut into groups of 64, then 32 and 16, with any rest in a group of its own.
+	 * Works out the groups. A team's region is set by an organiser by hand (set_team_region()); the teams of each
+	 * region are cut into groups of at most 64 (BracketEngine::group_sizes()), the last one smaller. A group is never
+	 * filled up with teams from another region. A team with no region is left out and stays unassigned.
 	 *
 	 * @param int  $tournament_id   Tournament id.
 	 * @param int  $tenant_id       Tenant.
@@ -438,11 +437,10 @@ final class GroupService {
 		$free = $only_unassigned ? ' AND ( t.group_id IS NULL OR t.group_id = 0 )' : '';
 
 		$teams = Schema::table( 'teams' );
-		$loc   = Schema::table( 'locations' );
 		$rows  = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT t.id, l.country, l.city FROM {$teams} t LEFT JOIN {$loc} l ON l.id = t.location_id
-				WHERE t.tournament_id = %d AND t.tenant_id = %d AND t.status IN ('approved','active'){$free} ORDER BY t.id ASC",
+				"SELECT t.id, t.region_id FROM {$teams} t
+				WHERE t.tournament_id = %d AND t.tenant_id = %d AND t.status IN ('approved','active') AND t.region_id IS NOT NULL AND t.region_id > 0{$free} ORDER BY t.id ASC",
 				$tournament_id,
 				$tenant_id
 			),
@@ -451,63 +449,131 @@ final class GroupService {
 		if ( ! is_array( $rows ) || Db::last_query_failed() ) {
 			return StructureTransaction::db_error(); // Checked before any other query clears the error.
 		}
-		$regions = self::region_ids( $tournament_id, $tenant_id );
+		$regions = array_flip( self::region_ids( $tournament_id, $tenant_id ) ); // Id => name.
 		if ( Db::last_query_failed() ) {
 			return StructureTransaction::db_error();
 		}
-		if ( ! isset( $regions['Rest of World'], $regions['Europe'] ) ) {
+		if ( array() === $regions ) {
 			return new WP_Error( 'cgc_no_regions', __( 'This tournament has no regions yet.', 'cgc' ) );
 		}
 
-		$cities = array();
-		foreach ( $rows as $row ) {
-			$key            = (string) $row['country'] . '|' . (string) $row['city'];
-			$cities[ $key ] = ( $cities[ $key ] ?? 0 ) + 1;
-		}
 		$pools = array();
 		foreach ( $rows as $row ) {
-			$country = (string) $row['country'];
-			$kind    = ChampionshipTemplate::kind_for_country( $country );
-			$key     = $kind;
-			if ( ChampionshipTemplate::KIND_ROW === $kind ) {
-				$local = '' !== (string) $row['city'] && $cities[ $country . '|' . $row['city'] ] >= self::MIN_LOCAL_POOL;
-				$key   = 'row:' . $country . ( $local ? ' - ' . $row['city'] : '' );
+			if ( isset( $regions[ (int) $row['region_id'] ] ) ) {
+				$pools[ (int) $row['region_id'] ][] = (int) $row['id'];
 			}
-			$pools[ $key ][] = (int) $row['id'];
 		}
 		ksort( $pools );
 
-		$uk_regions = array();
-		foreach ( ChampionshipTemplate::regions() as $region ) {
-			if ( ChampionshipTemplate::KIND_UK === $region['kind'] && isset( $regions[ $region['name'] ] ) ) {
-				$uk_regions[] = $region['name'];
-			}
-		}
-		$counter = array();
-		$plan    = array();
-		foreach ( $pools as $key => $ids ) {
+		$plan = array();
+		foreach ( $pools as $region_id => $ids ) {
 			$next = 0;
 			foreach ( BracketEngine::group_sizes( count( $ids ) ) as $g => $size ) {
-				if ( ChampionshipTemplate::KIND_UK === $key ) {
-					$region_name = $uk_regions[ $g % count( $uk_regions ) ]; // Until CGC gives a postcode map, UK groups take the regions in turn.
-					$label       = $region_name;
-				} elseif ( ChampionshipTemplate::KIND_EUROPE === $key ) {
-					$region_name = 'Europe';
-					$label       = 'Europe';
-				} else {
-					$region_name = 'Rest of World';
-					$label       = substr( $key, 4 );
-				}
-				$counter[ $label ] = ( $counter[ $label ] ?? 0 ) + 1;
-				$plan[]            = array(
-					'name'      => $label . ' ' . $counter[ $label ],
-					'region_id' => $regions[ $region_name ],
+				$plan[] = array(
+					'name'      => $regions[ $region_id ] . ' ' . ( $g + 1 ),
+					'region_id' => $region_id,
 					'team_ids'  => array_slice( $ids, $next, $size ),
 				);
-				$next             += $size;
+				$next  += $size;
 			}
 		}
 		return $plan;
+	}
+
+	/**
+	 * Sets the region of a team by hand. Regions are never worked out from a postcode or an address: an organiser
+	 * chooses one for each team. The change is audited. It does not move the team: build the groups again, or move it.
+	 *
+	 * @param int $team_id   Team.
+	 * @param int $region_id Region of the team's tournament, or 0 to clear it.
+	 * @param int $tenant_id Tenant.
+	 * @return true|WP_Error
+	 */
+	public static function set_team_region( int $team_id, int $region_id, int $tenant_id = 1 ): bool|WP_Error {
+		return StructureTransaction::run(
+			$tenant_id,
+			static function () use ( $team_id, $region_id, $tenant_id ): bool|WP_Error {
+				global $wpdb;
+
+				$teams = Schema::table( 'teams' );
+				$team  = $wpdb->get_row( $wpdb->prepare( "SELECT id, name, region_id, tournament_id, status FROM {$teams} WHERE id = %d AND tenant_id = %d FOR UPDATE", $team_id, $tenant_id ), ARRAY_A );
+				if ( ! is_array( $team ) ) {
+					return new WP_Error( 'cgc_team_not_found', __( 'That team does not exist.', 'cgc' ) );
+				}
+				$names = array_flip( self::region_ids( (int) $team['tournament_id'], $tenant_id ) );
+				if ( $region_id > 0 && ! isset( $names[ $region_id ] ) ) {
+					return new WP_Error( 'cgc_region_not_found', __( 'Choose one of the regions of this tournament.', 'cgc' ) );
+				}
+				$was = (int) $team['region_id'];
+				if ( $was === $region_id ) {
+					return true;
+				}
+				$done = $wpdb->update(
+					$teams,
+					array(
+						'region_id'  => $region_id > 0 ? $region_id : null,
+						'updated_at' => Clock::mysql(),
+					),
+					array(
+						'id'        => $team_id,
+						'tenant_id' => $tenant_id,
+					)
+				);
+				if ( false === $done ) {
+					return StructureTransaction::db_error();
+				}
+				$logged = AuditLogger::log(
+					'team.region',
+					'team',
+					$team_id,
+					sprintf(
+						/* translators: 1: team name, 2: region name. */
+						__( 'Region of %1$s set to %2$s by an organiser.', 'cgc' ),
+						(string) $team['name'],
+						$region_id > 0 ? $names[ $region_id ] : __( 'none', 'cgc' )
+					),
+					array( 'region_id' => $was > 0 ? $was : null ),
+					array( 'region_id' => $region_id > 0 ? $region_id : null ),
+					$tenant_id
+				);
+				return false === $logged ? StructureTransaction::db_error() : true;
+			}
+		);
+	}
+
+	/**
+	 * Entered teams with the region an organiser gave them, for the "Team regions" table.
+	 *
+	 * @param int $tournament_id Tournament.
+	 * @param int $tenant_id     Tenant.
+	 * @return list<array{id: int, name: string, region_id: int, group_id: int, country: string, city: string}>
+	 */
+	public static function team_regions( int $tournament_id, int $tenant_id = 1 ): array {
+		global $wpdb;
+
+		$teams = Schema::table( 'teams' );
+		$loc   = Schema::table( 'locations' );
+		$rows  = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT t.id, t.name, t.region_id, t.group_id, l.country, l.city FROM {$teams} t LEFT JOIN {$loc} l ON l.id = t.location_id
+				WHERE t.tournament_id = %d AND t.tenant_id = %d AND t.status IN ('approved','active') ORDER BY t.id ASC",
+				$tournament_id,
+				$tenant_id
+			),
+			ARRAY_A
+		);
+		$out   = array();
+		foreach ( is_array( $rows ) ? $rows : array() as $row ) {
+			$out[] = array(
+				'id'        => (int) $row['id'],
+				'name'      => (string) $row['name'],
+				'region_id' => (int) $row['region_id'],
+				'group_id'  => (int) $row['group_id'],
+				'country'   => (string) $row['country'],
+				'city'      => (string) $row['city'],
+			);
+		}
+		return $out;
 	}
 
 	/**

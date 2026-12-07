@@ -261,7 +261,7 @@ test( 'a bad signature, a stale timestamp and missing headers all get 401 and cr
 	expect( made.results[ 0 ].submitted_by ).toBe( '0' );
 } );
 
-test( 'a Wedge result whose margin does not match the scores becomes a dispute with a 24 hour timer', async () => {
+test( 'a Wedge result whose margin does not match the scores becomes a dispute in the queue', async () => {
 	const id = S.m.wbad;
 	const sides = await sidesOf( id );
 	const teams = { a: S.t[ 7 ].team, b: S.t[ 8 ].team };
@@ -277,14 +277,15 @@ test( 'a Wedge result whose margin does not match the scores becomes a dispute w
 	expect( made.results[ 0 ].margin_text ).toBe( '3&2' );
 	expect( made.disputes ).toHaveLength( 1 );
 	expect( made.disputes[ 0 ].status ).toBe( 'open' );
-	expect( made.disputes[ 0 ].sla_due_at ).toBe( '2027-05-11 18:00:00' );
+	expect( made.disputes[ 0 ].sla_due_at ).toBeNull(); // There is no time limit: a simple example flow.
 	expect( made.disputes[ 0 ].reason ).toContain( 'margin' );
 
 	await S.admin.goto( '/wp-admin/admin.php?page=cgc-results' );
 	await noPhpProblems( S.admin );
 	const row = S.admin.locator( '[data-cgc-disputes] tr[data-dispute="' + made.disputes[ 0 ].id + '"]' );
 	await expect( row ).toContainText( 'M5-WBAD' );
-	await expect( row.locator( '[data-cgc-sla]' ) ).toContainText( '24h 00m left' );
+	await expect( row.locator( '[data-cgc-sla]' ) ).toHaveCount( 0 );
+	await expect( S.admin.locator( '[data-cgc-dispute-help] [data-cgc-dispute-process]' ) ).toContainText( "CGC support's dispute process" );
 	await expect( row.locator( '[data-result]' ) ).toHaveCount( 1 );
 	await expect( S.admin.locator( '[data-cgc-wedge-events]' ) ).toContainText( 'evt_m5_bad' );
 } );
@@ -327,6 +328,9 @@ test( 'a captain enters the scorecard in the portal and the engine works out the
 	// The submitting team cannot confirm its own scorecard.
 	await expect( S.pages.a.locator( '[data-cgc-form="cgc_result_confirm"]' ) ).toHaveCount( 0 );
 	await expect( S.pages.a.locator( '#cgc-match' ) ).toContainText( 'Waiting for the other team' );
+	// Both teams confirm: sending the scorecard confirms it for the sender, and the other team has not yet.
+	await expect( S.pages.a.locator( `[data-cgc-team-confirmed="${ S.t.ui1.team }"]` ) ).toContainText( 'confirmed (sent the scorecard)' );
+	await expect( S.pages.a.locator( `[data-cgc-team-confirmed="${ S.t.ui2.team }"]` ) ).toContainText( 'has not confirmed yet' );
 	const own = await probe( 'svc', { call: 'confirm', id: String( id ), user: String( S.t.ui1.users.captain ) } );
 	expect( own.code ).toBe( 'cgc_own_result' );
 
@@ -337,6 +341,8 @@ test( 'a captain enters the scorecard in the portal and the engine works out the
 	await expect( S.pages.b.locator( '[data-cgc-confirm-by]' ) ).toContainText( '12 May 2027' );
 	await S.pages.b.locator( '[data-cgc-form="cgc_result_confirm"] button[type=submit]' ).click();
 	await expect( S.pages.b.locator( '.cgc-portal__notice--success' ) ).toContainText( 'Result confirmed' );
+	await expect( S.pages.b.locator( '[data-cgc-result="confirmed"]' ) ).toContainText( 'Confirmed by both teams' );
+	await expect( S.pages.b.locator( `[data-cgc-team-confirmed="${ S.t.ui2.team }"]` ) ).toContainText( 'confirmed' );
 	const done = await state( id );
 	expect( done.match.status ).toBe( 'completed' );
 	expect( Number( done.match.winner_team_id ) ).toBe( S.t.ui1.team );
@@ -344,7 +350,7 @@ test( 'a captain enters the scorecard in the portal and the engine works out the
 	expect( Number( ( await state( S.m.next1 ) ).match.team_a_id ) ).toBe( S.t.ui1.team );
 } );
 
-test( 'the other team disputes with its own scorecard and the organiser sees both with a 24 hour timer, messages both teams and rules', async ( { browser, baseURL } ) => {
+test( 'the other team disputes with its own scorecard and the organiser sees both, messages both teams and decides, and the decision is final', async ( { browser, baseURL } ) => {
 	const id = S.m.ui2;
 	const sides = await sidesOf( id );
 	const a = await ( await browser.newContext( { baseURL } ) ).newPage();
@@ -371,14 +377,15 @@ test( 'the other team disputes with its own scorecard and the organiser sees bot
 	expect( disputed.match.status ).toBe( 'disputed' );
 	expect( disputed.results.map( ( r ) => r.status ) ).toEqual( [ 'disputed', 'disputed' ] );
 	expect( disputed.disputes ).toHaveLength( 1 );
-	expect( disputed.disputes[ 0 ].sla_due_at ).toBe( '2027-05-11 18:00:00' );
+	expect( disputed.disputes[ 0 ].sla_due_at ).toBeNull();
 
 	await S.admin.goto( '/wp-admin/admin.php?page=cgc-results' );
 	await noPhpProblems( S.admin );
 	const row = S.admin.locator( '[data-cgc-disputes] tr[data-dispute="' + disputed.disputes[ 0 ].id + '"]' );
 	await expect( row ).toContainText( 'M5-UI2' );
 	await expect( row ).toContainText( 'We won holes 1 to 3' );
-	await expect( row.locator( '[data-cgc-sla]' ) ).toContainText( '24h 00m left' );
+	await expect( row.locator( '[data-cgc-sla]' ) ).toHaveCount( 0 );
+	await expect( S.admin.locator( '[data-cgc-dispute-help] [data-cgc-dispute-process]' ) ).toContainText( "CGC support's dispute process" );
 	await expect( row.locator( '[data-result]' ) ).toHaveCount( 2 );
 	await row.locator( 'textarea[name=message]' ).fill( 'Please each send a photo of your card.' );
 	await row.locator( '[data-decision=message] button[type=submit]' ).click();
@@ -386,10 +393,10 @@ test( 'the other team disputes with its own scorecard and the organiser sees bot
 	const after_message = await state( id );
 	expect( after_message.messages.filter( ( text ) => text.includes( 'photo of your card' ) ).length ).toBeGreaterThanOrEqual( 2 );
 
-	// Time passes: the timer turns into an overdue warning.
+	// Time passes: nothing times out, and nothing turns into an overdue warning.
 	await clock( '2027-05-11 20:30:00' );
 	await S.admin.reload();
-	await expect( S.admin.locator( '[data-cgc-sla]' ).first() ).toContainText( 'Overdue by 2h 30m' );
+	await expect( S.admin.locator( '[data-cgc-sla]' ) ).toHaveCount( 0 );
 
 	const again = S.admin.locator( '[data-cgc-disputes] tr[data-dispute="' + disputed.disputes[ 0 ].id + '"]' );
 	await again.locator( '[data-decision=resolve] input[value^="result:"]' ).nth( 1 ).check();

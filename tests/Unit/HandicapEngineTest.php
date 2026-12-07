@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace CGC\Championship\Tests\Unit;
 
+use CGC\Championship\Domain\Course\Tee;
 use CGC\Championship\Domain\Handicap\HandicapEngine;
 use CGC\Championship\Domain\Handicap\HandicapProfile;
 use CGC\Championship\Domain\Handicap\PlayerHandicap;
@@ -49,24 +50,36 @@ final class HandicapEngineTest extends TestCase {
 		return array_map( static fn( $r ): int => $r->strokes, $results );
 	}
 
-	public function test_cgc_worked_example_gives_0_7_15_20(): void {
+	public function test_cgc_worked_example_gives_0_7_15_19(): void {
+		// CGC's order: the index, then the tier allowance on the index, then the course handicap from the tee.
 		$results = HandicapEngine::calculate( $this->worked_example(), HandicapProfile::cgc() );
 
-		$this->assertSame( array( 0, 7, 15, 20 ), $this->strokes( $results ) );
-		$this->assertSame( array( 3, 10, 18, 23 ), array_map( static fn( $r ): int => $r->playing_handicap, $results ) );
+		$this->assertSame( array( 0, 7, 15, 19 ), $this->strokes( $results ) );
+		$this->assertSame( array( 3, 10, 18, 22 ), array_map( static fn( $r ): int => $r->playing_handicap, $results ) );
 		$this->assertEqualsWithDelta( 3.846, $results[0]->course_handicap_raw, 0.001 );
 		$this->assertEqualsWithDelta( 13.359, $results[1]->course_handicap_raw, 0.001 );
 		$this->assertEqualsWithDelta( 19.665, $results[2]->course_handicap_raw, 0.001 );
 		$this->assertEqualsWithDelta( 30.173, $results[3]->course_handicap_raw, 0.001 );
+		// 28.0 x 75% = 21.0, then 21.0 x 125 / 113 - 0.8 = 22.43 (the playing handicap), not 30.173 x 75% = 22.63.
+		$this->assertEqualsWithDelta( 22.43, $results[3]->playing_handicap_raw, 0.01 );
 		$this->assertSame( 28.0, $results[3]->index_used, 'Index 31.0 is capped to 28.0.' );
 		$this->assertSame( array( 1, 2, 1, 2 ), array_map( static fn( $r ): ?int => $r->tier, $results ) );
 	}
 
-	public function test_allowance_on_index_gives_0_7_15_19(): void {
-		$profile = HandicapProfile::cgc()->with( array( 'allowance_applies_to' => HandicapProfile::APPLIES_INDEX ) );
+	public function test_the_allowance_on_the_course_handicap_is_still_a_setting_and_gives_0_7_15_20(): void {
+		$profile = HandicapProfile::cgc()->with( array( 'allowance_applies_to' => HandicapProfile::APPLIES_COURSE_HANDICAP ) );
 		$results = HandicapEngine::calculate( $this->worked_example(), $profile );
 
-		$this->assertSame( array( 0, 7, 15, 19 ), $this->strokes( $results ) );
+		$this->assertSame( array( 0, 7, 15, 20 ), $this->strokes( $results ) );
+	}
+
+	public function test_a_half_stroke_rounds_up_after_the_course_handicap_is_worked_out(): void {
+		// Index 10.0 at 90% = 9.0; slope 113, CR = par gives a course handicap of exactly 9. With CR - par = 0.5 it is 9.5, which rounds up to 10.
+		$tee    = new Tee( 1, 'Yellow', 'male', 72, 72.5, 113, Fixtures::tee()->holes );
+		$player = new PlayerHandicapInput( 1, 10.0, 14, $tee );
+		$result = HandicapEngine::calculate( array( $player ), HandicapProfile::cgc() )[0];
+		$this->assertEqualsWithDelta( 9.5, $result->playing_handicap_raw, 0.0001 );
+		$this->assertSame( 10, $result->playing_handicap );
 	}
 
 	public function test_plain_whs_2024_gives_0_8_14_22(): void {
@@ -198,11 +211,25 @@ final class HandicapEngineTest extends TestCase {
 		$this->assertSame( 9, $result->playing_handicap ); // 10 x 90% = 9.
 	}
 
-	public function test_pro_plays_off_zero_by_default_and_counts_as_the_lowest(): void {
+	public function test_pro_plays_off_plus_two_by_default_and_counts_as_the_lowest(): void {
 		$pro     = new PlayerHandicapInput( 1, 2.0, 14, Fixtures::tee(), true );
 		$results = HandicapEngine::calculate( array( $pro, Fixtures::player( 2, 12.8, 6 ) ), HandicapProfile::cgc() );
-		$this->assertSame( 0, $results[0]->playing_handicap );
-		$this->assertSame( 10, $results[1]->strokes );
+		$this->assertSame( -2, $results[0]->playing_handicap, 'A plus handicap is held as a negative number.' );
+		$this->assertSame( 0, $results[0]->strokes );
+		// 12.8 x 75% = 9.6, then 9.6 x 125 / 113 - 0.8 = 9.82, rounded 10. Off the pro's +2 that is 12 strokes.
+		$this->assertSame( 12, $results[1]->strokes );
+	}
+
+	public function test_the_pro_playing_handicap_is_a_setting(): void {
+		$pro     = new PlayerHandicapInput( 1, 2.0, 14, Fixtures::tee(), true );
+		$other   = Fixtures::player( 2, 12.8, 6 );
+		$at_zero = HandicapEngine::calculate( array( $pro, $other ), HandicapProfile::cgc()->with( array( 'pro_playing_handicap' => 0 ) ) );
+		$this->assertSame( 0, $at_zero[0]->playing_handicap );
+		$this->assertSame( 10, $at_zero[1]->strokes );
+		$at_three = HandicapEngine::calculate( array( $pro, $other ), HandicapProfile::cgc()->with( array( 'pro_playing_handicap' => 3 ) ) );
+		$this->assertSame( 3, $at_three[0]->playing_handicap );
+		$this->assertSame( 0, $at_three[0]->strokes );
+		$this->assertSame( 7, $at_three[1]->strokes );
 	}
 
 	public function test_pro_handling_index_zero_uses_a_zero_index_through_the_tee(): void {
@@ -298,7 +325,7 @@ final class HandicapEngineTest extends TestCase {
 			Fixtures::player( 3, 18.5, 20, 'b' ),
 			Fixtures::player( 4, 31.0, 8, 'b' ),
 		);
-		$this->assertSame( array( 0, 7, 0, 5 ), $this->strokes( HandicapEngine::calculate( $players, $profile ) ) );
+		$this->assertSame( array( 0, 7, 0, 4 ), $this->strokes( HandicapEngine::calculate( $players, $profile ) ) );
 	}
 
 	public function test_half_even_rounding_is_a_setting(): void {
@@ -337,10 +364,11 @@ final class HandicapEngineTest extends TestCase {
 		$this->assertSame( 125, $snapshot['tee']['slope'] );
 		$this->assertSame( 71.2, $snapshot['tee']['course_rating'] );
 		$this->assertSame( 72, $snapshot['tee']['par'] );
-		$this->assertSame( 23, $snapshot['playing_handicap'] );
+		$this->assertSame( 22, $snapshot['playing_handicap'] );
 		$this->assertSame( 3, $snapshot['low'] );
-		$this->assertSame( 20, $snapshot['strokes'] );
+		$this->assertSame( 19, $snapshot['strokes'] );
 		$this->assertSame( 'pct_then_diff', $snapshot['method'] );
+		$this->assertSame( 'index', $snapshot['allowance_applies_to'] );
 		$this->assertSame( $profile->hash(), $snapshot['settings_hash'] );
 		$this->assertIsArray( json_decode( (string) json_encode( $snapshot ), true ) );
 	}

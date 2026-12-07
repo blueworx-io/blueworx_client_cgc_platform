@@ -52,7 +52,7 @@ final class ResultsAdmin {
 		if ( ! current_user_can( 'cgc_resolve_disputes' ) ) {
 			wp_die( esc_html__( 'You do not have permission to see this page.', 'cgc' ), '', array( 'response' => 403 ) );
 		}
-		Admin::open( __( 'Results and disputes', 'cgc' ), __( 'Disputed results (24 hour ruling time), results waiting for the other team, matches with no scorecard, and the Wedge link.', 'cgc' ) );
+		Admin::open( __( 'Results and disputes', 'cgc' ), __( 'Disputed results, results waiting for the other team, matches with no scorecard, and the Wedge link.', 'cgc' ) );
 		self::disputes();
 		self::awaiting();
 		self::overdue();
@@ -67,16 +67,15 @@ final class ResultsAdmin {
 		$queue = DisputeService::queue();
 		echo '<section class="bw-card bw-card--flush"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Dispute queue', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
 		if ( array() === $queue ) {
-			Admin::empty_state( __( 'No open disputes', 'cgc' ), __( 'A team that says a result is wrong, or a Wedge result that does not match the scores, appears here with a 24 hour timer.', 'cgc' ) );
+			Admin::empty_state( __( 'No open disputes', 'cgc' ), __( 'A team that says a result is wrong, or a Wedge result that does not match the scores, appears here. You decide it with a reason, and the decision is final.', 'cgc' ) );
 			echo '</div></section>';
 			return;
 		}
-		echo '<div class="bw-tablescroll"><table class="bw-table" data-cgc-disputes><thead><tr><th>' . esc_html__( 'Match', 'cgc' ) . '</th><th>' . esc_html__( 'Ruling due', 'cgc' ) . '</th><th>' . esc_html__( 'Why', 'cgc' ) . '</th><th>' . esc_html__( 'Scorecards', 'cgc' ) . '</th><th>' . esc_html__( 'Decision', 'cgc' ) . '</th></tr></thead><tbody>';
+		echo '<div class="bw-tablescroll"><table class="bw-table" data-cgc-disputes><thead><tr><th>' . esc_html__( 'Match', 'cgc' ) . '</th><th>' . esc_html__( 'Raised', 'cgc' ) . '</th><th>' . esc_html__( 'Why', 'cgc' ) . '</th><th>' . esc_html__( 'Scorecards', 'cgc' ) . '</th><th>' . esc_html__( 'Decision', 'cgc' ) . '</th></tr></thead><tbody>';
 		foreach ( $queue as $dispute ) {
-			$match   = $dispute['match'];
-			$overdue = (int) $dispute['left_seconds'] < 0;
+			$match = $dispute['match'];
 			echo '<tr data-dispute="' . esc_attr( (string) $dispute['id'] ) . '"><td><strong>' . esc_html( (string) $match['code'] ) . '</strong><span class="bw-table__sub">' . esc_html( (string) $match['team_a_name'] . ' v ' . (string) $match['team_b_name'] ) . '</span></td>';
-			echo '<td><span class="bw-badge ' . ( $overdue ? 'bw-badge--danger' : 'bw-badge--warning' ) . '" data-cgc-sla="' . esc_attr( (string) $dispute['sla_due_at'] ) . '">' . esc_html( DisputeService::sla_text( (int) $dispute['left_seconds'] ) ) . '</span><span class="bw-table__sub">' . esc_html( Admin::date( (string) $dispute['sla_due_at'] ) ) . '</span></td>';
+			echo '<td><span data-cgc-raised="' . esc_attr( (string) $dispute['created_at'] ) . '">' . esc_html( Admin::date( (string) $dispute['created_at'] ) ) . '</span></td>';
 			echo '<td>' . esc_html( (string) $dispute['reason'] );
 			foreach ( $dispute['messages'] as $message ) {
 				echo '<span class="bw-table__sub">' . esc_html(
@@ -92,7 +91,18 @@ final class ResultsAdmin {
 			self::dispute_forms( $dispute );
 			echo '</td></tr>';
 		}
-		echo '</tbody></table></div></div></section>';
+		echo '</tbody></table></div><p class="bw-table__sub" data-cgc-dispute-help>' . esc_html__( 'This is a simple example of a dispute flow: the team raises it in the app, you decide with a reason, and the decision is final. For the real process, see', 'cgc' ) . ' ' . wp_kses(
+			DisputeService::process_link(),
+			array(
+				'a' => array(
+					'href'                     => array(),
+					'target'                   => array(),
+					'rel'                      => array(),
+					'aria-disabled'            => array(),
+					'data-cgc-dispute-process' => array(),
+				),
+			)
+		) . '.</p></div></section>';
 	}
 
 	/**
@@ -222,7 +232,8 @@ final class ResultsAdmin {
 	 * The Wedge events and, in demo mode, the simulator.
 	 */
 	private static function wedge(): void {
-		echo '<section class="bw-card"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Wedge scoring link', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
+		echo '<section class="bw-card"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Wedge link (demo only)', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
+		echo '<p class="bw-field__help" data-cgc-scoring-route>' . esc_html__( 'Teams score their matches on the CGC scorecard in the player portal: that is how results are entered. The Wedge link below is not the scoring route, and "Simulate Wedge result" is for demos only.', 'cgc' ) . '</p>';
 		echo '<p class="bw-field__help">' . esc_html(
 			/* translators: %s: webhook address. */
 			sprintf( __( 'Wedge sends signed results to %s. Each request is checked (signature and a timestamp within 5 minutes), each event id is kept once, and the result is worked out again from the scores.', 'cgc' ), rest_url( 'cgc/v1/wedge/webhook' ) )

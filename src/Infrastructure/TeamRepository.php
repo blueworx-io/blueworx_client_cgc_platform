@@ -486,6 +486,115 @@ final class TeamRepository {
 	}
 
 	/**
+	 * Makes another team member the captain. The old captain takes the role the new captain had (second player or
+	 * reserve), so the team keeps one captain, one second player and its reserves. The change is audited.
+	 *
+	 * The caller checks who may do it: the captain of the team, or an organiser with cgc_manage_tournament.
+	 *
+	 * @param int    $team_id       Team.
+	 * @param int    $new_member_id Row of the team member who becomes captain (a member who has joined).
+	 * @param string $who           Who asked, in words for the audit log such as "the captain" or "an organiser".
+	 * @param int    $tenant_id     Tenant.
+	 * @return true|WP_Error
+	 */
+	public static function change_captain( int $team_id, int $new_member_id, string $who, int $tenant_id = 1 ): bool|WP_Error {
+		global $wpdb;
+
+		$team = self::get( $team_id, $tenant_id );
+		if ( null === $team || in_array( $team['status'], array( self::WITHDRAWN, 'dq' ), true ) ) {
+			return new WP_Error( 'cgc_team_closed', __( 'That team is no longer taking part.', 'cgc' ) );
+		}
+		$before = self::members( $team_id, true, $tenant_id );
+		$old    = null;
+		$new    = null;
+		foreach ( $before as $member ) {
+			if ( Eligibility::ROLE_CAPTAIN === $member['role'] ) {
+				$old = $member;
+			}
+			if ( (int) $member['id'] === $new_member_id ) {
+				$new = $member;
+			}
+		}
+		if ( null === $old || null === $new || null === $new['player_id'] ) {
+			return new WP_Error( 'cgc_not_a_member', __( 'Choose someone who has joined the team.', 'cgc' ) );
+		}
+		if ( (int) $old['id'] === (int) $new['id'] ) {
+			return new WP_Error( 'cgc_already_captain', __( 'That person is already the captain.', 'cgc' ) );
+		}
+		// The swapped roster must follow the entry rules (a pro still needs an amateur as captain or second player).
+		$after = array();
+		foreach ( $before as $member ) {
+			if ( (int) $member['id'] === (int) $old['id'] ) {
+				$member['role'] = $new['role'];
+			} elseif ( (int) $member['id'] === (int) $new['id'] ) {
+				$member['role'] = Eligibility::ROLE_CAPTAIN;
+			}
+			$after[] = $member;
+		}
+		$broken = self::new_issue( self::roster_issues( $team_id, $tenant_id, $before ), self::roster_issues( $team_id, $tenant_id, $after ), (string) $team['status'] );
+		if ( null !== $broken ) {
+			return new WP_Error( 'cgc_captain_breaks_rule', $broken['message'] );
+		}
+
+		if ( ! Db::begin( array( 'team_members', 'teams', 'audit_log' ) ) ) {
+			return self::db_error();
+		}
+		$now  = Clock::mysql();
+		$swap = array(
+			array( (int) $old['id'], (string) $new['role'] ),
+			array( (int) $new['id'], Eligibility::ROLE_CAPTAIN ),
+		);
+		$ok   = true;
+		foreach ( $swap as list( $member_id, $role ) ) {
+			$ok = $ok && false !== $wpdb->update(
+				Schema::table( 'team_members' ),
+				array(
+					'role'       => $role,
+					'updated_at' => $now,
+				),
+				array(
+					'id'        => $member_id,
+					'tenant_id' => $tenant_id,
+				)
+			);
+		}
+		$ok = $ok && false !== $wpdb->update(
+			Schema::table( 'teams' ),
+			array(
+				'captain_player_id' => (int) $new['player_id'],
+				'updated_at'        => $now,
+			),
+			array(
+				'id'        => $team_id,
+				'tenant_id' => $tenant_id,
+			)
+		);
+		$ok = $ok && false !== AuditLogger::log(
+			'team.captain_change',
+			'team',
+			$team_id,
+			sprintf(
+				/* translators: 1: new captain, 2: old captain, 3: who asked. */
+				__( '%1$s is now the captain, in place of %2$s (changed by %3$s).', 'cgc' ),
+				(string) $new['display_name'],
+				(string) $old['display_name'],
+				$who
+			),
+			array( 'captain_player_id' => (int) $old['player_id'] ),
+			array( 'captain_player_id' => (int) $new['player_id'] ),
+			$tenant_id
+		);
+		if ( ! $ok ) {
+			Db::rollback();
+			return self::db_error();
+		}
+		if ( ! Db::commit() ) {
+			return self::db_error();
+		}
+		return true;
+	}
+
+	/**
 	 * The first rule problem in a roster that the earlier roster did not already have.
 	 *
 	 * @param list<array{code: string, message: string, player_id: int}> $before Issues before a change.

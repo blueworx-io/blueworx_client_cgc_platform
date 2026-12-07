@@ -35,8 +35,14 @@ final class HandicapProfile {
 	public const LOW_ALL_PLAYERS = 'all_players_in_match';
 	public const LOW_PER_SIDE    = 'per_side';
 
-	public const PRO_PH_ZERO    = 'ph_zero';
+	// A pro plays off the playing handicap in pro_playing_handicap (CGC's answer: +2). A plus handicap is a negative number.
+	public const PRO_PH_FIXED   = 'ph_fixed';
 	public const PRO_INDEX_ZERO = 'index_zero';
+
+	/**
+	 * A pro's default playing handicap: +2, held as -2 because a plus handicap is below zero.
+	 */
+	public const DEFAULT_PRO_PLAYING_HANDICAP = -2;
 
 	public const PENALTY_PER_PLAYER = 'per_player';
 	public const PENALTY_PER_TEAM   = 'per_team';
@@ -56,7 +62,8 @@ final class HandicapProfile {
 	 * @param string                                                               $rounding             "half_up" or "half_even".
 	 * @param string                                                               $low_reference        "all_players_in_match" or "per_side".
 	 * @param array<string, float>                                                 $format_allowances    Percent by format key.
-	 * @param string                                                               $pro_handling         "ph_zero" or "index_zero".
+	 * @param string                                                               $pro_handling         "ph_fixed" or "index_zero".
+	 * @param int                                                                  $pro_playing_handicap A pro's playing handicap under "ph_fixed" (negative for a plus handicap).
 	 * @param int                                                                  $penalty_shots        Shots taken off a penalised player.
 	 * @param string                                                               $penalty_scope        "per_player" or "per_team".
 	 * @param string                                                               $freeze_at            "match_start", "stage_start" or a date (Y-m-d).
@@ -72,13 +79,16 @@ final class HandicapProfile {
 		public readonly string $low_reference,
 		public readonly array $format_allowances,
 		public readonly string $pro_handling,
+		public readonly int $pro_playing_handicap,
 		public readonly int $penalty_shots,
 		public readonly string $penalty_scope,
 		public readonly string $freeze_at
 	) {}
 
 	/**
-	 * CGC's published method: Rule 6.3 and Rules 2.1 to 2.6.
+	 * CGC's method, in the order CGC confirmed (Demo Build Brief section 10): the WHS index, then the tier allowance
+	 * applied to the index, then the course handicap from the tee played on the day, which is the playing handicap.
+	 * The lowest playing handicap in the match is then taken off. Rules 2.1 to 2.6.
 	 *
 	 * @return array<string, mixed>
 	 */
@@ -101,12 +111,13 @@ final class HandicapProfile {
 					'plus_pct'   => 90,
 				),
 			),
-			'allowance_applies_to' => self::APPLIES_COURSE_HANDICAP,
+			'allowance_applies_to' => self::APPLIES_INDEX,
 			'method'               => self::METHOD_PCT_THEN_DIFF,
 			'rounding'             => self::ROUND_HALF_UP,
 			'low_reference'        => self::LOW_ALL_PLAYERS,
 			'format_allowances'    => self::whs_format_allowances(),
-			'pro_handling'         => self::PRO_PH_ZERO,
+			'pro_handling'         => self::PRO_PH_FIXED,
+			'pro_playing_handicap' => self::DEFAULT_PRO_PLAYING_HANDICAP,
 			'penalty_shots'        => 0,
 			'penalty_scope'        => self::PENALTY_PER_PLAYER,
 			'freeze_at'            => self::FREEZE_MATCH_START,
@@ -142,10 +153,11 @@ final class HandicapProfile {
 	public static function whs_2024(): self {
 		return self::from_array(
 			array(
-				'index_cap'        => null,
-				'min_rounds_12m'   => 0,
-				'allowance_source' => self::SOURCE_FORMAT,
-				'method'           => self::METHOD_DIFF_THEN_PCT,
+				'index_cap'            => null,
+				'min_rounds_12m'       => 0,
+				'allowance_source'     => self::SOURCE_FORMAT,
+				'allowance_applies_to' => self::APPLIES_COURSE_HANDICAP,
+				'method'               => self::METHOD_DIFF_THEN_PCT,
 			)
 		);
 	}
@@ -157,10 +169,11 @@ final class HandicapProfile {
 	public static function whs_old(): self {
 		return self::from_array(
 			array(
-				'index_cap'        => null,
-				'min_rounds_12m'   => 0,
-				'allowance_source' => self::SOURCE_FORMAT,
-				'method'           => self::METHOD_PCT_THEN_DIFF,
+				'index_cap'            => null,
+				'min_rounds_12m'       => 0,
+				'allowance_source'     => self::SOURCE_FORMAT,
+				'allowance_applies_to' => self::APPLIES_COURSE_HANDICAP,
+				'method'               => self::METHOD_PCT_THEN_DIFF,
 			)
 		);
 	}
@@ -215,6 +228,11 @@ final class HandicapProfile {
 			throw new InvalidArgumentException( 'freeze_at must be match_start, stage_start or a date (Y-m-d).' );
 		}
 
+		$pro_ph = $d['pro_playing_handicap'];
+		if ( ! self::is_whole( $pro_ph ) || (int) $pro_ph < -10 || (int) $pro_ph > 54 ) {
+			throw new InvalidArgumentException( 'pro_playing_handicap must be a whole number from -10 (a +10) to 54.' );
+		}
+
 		$penalty = $d['penalty_shots'];
 		if ( ! self::is_whole( $penalty ) || (int) $penalty < 0 ) {
 			throw new InvalidArgumentException( 'penalty_shots must be zero or more.' );
@@ -230,7 +248,8 @@ final class HandicapProfile {
 			self::one_of( $d['rounding'], array( self::ROUND_HALF_UP, self::ROUND_HALF_EVEN ), 'rounding' ),
 			self::one_of( $d['low_reference'], array( self::LOW_ALL_PLAYERS, self::LOW_PER_SIDE ), 'low_reference' ),
 			$allowances,
-			self::one_of( $d['pro_handling'], array( self::PRO_PH_ZERO, self::PRO_INDEX_ZERO ), 'pro_handling' ),
+			self::one_of( $d['pro_handling'], array( self::PRO_PH_FIXED, self::PRO_INDEX_ZERO ), 'pro_handling' ),
+			(int) $pro_ph,
 			(int) $penalty,
 			self::one_of( $d['penalty_scope'], array( self::PENALTY_PER_PLAYER, self::PENALTY_PER_TEAM ), 'penalty_scope' ),
 			$freeze
@@ -264,6 +283,7 @@ final class HandicapProfile {
 			'low_reference'        => $this->low_reference,
 			'format_allowances'    => $this->format_allowances,
 			'pro_handling'         => $this->pro_handling,
+			'pro_playing_handicap' => $this->pro_playing_handicap,
 			'penalty_shots'        => $this->penalty_shots,
 			'penalty_scope'        => $this->penalty_scope,
 			'freeze_at'            => $this->freeze_at,

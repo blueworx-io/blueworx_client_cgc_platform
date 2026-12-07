@@ -11,6 +11,7 @@ namespace CGC\Championship\Infrastructure;
 
 use CGC\Championship\Clock;
 use CGC\Championship\DemoMode;
+use CGC\Championship\Settings;
 use DateTimeImmutable;
 use DateTimeZone;
 
@@ -49,6 +50,15 @@ final class TournamentRepository {
 	}
 
 	/**
+	 * The entry fee per team, in pence: the "entry_fee_pence" setting (CGC: £150). The setting is what teams are charged
+	 * and shown; the fee_pence column of a tournament is only the fee it was made with.
+	 */
+	public static function entry_fee_pence(): int {
+		$fee = Settings::get( 'entry_fee_pence', 15000 );
+		return is_int( $fee ) && $fee >= 0 ? $fee : 15000;
+	}
+
+	/**
 	 * Makes sure the default tournament, its first stage and its locations exist.
 	 *
 	 * @param int $tenant_id Tenant.
@@ -62,7 +72,7 @@ final class TournamentRepository {
 					'name'         => 'CGC Championship 2027',
 					'season_year'  => 2027,
 					'status'       => 'registering',
-					'fee_pence'    => 15000,
+					'fee_pence'    => self::entry_fee_pence(),
 					'template_key' => self::DEFAULT_TEMPLATE,
 				),
 				$tenant_id
@@ -104,7 +114,7 @@ final class TournamentRepository {
 				'status'            => (string) ( $data['status'] ?? 'registering' ),
 				'registration_mode' => 'open',
 				'fee_mode'          => 'team',
-				'fee_pence'         => (int) ( $data['fee_pence'] ?? 15000 ),
+				'fee_pence'         => (int) ( $data['fee_pence'] ?? self::entry_fee_pence() ),
 				'currency'          => 'GBP',
 				'team_size'         => 2,
 				'timezone'          => 'Europe/London',

@@ -23,13 +23,15 @@ final class HandicapProfileTest extends TestCase {
 		$this->assertSame( 28.0, $p->index_cap );
 		$this->assertSame( 3, $p->min_rounds_12m );
 		$this->assertSame( 'tier', $p->allowance_source );
-		$this->assertSame( 'course_handicap', $p->allowance_applies_to );
+		$this->assertSame( 'index', $p->allowance_applies_to, 'The allowance is applied to the index, then the course handicap is worked out.' );
 		$this->assertSame( 'pct_then_diff', $p->method );
 		$this->assertSame( 'half_up', $p->rounding );
 		$this->assertSame( 'all_players_in_match', $p->low_reference );
-		$this->assertSame( 'ph_zero', $p->pro_handling );
+		$this->assertSame( 'ph_fixed', $p->pro_handling );
+		$this->assertSame( -2, $p->pro_playing_handicap, 'Pros play off +2, held as -2.' );
 		$this->assertSame( 'match_start', $p->freeze_at );
 		$this->assertSame( 0, $p->penalty_shots );
+		$this->assertSame( 'course_handicap', HandicapProfile::whs_2024()->allowance_applies_to );
 		$this->assertSame( 90.0, $p->tier_for_rounds( 12 )['pct'] ?? null );
 		$this->assertSame( 75.0, $p->tier_for_rounds( 12 )['plus_pct'] ?? null );
 		$this->assertSame( 75.0, $p->tier_for_rounds( 3 )['pct'] ?? null );

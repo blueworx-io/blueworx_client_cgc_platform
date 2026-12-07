@@ -40,6 +40,7 @@ final class DrawAdmin {
 		add_action( 'admin_post_cgc_groups_build', array( self::class, 'handle_build' ) );
 		add_action( 'admin_post_cgc_groups_move', array( self::class, 'handle_move' ) );
 		add_action( 'admin_post_cgc_groups_unassigned', array( self::class, 'handle_unassigned' ) );
+		add_action( 'admin_post_cgc_team_region', array( self::class, 'handle_team_region' ) );
 		add_action( 'admin_post_cgc_draw_preview', array( self::class, 'handle_preview' ) );
 		add_action( 'admin_post_cgc_draw_swap', array( self::class, 'handle_swap' ) );
 		add_action( 'admin_post_cgc_draw_resolve', array( self::class, 'handle_resolve' ) );
@@ -80,7 +81,7 @@ final class DrawAdmin {
 		$in_groups     = array_sum( array_map( static fn( array $g ): int => (int) $g['team_count'], $groups ) );
 		$published     = count( array_filter( $groups, static fn( array $g ): bool => (bool) $g['published'] ) );
 
-		Admin::open( __( 'Groups', 'cgc' ), __( 'Teams are grouped by location, up to 64 to a group. Drag a team to another group to move it. Each move is audited.', 'cgc' ) );
+		Admin::open( __( 'Groups', 'cgc' ), __( 'Teams are grouped by the region you set for each team, up to 64 to a group. A smaller group is never filled up: it plays with byes. Drag a team to another group to move it. Each change is audited.', 'cgc' ) );
 		Admin::tournament_picker( self::GROUPS, $tournament_id );
 
 		echo '<div class="bw-summary" data-cgc-groups-summary>';
@@ -106,7 +107,7 @@ final class DrawAdmin {
 
 		// Build.
 		echo '<section class="bw-card"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Build groups', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
-		echo '<p>' . esc_html__( 'Puts every approved team into a group by location. UK teams are spread over South West, North West, Midlands and South East in turn until CGC supplies a postcode map. Building again replaces the groups and any draft draw, so moves you made by hand are lost.', 'cgc' ) . '</p>';
+		echo '<p>' . esc_html__( 'Puts every approved team into a group by its region, set in the Team regions table at the bottom of this page. Teams without a region are left out. Building again replaces the groups and any draft draw, so moves you made by hand are lost.', 'cgc' ) . '</p>';
 		self::form_open( 'cgc_groups_build', $tournament_id );
 		echo '<button type="submit" class="bw-btn bw-btn--primary" data-cgc-build' . ( $published > 0 ? ' disabled' : '' ) . '>' . esc_html__( 'Build groups', 'cgc' ) . '</button>';
 		if ( $published > 0 ) {
@@ -114,14 +115,14 @@ final class DrawAdmin {
 		}
 		echo '</form>';
 		if ( count( $unassigned ) >= 2 ) {
-			echo '<p>' . esc_html__( 'Teams that are not in a group (late entries, or a team left over) can form a new group. Existing groups and published draws are not touched.', 'cgc' ) . '</p>';
+			echo '<p>' . esc_html__( 'Teams that are not in a group and have a region can form a new group. Existing groups and published draws are not touched, and no group is topped up.', 'cgc' ) . '</p>';
 			self::form_open( 'cgc_groups_unassigned', $tournament_id );
 			echo '<button type="submit" class="bw-btn bw-btn--secondary" data-cgc-group-unassigned>' . esc_html__( 'Group the teams that are not in a group', 'cgc' ) . '</button></form>';
 		}
 		echo '</div></section>';
 
 		if ( array() === $groups && array() === $unassigned ) {
-			Admin::empty_state( __( 'No groups yet', 'cgc' ), __( 'Approve some teams, then build the groups.', 'cgc' ) );
+			Admin::empty_state( __( 'No groups yet', 'cgc' ), __( 'Approve some teams, set their regions, then build the groups.', 'cgc' ) );
 		}
 
 		$choices = array();
@@ -139,10 +140,49 @@ final class DrawAdmin {
 			echo '</div></section>';
 		}
 
+		self::regions_card( $tournament_id );
+
 		// One shared form for drag and drop: the script fills it in and sends it.
 		self::form_open( 'cgc_groups_move', $tournament_id, 'cgc-drag-form' );
 		echo '<input type="hidden" name="team_id" value=""><input type="hidden" name="to_group" value=""></form>';
 		Admin::close();
+	}
+
+	/**
+	 * The table where an organiser gives each entered team its region by hand.
+	 *
+	 * @param int $tournament_id Tournament.
+	 */
+	private static function regions_card( int $tournament_id ): void {
+		$teams = GroupService::team_regions( $tournament_id );
+		if ( array() === $teams ) {
+			return;
+		}
+		$regions = array_flip( GroupService::region_ids( $tournament_id ) );
+		$missing = count( array_filter( $teams, static fn( array $team ): bool => 0 === $team['region_id'] ) );
+		echo '<section class="bw-card bw-card--flush" data-cgc-team-regions><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Team regions', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
+		echo '<p>' . esc_html(
+			0 === $missing
+				? __( 'Every team has a region. Choose another one to change it.', 'cgc' )
+				: sprintf(
+					/* translators: %d: number of teams without a region. */
+					_n( '%d team has no region yet, so it is left out when the groups are built.', '%d teams have no region yet, so they are left out when the groups are built.', $missing, 'cgc' ),
+					$missing
+				)
+		) . '</p>';
+		echo '<div class="bw-tablescroll"><table class="bw-table"><thead><tr><th>' . esc_html__( 'Team', 'cgc' ) . '</th><th>' . esc_html__( 'Location', 'cgc' ) . '</th><th>' . esc_html__( 'Region', 'cgc' ) . '</th></tr></thead><tbody>';
+		foreach ( $teams as $team ) {
+			$location = '' === $team['city'] ? $team['country'] : $team['country'] . ' - ' . $team['city'];
+			echo '<tr data-cgc-team-region="' . esc_attr( (string) $team['id'] ) . '"><td><span class="bw-table__primary">' . esc_html( $team['name'] ) . '</span></td><td>' . esc_html( $location ) . '</td><td>';
+			self::form_open( 'cgc_team_region', $tournament_id );
+			echo '<input type="hidden" name="team_id" value="' . esc_attr( (string) $team['id'] ) . '"><span class="bw-select"><select class="bw-select__el" name="region_id" aria-label="' . esc_attr__( 'Region', 'cgc' ) . '">';
+			echo '<option value="0"' . selected( 0, $team['region_id'], false ) . '>' . esc_html__( 'No region', 'cgc' ) . '</option>';
+			foreach ( $regions as $id => $name ) {
+				echo '<option value="' . esc_attr( (string) $id ) . '"' . selected( $id, $team['region_id'], false ) . '>' . esc_html( $name ) . '</option>';
+			}
+			echo '</select></span> <button type="submit" class="bw-btn bw-btn--secondary bw-btn--sm">' . esc_html__( 'Save region', 'cgc' ) . '</button></form></td></tr>';
+		}
+		echo '</tbody></table></div></div></section>';
 	}
 
 	/**
@@ -291,6 +331,15 @@ final class DrawAdmin {
 	}
 
 	/**
+	 * Sets the region of a team by hand.
+	 */
+	public static function handle_team_region(): void {
+		self::guard_post( 'cgc_team_region' );
+		$result = GroupService::set_team_region( self::post_int( 'team_id' ), self::post_int( 'region_id' ) );
+		Admin::back( self::GROUPS, is_wp_error( $result ) ? $result : true, __( 'Region saved. Build the groups again, or move the team, for the change to reach a group.', 'cgc' ) );
+	}
+
+	/**
 	 * Moves a team to another group.
 	 */
 	public static function handle_move(): void {
@@ -398,7 +447,7 @@ final class DrawAdmin {
 		) . '">' . esc_html__( 'Open draw', 'cgc' ) . '</a></div></div><div class="bw-card__body">';
 		echo '<p class="bw-table__sub" data-cgc-venue>' . esc_html( self::venue_text( $group ) ) . '</p>';
 		foreach ( BracketEngine::warnings( count( $teams ), (string) $group['bye_policy'] ) as $warning ) {
-			if ( 'byes' === $warning['code'] || 'not_exact' === $warning['code'] || 'too_large' === $warning['code'] || 'too_small' === $warning['code'] ) {
+			if ( 'byes' === $warning['code'] || 'too_large' === $warning['code'] || 'too_small' === $warning['code'] ) {
 				echo '<div class="bw-notice bw-notice--warning" role="status" data-cgc-warning="' . esc_attr( $warning['code'] ) . '"><i class="bw-icon bw-notice__icon" data-lucide="triangle-alert"></i><div class="bw-notice__body"><p class="bw-notice__text">' . esc_html( self::warning_text( $warning ) ) . '</p></div></div>';
 			}
 		}
@@ -642,7 +691,6 @@ final class DrawAdmin {
 					__( '%1$d byes: seeds 1 to %1$d skip Round 1.', 'cgc' ),
 					$warning['byes']
 				),
-			'not_exact' => __( 'This group is not 64, 32 or 16 teams. The default bye policy will not publish it: move teams between groups, or choose another bye policy.', 'cgc' ),
 			'overflow' => 0 === $warning['reserved']
 				? sprintf(
 					/* translators: %d: number of bye teams. */
@@ -675,7 +723,7 @@ final class DrawAdmin {
 	 */
 	private static function methods(): array {
 		return array(
-			BracketEngine::SEED_RANDOM         => __( 'Random', 'cgc' ),
+			BracketEngine::SEED_RANDOM         => __( 'Random, keeping nearby teams together', 'cgc' ),
 			BracketEngine::SEED_COMBINED_INDEX => __( 'Combined handicap index', 'cgc' ),
 			BracketEngine::SEED_MANUAL         => __( 'Manual', 'cgc' ),
 		);
@@ -697,7 +745,7 @@ final class DrawAdmin {
 	 */
 	private static function policies(): array {
 		return array(
-			BracketEngine::POLICY_EXACT_SIZE => __( 'Exact size: publish groups of 64, 32 or 16 only', 'cgc' ),
+			BracketEngine::POLICY_EXACT_SIZE => __( 'Standard: any group size from 2 to 64 is published, with byes when it is under 64', 'cgc' ),
 			BracketEngine::POLICY_LATE_ENTRY => __( 'Late entry: reserves 2nd Chance Round 2 places for bye teams that lose in Round 2', 'cgc' ),
 			BracketEngine::POLICY_R1_ONLY    => __( 'Round 1 losers only: warn about the two-match guarantee', 'cgc' ),
 		);

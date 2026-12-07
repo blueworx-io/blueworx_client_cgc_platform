@@ -11,6 +11,7 @@ namespace CGC\Championship\Http;
 
 use CGC\Championship\DemoMode;
 use CGC\Championship\Domain\Payment\Money;
+use CGC\Championship\Domain\Registration\Eligibility;
 use CGC\Championship\Domain\Registration\TierBadge;
 use CGC\Championship\Infrastructure\FunnelReport;
 use CGC\Championship\Infrastructure\HandicapService;
@@ -49,6 +50,7 @@ final class Admin {
 		add_action( 'admin_post_cgc_admin_decide', array( self::class, 'handle_decide' ) );
 		add_action( 'admin_post_cgc_admin_refund', array( self::class, 'handle_refund' ) );
 		add_action( 'admin_post_cgc_admin_approve', array( self::class, 'handle_approve' ) );
+		add_action( 'admin_post_cgc_admin_captain', array( self::class, 'handle_captain' ) );
 	}
 
 	/**
@@ -190,6 +192,7 @@ final class Admin {
 					wp_nonce_field( 'cgc_admin_approve', '_cgc_nonce' );
 					echo '<button type="submit" class="bw-btn bw-btn--primary bw-btn--sm">' . esc_html__( 'Approve', 'cgc' ) . '</button></form>';
 				}
+				self::captain_form( (int) $team['id'], $tournament_id );
 				echo '</td></tr>';
 			}
 			echo '</tbody></table></div>';
@@ -359,6 +362,39 @@ final class Admin {
 			$message .= ' ' . __( 'Its draw could not be updated: open the Draw screen and press Update the draw.', 'cgc' );
 		}
 		self::back( 'cgc-payments', is_wp_error( $done ) ? $done : true, $message );
+	}
+
+	/**
+	 * The form that makes another member of a team its captain. Shown when the team has someone else who has joined.
+	 *
+	 * @param int $team_id       Team.
+	 * @param int $tournament_id Tournament shown on the screen.
+	 */
+	private static function captain_form( int $team_id, int $tournament_id ): void {
+		$others = array_filter( TeamRepository::members( $team_id, true ), static fn( array $member ): bool => Eligibility::ROLE_CAPTAIN !== $member['role'] );
+		$team   = TeamRepository::get( $team_id );
+		if ( array() === $others || null === $team || in_array( $team['status'], array( TeamRepository::WITHDRAWN, 'dq' ), true ) ) {
+			return;
+		}
+		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" data-cgc-captain-form="' . esc_attr( (string) $team_id ) . '"><input type="hidden" name="action" value="cgc_admin_captain"><input type="hidden" name="team_id" value="' . esc_attr( (string) $team_id ) . '"><input type="hidden" name="tournament" value="' . esc_attr( (string) $tournament_id ) . '">';
+		wp_nonce_field( 'cgc_admin_captain', '_cgc_nonce' );
+		echo '<span class="bw-select"><select class="bw-select__el" name="member_id" aria-label="' . esc_attr__( 'New captain', 'cgc' ) . '">';
+		foreach ( $others as $member ) {
+			echo '<option value="' . esc_attr( (string) $member['id'] ) . '">' . esc_html( (string) $member['display_name'] ) . '</option>';
+		}
+		echo '</select></span> <button type="submit" class="bw-btn bw-btn--secondary bw-btn--sm">' . esc_html__( 'Make captain', 'cgc' ) . '</button></form>';
+	}
+
+	/**
+	 * Makes another team member the captain. The change is audited.
+	 */
+	public static function handle_captain(): void {
+		check_admin_referer( 'cgc_admin_captain', '_cgc_nonce' );
+		if ( ! current_user_can( 'cgc_manage_tournament' ) ) {
+			wp_die( esc_html__( 'You do not have permission to do that.', 'cgc' ), '', array( 'response' => 403 ) );
+		}
+		$done = TeamRepository::change_captain( isset( $_POST['team_id'] ) ? absint( $_POST['team_id'] ) : 0, isset( $_POST['member_id'] ) ? absint( $_POST['member_id'] ) : 0, __( 'an organiser', 'cgc' ) );
+		self::back( self::SLUG, $done, __( 'The captain was changed.', 'cgc' ) );
 	}
 
 	/**

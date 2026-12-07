@@ -130,4 +130,25 @@ final class EligibilityTest extends TestCase {
 	public function test_a_team_without_a_captain_is_refused(): void {
 		$this->assertContains( 'no_captain', $this->codes( array() ) );
 	}
+	public function test_a_player_needs_a_whs_handicap_with_three_rounds_to_enter(): void {
+		$codes = static fn( ?float $index, int $rounds ): array => array_column( Eligibility::handicap_issues( $index, $rounds ), 'code' );
+		$this->assertSame( array( 'no_whs_handicap' ), $codes( null, 20 ) );
+		$this->assertSame( array( 'too_few_rounds' ), $codes( 12.4, 2 ), 'Fewer than 3 rounds is not eligible: there is no lower tier.' );
+		$this->assertSame( array( 'too_few_rounds' ), $codes( 12.4, 0 ) );
+		$this->assertSame( array(), $codes( 12.4, 3 ) );
+		$this->assertSame( array(), $codes( -1.2, 15 ), 'A plus handicap is a handicap.' );
+		$this->assertSame( array(), $codes( 0.0, 12 ) );
+	}
+
+	public function test_an_index_above_28_is_capped_automatically_with_a_note(): void {
+		$this->assertSame( 28.0, Eligibility::capped_index( 31.0 ) );
+		$this->assertSame( 28.0, Eligibility::capped_index( 28.0 ) );
+		$this->assertSame( 12.4, Eligibility::capped_index( 12.4 ) );
+		$this->assertSame( -2.0, Eligibility::capped_index( -2.0 ), 'A plus index is never touched by the cap.' );
+		$this->assertStringContainsString( '31.0', Eligibility::cap_note( 31.0 ) );
+		$this->assertStringContainsString( '28.0', Eligibility::cap_note( 31.0 ) );
+		$this->assertSame( '', Eligibility::cap_note( 28.0 ) );
+		$this->assertSame( '', Eligibility::cap_note( 12.4 ) );
+		$this->assertSame( '', Eligibility::cap_note( null ) );
+	}
 }
