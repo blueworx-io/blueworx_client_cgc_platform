@@ -70,6 +70,8 @@ test( 'build groups: 64 UK teams make one South West group, and the others go to
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Built 3 groups from 72 teams' );
 	await noPhpProblems( S.page );
 
+	// The 64-team South West card comes first and takes a moment to draw: wait for all three cards.
+	await expect( S.page.locator( '[data-group-card]' ) ).toHaveCount( 3 );
 	S.groups = await groupIds( S.page );
 	expect( Object.keys( S.groups ).sort() ).toEqual( [ 'Europe 1', 'Rest of World 1', 'South West 1' ] );
 	await expect( S.page.locator( '[data-summary=groups]' ) ).toHaveText( '3' );
@@ -341,7 +343,7 @@ test( 'a team with no region is left out until an organiser sets its region by h
 	await expect( S.page.locator( '[data-cgc-team-regions]' ) ).toContainText( '2 teams have no region yet' );
 	// With no region they cannot form a group.
 	await S.page.click( '[data-cgc-group-unassigned]' );
-	await expect( S.page.locator( '.bw-notice--danger' ) ).toContainText( 'with a region' );
+	await expect( S.page.locator( '.bw-notice--danger' ) ).toContainText( 'and have a region' );
 
 	// An organiser chooses the region for each team: nothing is worked out from a postcode.
 	for ( let i = 0; i < 2; i++ ) {
