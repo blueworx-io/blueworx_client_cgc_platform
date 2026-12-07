@@ -190,7 +190,7 @@ final class DrawAdmin {
 		// Bracket size, byes and the bye warnings describe the draw that will be published (the teams placed in its fixtures),
 		// not the group as it is now: after a team leaves, the two differ and the draw must be run again.
 		$draw_size = $drawn ? DrawService::drawn_team_count( $fixtures ) : $count;
-		$stale     = $drawn && ! $published && ! DrawService::draw_matches_teams( $fixtures, $teams );
+		$stale     = $drawn && ! $published && ! DrawService::draw_matches_teams( $fixtures, $teams, (string) $current['bye_policy'] );
 		$sizes     = BracketEngine::sizes( max( 2, $draw_size ) );
 		$policy    = (string) $group['bye_policy'];
 		$status    = $published ? __( 'Published', 'cgc' ) : ( $drawn ? __( 'Draft', 'cgc' ) : __( 'Not drawn', 'cgc' ) );

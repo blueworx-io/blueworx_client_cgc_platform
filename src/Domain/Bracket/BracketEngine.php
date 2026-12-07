@@ -114,15 +114,28 @@ final class BracketEngine {
 	/**
 	 * Every fixture of a group of n teams, pre-linked, with seeds in place of teams.
 	 *
-	 * @param int $n Number of teams, 2 to 64.
+	 * @param int    $n      Number of teams, 2 to 64.
+	 * @param string $policy Bye policy. Under late_entry the Round 1 losers are packed into the first 2nd Chance Round 1 matches, so the 2nd Chance Round 2 places that no match feeds stay free for bye teams that lose in Main Round 2.
 	 * @return list<array<string, mixed>>
 	 */
-	public static function structure( int $n ): array {
+	public static function structure( int $n, string $policy = self::POLICY_EXACT_SIZE ): array {
 		$sizes       = self::sizes( $n );
 		$order       = self::seed_order( $sizes['bracket_size'] );
 		$main_rounds = $sizes['main_rounds'];
 		$sc_rounds   = $sizes['second_chance_rounds'];
 		$fixtures    = array();
+		$packed      = self::POLICY_LATE_ENTRY === $policy && $sc_rounds >= 2;
+		$ranks       = array();
+		$losers      = 0;
+		if ( $packed ) {
+			// The played Round 1 matches in slot order: the k-th one sends its loser to the k-th place of 2nd Chance Round 1.
+			$first_round = intdiv( $sizes['bracket_size'], 2 );
+			for ( $slot = 1; $slot <= $first_round; $slot++ ) {
+				if ( $order[ 2 * $slot - 1 ] <= $n ) {
+					$ranks[ $slot ] = ++$losers;
+				}
+			}
+		}
 
 		for ( $round = 1; $round <= $main_rounds; $round++ ) {
 			$count = intdiv( $sizes['bracket_size'], 2 ** $round );
@@ -149,13 +162,16 @@ final class BracketEngine {
 					'status'     => 1 === $round && null === $seed_b ? 'bye' : 'pending',
 					'next'       => $round < $main_rounds ? self::link( self::MAIN, $round + 1, $slot ) : null,
 					// Round 1 losers drop to 2nd Chance: match i goes to 2nd Chance Round 1 match ceil(i/2), side a for odd i.
-					'loser_next' => 1 === $round && $sc_rounds > 0 ? self::link( self::SECOND_CHANCE, 1, $slot ) : null,
+					'loser_next' => 1 === $round && $sc_rounds > 0 ? self::loser_link( $slot, $packed, $ranks[ $slot ] ?? 0, $losers ) : null,
 				);
 			}
 		}
 
 		for ( $round = 1; $round <= $sc_rounds; $round++ ) {
 			$count = intdiv( $sizes['bracket_size'], 2 ** ( $round + 1 ) );
+			if ( $packed && 1 === $round ) {
+				$count = intdiv( $losers, 2 );
+			}
 			for ( $slot = 1; $slot <= $count; $slot++ ) {
 				$fixtures[] = array(
 					'key'        => self::key( self::SECOND_CHANCE, $round, $slot ),
@@ -177,16 +193,52 @@ final class BracketEngine {
 	}
 
 	/**
+	 * Where the loser of Main Round 1 match $slot goes. Normally 2nd Chance Round 1 match ceil(slot/2). Under
+	 * late_entry (packed) the k-th played match goes to 2nd Chance Round 1 match ceil(k/2), and an odd last loser
+	 * goes straight to the next place of 2nd Chance Round 2.
+	 *
+	 * @param int  $slot   Main Round 1 slot.
+	 * @param bool $packed Whether the late_entry packing applies.
+	 * @param int  $rank   Position among the played Round 1 matches (packed only).
+	 * @param int  $losers Number of played Round 1 matches (packed only).
+	 * @return array{bracket: string, round: int, slot: int, side: string}|null
+	 */
+	private static function loser_link( int $slot, bool $packed, int $rank, int $losers ): ?array {
+		if ( ! $packed ) {
+			return self::link( self::SECOND_CHANCE, 1, $slot );
+		}
+		if ( $rank <= 0 ) {
+			return null; // A bye: nobody loses.
+		}
+		if ( $rank <= 2 * intdiv( $losers, 2 ) ) {
+			return self::link( self::SECOND_CHANCE, 1, $rank );
+		}
+		return self::link( self::SECOND_CHANCE, 2, intdiv( $losers, 2 ) + 1 );
+	}
+
+	/**
+	 * How many 2nd Chance Round 2 places a late_entry group keeps free for bye teams that lose in Main Round 2:
+	 * floor(byes / 2). More bye teams than that losing in Round 2 is an overflow that needs an admin decision.
+	 *
+	 * @param int $n Number of teams.
+	 */
+	public static function late_entry_places( int $n ): int {
+		$sizes = self::sizes( $n );
+		return $sizes['second_chance_rounds'] >= 2 ? intdiv( $sizes['byes'], 2 ) : 0;
+	}
+
+	/**
 	 * Fixtures with teams in place. A bye team is already in Round 2. Round 1 home teams are random
 	 * but come from the draw seed, so the same seed gives the same draw.
 	 *
 	 * @param array<int, int> $team_ids_by_seed Team ids: the first is seed 1.
 	 * @param string          $draw_seed        Seed text stored with the draw.
+	 * @param string          $policy           Bye policy.
 	 * @return list<array<string, mixed>>
 	 */
-	public static function build( array $team_ids_by_seed, string $draw_seed ): array {
+	public static function build( array $team_ids_by_seed, string $draw_seed, string $policy = self::POLICY_EXACT_SIZE ): array {
 		$team_ids_by_seed = array_values( $team_ids_by_seed );
-		$fixtures         = self::structure( count( $team_ids_by_seed ) );
+		$fixtures         = self::structure( count( $team_ids_by_seed ), $policy );
 		$index            = array();
 		foreach ( $fixtures as $i => $fixture ) {
 			$index[ $fixture['key'] ] = $i;

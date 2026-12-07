@@ -32,6 +32,8 @@ final class Settings {
 			// A coin toss at the deadline decides the winner (Rule 5.7) or the date (the FAQ). The sources disagree: winner or date.
 			'coin_toss_mode'        => 'winner',
 			'second_chance_rule'    => 'first_played_match',
+			// When true a confirmed result moves the winner on at once; when false an organiser approves each advance (CGC > Progression).
+			'auto_advance'          => true,
 			'second_chance_penalty' => 1,
 			'default_tenant_id'     => 1,
 			// Demo switch: when true the mock payment gateway reports a failed payment.
@@ -78,6 +80,9 @@ final class Settings {
 			return false;
 		}
 		if ( 'coin_toss_mode' === $key && ! in_array( $value, array( 'winner', 'date' ), true ) ) {
+			return false;
+		}
+		if ( 'auto_advance' === $key && ! is_bool( $value ) ) {
 			return false;
 		}
 		$all = self::all();

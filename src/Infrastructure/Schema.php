@@ -278,6 +278,7 @@ final class Schema {
 					'loser_next_match_id' => 'fkn',
 					'loser_next_slot'     => 'intn',
 					'source'              => 'status', // manual, wedge, admin.
+					'advance_state'       => 'status', // Empty once the teams have moved on; held (waiting for an organiser to approve) or overflow (2nd Chance is full: waiting for a decision).
 				),
 				'keys' => array(
 					'KEY status_deadline (status, deadline_at)',

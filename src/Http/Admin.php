@@ -71,6 +71,7 @@ final class Admin {
 		DrawAdmin::add_menu( self::SLUG );
 		MatchAdmin::add_menu( self::SLUG );
 		ResultsAdmin::add_menu( self::SLUG );
+		ProgressionAdmin::add_menu( self::SLUG );
 		if ( DemoMode::enabled() ) {
 			self::$screens[] = (string) add_submenu_page( self::SLUG, __( 'Email outbox', 'cgc' ), __( 'Email outbox', 'cgc' ), 'cgc_manage_platform', 'cgc-emails', array( self::class, 'page_emails' ) );
 		}
@@ -121,6 +122,7 @@ final class Admin {
 		if ( ! in_array( $hook, self::$screens, true ) ) {
 			return;
 		}
+		ProgressionAdmin::enqueue( $hook );
 		blueworx_admin_design_enqueue();
 		blueworx_admin_design_enqueue_icons();
 		wp_enqueue_style( 'cgc-admin', plugins_url( 'assets/cgc-admin.css', CGC_PLUGIN_FILE ), array(), CGC_VERSION );

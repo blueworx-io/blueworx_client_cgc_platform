@@ -32,6 +32,14 @@ final class SettingsTest extends TestCase {
 		$this->assertSame( 48, Settings::get( 'escalation_hours' ) );
 	}
 
+	public function test_auto_advance_is_on_by_default_and_only_takes_a_yes_or_no(): void {
+		$this->assertTrue( Settings::get( 'auto_advance' ) );
+		$this->assertTrue( Settings::set( 'auto_advance', false ) );
+		$this->assertFalse( Settings::get( 'auto_advance' ) );
+		$this->assertFalse( Settings::set( 'auto_advance', 'sometimes' ) );
+		$this->assertFalse( Settings::get( 'auto_advance' ) );
+	}
+
 	public function test_unknown_keys_are_rejected(): void {
 		$this->assertFalse( Settings::set( 'nope', 1 ) );
 		$this->assertSame( 'fallback', Settings::get( 'nope', 'fallback' ) );

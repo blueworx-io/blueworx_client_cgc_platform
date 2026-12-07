@@ -14,6 +14,7 @@ use CGC\Championship\Http\DrawAdmin;
 use CGC\Championship\Http\MatchAdmin;
 use CGC\Championship\Http\Portal;
 use CGC\Championship\Http\PortalMatches;
+use CGC\Championship\Http\ProgressionAdmin;
 use CGC\Championship\Http\ResultsAdmin;
 use CGC\Championship\Http\SettingsAdmin;
 use CGC\Championship\Http\WedgeController;
@@ -38,6 +39,7 @@ final class Plugin {
 		MatchAdmin::register();
 		PortalMatches::register();
 		ResultsAdmin::register();
+		ProgressionAdmin::register();
 		SettingsAdmin::register();
 		WedgeController::register();
 		MatchJobs::register();
