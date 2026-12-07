@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.8.1
+## 0.8.2
 
-- Two group-builder tests fixed: one now waits for every group to appear, the other expects the error message the screen actually shows.
+- Group-builder tests fixed: they wait for every group card to appear, expect the error message the screen actually shows, and check the published group is not topped up against its own size.
 
 ## 0.8.0
 

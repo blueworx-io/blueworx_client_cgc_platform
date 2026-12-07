@@ -249,6 +249,8 @@ test( 'teams that are in no group can form a new group after a draw is published
 	await noPhpProblems( S.page );
 
 	await expect( S.page.locator( '[data-summary=unassigned]' ) ).toHaveText( '0' );
+	// The cards below the 64-team group take a moment to draw.
+	await expect( S.page.locator( '[data-group-card] .bw-card__title', { hasText: 'South West 2' } ) ).toBeVisible();
 	const groups = await groupIds( S.page );
 	expect( Object.keys( groups ) ).toContain( 'South West 2' );
 	await expect( S.page.locator( `[data-group-card="${ groups[ 'South West 2' ] }"] [data-cgc-team]` ) ).toHaveCount( 2 );
@@ -341,6 +343,9 @@ test( 'a team with no region is left out until an organiser sets its region by h
 	await noPhpProblems( S.page );
 	await expect( S.page.locator( '[data-summary=unassigned]' ) ).toHaveText( '2' );
 	await expect( S.page.locator( '[data-cgc-team-regions]' ) ).toContainText( '2 teams have no region yet' );
+	// How many the published South West group holds now (a team withdrew earlier), to show it is not topped up.
+	const southWest = S.page.locator( `[data-group-card="${ S.groups[ 'South West 1' ] }"] [data-cgc-team]` );
+	const before = await southWest.count();
 	// With no region they cannot form a group.
 	await S.page.click( '[data-cgc-group-unassigned]' );
 	await expect( S.page.locator( '.bw-notice--danger' ) ).toContainText( 'and have a region' );
@@ -355,11 +360,12 @@ test( 'a team with no region is left out until an organiser sets its region by h
 	await expect( S.page.locator( '[data-cgc-team-regions]' ) ).toContainText( 'Every team has a region' );
 	await S.page.click( '[data-cgc-group-unassigned]' );
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Formed 1 new groups from 2 teams' );
+	await expect( S.page.locator( '[data-group-card] .bw-card__title', { hasText: 'North West 1' } ) ).toBeVisible();
 	const groups = await groupIds( S.page );
 	expect( Object.keys( groups ) ).toContain( 'North West 1' );
 	await expect( S.page.locator( `[data-group-card="${ groups[ 'North West 1' ] }"] [data-cgc-team]` ) ).toHaveCount( 2 );
-	// The existing South West group (64 teams, published) was not topped up, and a full group takes no more teams.
-	await expect( S.page.locator( `[data-group-card="${ groups[ 'South West 1' ] }"] [data-cgc-team]` ) ).toHaveCount( 64 );
+	// The existing South West group (published) was not topped up.
+	await expect( southWest ).toHaveCount( before );
 	await noPhpProblems( S.page );
 } );
 
