@@ -113,6 +113,22 @@ final class MatchHandicaps {
 	}
 
 	/**
+	 * The handicap rules used when a stage has none of its own: the "handicap_method" setting (CGC or WHS), with a pro's
+	 * playing handicap and the 2nd Chance penalty taken from their settings (CGC: +2 and one stroke per player).
+	 *
+	 * @throws InvalidArgumentException When a setting is not a value the engine allows.
+	 */
+	public static function default_profile(): HandicapProfile {
+		return HandicapProfile::from_setting( (string) Settings::get( 'handicap_method', 'cgc' ) )->with(
+			array(
+				'pro_playing_handicap' => (int) Settings::get( 'pro_playing_handicap', HandicapProfile::DEFAULT_PRO_PLAYING_HANDICAP ),
+				'penalty_shots'        => (int) Settings::get( 'second_chance_penalty', 1 ),
+				'penalty_scope'        => HandicapProfile::PENALTY_PER_PLAYER,
+			)
+		);
+	}
+
+	/**
 	 * Whether the handicaps of a match are past the moment they freeze: the stage's freeze_at, which is the match start
 	 * by default (Rule 2.4), or the stage start, or a date.
 	 *
@@ -128,7 +144,7 @@ final class MatchHandicaps {
 		$json   = (string) ( $stage['handicap_profile_json'] ?? '' );
 		try {
 			$data    = '' !== $json ? json_decode( $json, true ) : null;
-			$profile = is_array( $data ) && array() !== $data ? HandicapProfile::from_array( $data ) : HandicapProfile::from_setting( (string) Settings::get( 'handicap_method', 'cgc' ) );
+			$profile = is_array( $data ) && array() !== $data ? HandicapProfile::from_array( $data ) : self::default_profile();
 		} catch ( InvalidArgumentException $e ) {
 			unset( $e );
 			return false;
@@ -252,7 +268,7 @@ final class MatchHandicaps {
 		$json    = $wpdb->get_var( $wpdb->prepare( "SELECT handicap_profile_json FROM {$stages} WHERE id = %d AND tenant_id = %d", (int) $fixture['stage_id'], $tenant_id ) );
 		try {
 			$data    = is_string( $json ) && '' !== $json ? json_decode( $json, true ) : null;
-			$profile = is_array( $data ) && array() !== $data ? HandicapProfile::from_array( $data ) : HandicapProfile::from_setting( (string) Settings::get( 'handicap_method', 'cgc' ) );
+			$profile = is_array( $data ) && array() !== $data ? HandicapProfile::from_array( $data ) : self::default_profile();
 		} catch ( InvalidArgumentException $e ) {
 			return new WP_Error( 'cgc_bad_profile', $e->getMessage() );
 		}

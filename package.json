@@ -1,6 +1,6 @@
 {
   "name": "cgc-championship",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "private": true,
   "description": "CGC Championship WordPress plugin (front-end bundles).",
   "scripts": {

@@ -180,6 +180,7 @@ final class Schema {
 					'name'              => 'str',
 					'captain_player_id' => 'fk',
 					'location_id'       => 'fkn',
+					'region_id'         => 'fkn', // Set by an organiser by hand (never from a postcode). The group builder groups teams by it.
 					'group_id'          => 'fkn',
 					'seed'              => 'intn',
 					'status'            => 'status', // draft, paid, approved, active, eliminated, qualified, withdrawn, dq.

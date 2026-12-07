@@ -11,6 +11,7 @@ namespace CGC\Championship\Http;
 
 use CGC\Championship\Domain\Scheduling\ProposalRules;
 use CGC\Championship\Domain\Scoring\ScorecardEngine;
+use CGC\Championship\Infrastructure\DisputeService;
 use CGC\Championship\Infrastructure\MatchHandicaps;
 use CGC\Championship\Infrastructure\MatchRepository;
 use CGC\Championship\Infrastructure\ResultService;
@@ -90,14 +91,14 @@ final class PortalResults {
 			$done = ResultService::submit( $match_id, $user_id, $gross, $putt_off, 1, $finished );
 			return is_wp_error( $done ) ? $done : sprintf(
 				/* translators: 1: margin, 2: hours. */
-				__( 'Scorecard sent (%1$s). The other team has %2$d hours to confirm or dispute it. If they say nothing, it is confirmed.', 'cgc' ),
+				__( 'Scorecard sent (%1$s). Sending it confirms it for your team. The other team has %2$d hours to confirm or dispute it. If they say nothing, it is confirmed automatically.', 'cgc' ),
 				(string) $done['computed']['margin_text'],
 				ResultService::confirm_hours()
 			);
 		}
 		$reason = isset( $_POST['reason'] ) ? mb_substr( sanitize_textarea_field( wp_unslash( (string) $_POST['reason'] ) ), 0, 1000 ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce checked in PortalMatches::dispatch().
 		$done   = ResultService::dispute( $match_id, $user_id, $reason, $gross, $putt_off );
-		return is_wp_error( $done ) ? $done : __( 'Dispute sent. An organiser will look at both scorecards and rule within 24 hours.', 'cgc' );
+		return is_wp_error( $done ) ? $done : __( 'Dispute sent. An organiser will look at both scorecards and decide. The decision is final.', 'cgc' );
 	}
 
 	/**
@@ -111,7 +112,7 @@ final class PortalResults {
 		$match_id = (int) $fixture['id'];
 		if ( in_array( $status, MatchRepository::ARRANGING, true ) ) {
 			if ( $core > 0 ) {
-				echo '<h5>' . esc_html__( 'Enter the scorecard', 'cgc' ) . '</h5><p class="cgc-portal__help">' . esc_html__( 'Enter what each player scored on each hole (the shots taken, not the net score). Use P for a pick-up. The strokes each player gets on a hole are shown in the box. The winner and the margin are worked out for you. Submit within 48 hours of the match; the other team then confirms it.', 'cgc' ) . '</p>';
+				echo '<h5>' . esc_html__( 'Enter the scorecard', 'cgc' ) . '</h5><p class="cgc-portal__help">' . esc_html__( 'Enter what each player scored on each hole (the shots taken, not the net score). Use P for a pick-up. The strokes each player gets on a hole are shown in the box. The winner and the margin are worked out for you. Submit within 48 hours of the match. Sending it confirms it for your team; the other team then confirms it too.', 'cgc' ) . '</p>';
 				self::form( $fixture, 'cgc_result_submit', __( 'Submit the scorecard', 'cgc' ), false );
 			}
 			return;
@@ -123,6 +124,7 @@ final class PortalResults {
 		$latest = $results[ count( $results ) - 1 ];
 		echo '<h5>' . esc_html__( 'Result', 'cgc' ) . '</h5>';
 		self::summary( $fixture, $latest );
+		self::confirmations( $fixture, $latest );
 		if ( MatchRepository::SUBMITTED === $status && $core > 0 && (int) ( $latest['computed']['submitted_team_id'] ?? 0 ) !== $core ) {
 			$left = MatchRepository::time( (string) $latest['submitted_at'] );
 			if ( null !== $left ) {
@@ -133,14 +135,64 @@ final class PortalResults {
 			}
 			PortalMatches::form_open( 'cgc_result_confirm', $match_id );
 			echo '<button type="submit" class="cgc-portal__button">' . esc_html__( 'Confirm this result', 'cgc' ) . '</button></form>';
-			echo '<h5>' . esc_html__( 'Dispute this result', 'cgc' ) . '</h5><p class="cgc-portal__help">' . esc_html__( 'If it is wrong, say why. You can add your own scorecard below. An organiser looks at both and rules within 24 hours.', 'cgc' ) . '</p>';
+			echo '<h5>' . esc_html__( 'Dispute this result', 'cgc' ) . '</h5><p class="cgc-portal__help">' . esc_html__( 'If it is wrong, say why. You can add your own scorecard below. An organiser looks at both and decides. The decision is final.', 'cgc' ) . ' ' . wp_kses_post( self::process_help() ) . '</p>';
 			self::form( $fixture, 'cgc_result_dispute', __( 'Dispute the result', 'cgc' ), true );
 		} elseif ( MatchRepository::SUBMITTED === $status && $core > 0 ) {
 			echo '<p class="cgc-portal__help">' . esc_html__( 'Waiting for the other team to confirm or dispute it.', 'cgc' ) . '</p>';
 		}
 		if ( MatchRepository::DISPUTED === $status ) {
-			echo '<p class="cgc-portal__notice" role="status" data-cgc-disputed>' . esc_html__( 'This result is disputed. An organiser will rule within 24 hours and may message both teams.', 'cgc' ) . '</p>';
+			echo '<p class="cgc-portal__notice" role="status" data-cgc-disputed>' . esc_html__( 'This result is disputed. An organiser will decide, and may message both teams. The decision is final.', 'cgc' ) . ' ' . wp_kses_post( self::process_help() ) . '</p>';
 		}
+	}
+
+	/**
+	 * A sentence that points to "CGC support's dispute process" (a placeholder link until CGC gives the address). Safe HTML.
+	 */
+	private static function process_help(): string {
+		return wp_kses(
+			esc_html__( 'For the real process, see', 'cgc' ) . ' ' . DisputeService::process_link() . '.',
+			array(
+				'a' => array(
+					'href'                     => array(),
+					'target'                   => array(),
+					'rel'                      => array(),
+					'aria-disabled'            => array(),
+					'data-cgc-dispute-process' => array(),
+				),
+			)
+		);
+	}
+
+	/**
+	 * Who has confirmed a result. Sending the scorecard confirms it for the team that sent it; the other team confirms
+	 * it, or it is confirmed automatically when the confirm window passes with no answer.
+	 *
+	 * @param array<string, mixed> $fixture Match row with names.
+	 * @param array<string, mixed> $result  Result row.
+	 */
+	private static function confirmations( array $fixture, array $result ): void {
+		$status = (string) $result['status'];
+		if ( ! in_array( $status, array( ResultService::SUBMITTED, ResultService::CONFIRMED, ResultService::AUTO_CONFIRMED ), true ) || 'admin' === (string) ( $result['source'] ?? '' ) ) {
+			return;
+		}
+		$sender = (int) ( $result['computed']['submitted_team_id'] ?? 0 );
+		if ( $sender <= 0 ) {
+			return;
+		}
+		echo '<ul class="cgc-portal__help" data-cgc-confirmations>';
+		foreach ( array( (int) $fixture['team_a_id'], (int) $fixture['team_b_id'] ) as $team ) {
+			if ( $team === $sender ) {
+				$text = __( 'confirmed (sent the scorecard)', 'cgc' );
+			} elseif ( ResultService::CONFIRMED === $status ) {
+				$text = __( 'confirmed', 'cgc' );
+			} elseif ( ResultService::AUTO_CONFIRMED === $status ) {
+				$text = __( 'confirmed automatically (no answer in time)', 'cgc' );
+			} else {
+				$text = __( 'has not confirmed yet', 'cgc' );
+			}
+			echo '<li data-cgc-team-confirmed="' . esc_attr( (string) $team ) . '">' . esc_html( MatchRepository::team_name( $team ) . ': ' . $text ) . '</li>';
+		}
+		echo '</ul>';
 	}
 
 	/**
@@ -154,10 +206,13 @@ final class PortalResults {
 		$labels   = array(
 			ResultService::SUBMITTED      => __( 'Waiting for confirmation', 'cgc' ),
 			ResultService::DISPUTED       => __( 'Disputed', 'cgc' ),
-			ResultService::CONFIRMED      => __( 'Confirmed', 'cgc' ),
-			ResultService::AUTO_CONFIRMED => __( 'Confirmed (no answer in time)', 'cgc' ),
+			ResultService::CONFIRMED      => __( 'Confirmed by both teams', 'cgc' ),
+			ResultService::AUTO_CONFIRMED => __( 'Confirmed automatically (no answer in time)', 'cgc' ),
 		);
-		$method   = array(
+		if ( 'admin_override' === (string) ( $computed['method'] ?? '' ) && ResultService::CONFIRMED === (string) $result['status'] ) {
+			$labels[ ResultService::CONFIRMED ] = __( 'Decided by an organiser', 'cgc' );
+		}
+		$method = array(
 			ScorecardEngine::SUDDEN_DEATH => __( 'sudden death', 'cgc' ),
 			ScorecardEngine::PUTT_OFF     => __( 'putt-off', 'cgc' ),
 			'admin_override'              => __( 'organiser ruling', 'cgc' ),

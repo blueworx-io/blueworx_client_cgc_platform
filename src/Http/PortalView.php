@@ -272,7 +272,7 @@ final class PortalView {
 		$team_id    = (int) $team['id'];
 		$is_captain = (int) $team['captain_player_id'] === (int) $player['id'];
 		$tournament = TournamentRepository::get( $tournament_id );
-		$fee        = Money::format( (int) ( $tournament['fee_pence'] ?? 15000 ), (string) ( $tournament['currency'] ?? 'GBP' ) );
+		$fee        = Money::format( TournamentRepository::entry_fee_pence(), (string) ( $tournament['currency'] ?? 'GBP' ) );
 		$payment    = PaymentService::latest_for_team( $team_id );
 		$members    = TeamRepository::members( $team_id );
 		$issues     = TeamRepository::roster_issues( $team_id );
@@ -328,6 +328,11 @@ final class PortalView {
 						) . '</span>';
 					}
 				}
+			}
+			if ( $is_captain && Eligibility::ROLE_CAPTAIN !== $member['role'] && TeamRepository::ACCEPTED === $member['invite_status'] && ! in_array( $team['status'], array( TeamRepository::WITHDRAWN, 'dq' ), true ) ) {
+				self::form_open( 'cgc_captain_change', 'cgc-portal__inline' );
+				echo '<input type="hidden" name="member_id" value="' . esc_attr( (string) $member['id'] ) . '">';
+				echo '<button type="submit" class="cgc-portal__button cgc-portal__button--link" data-cgc-make-captain>' . esc_html__( 'Make captain', 'cgc' ) . '</button></form>';
 			}
 			if ( $is_captain && Eligibility::ROLE_CAPTAIN !== $member['role'] && ! in_array( $team['status'], array( TeamRepository::WITHDRAWN, 'dq' ), true ) ) {
 				self::form_open( 'cgc_member_remove', 'cgc-portal__inline' );
@@ -407,6 +412,10 @@ final class PortalView {
 		echo '<div class="cgc-portal__card" id="cgc-profile"><h3>' . esc_html__( 'Your handicap', 'cgc' ) . '</h3>';
 		echo '<p class="cgc-portal__meta">' . esc_html__( 'Tier', 'cgc' ) . ': <span class="cgc-portal__badge" data-cgc-tier-badge data-t1="' . esc_attr( (string) TierBadge::min_rounds( 1 ) ) . '" data-t2="' . esc_attr( (string) TierBadge::min_rounds( 2 ) ) . '" data-none="' . esc_attr( __( 'No tier', 'cgc' ) ) . '">' . esc_html( TierBadge::label( $rounds ) ) . '</span> &middot; ' . esc_html( self::verification_label( $status ) ) . '</p>';
 		echo '<p class="cgc-portal__help">' . esc_html__( 'Tier 1 is 12 or more rounds in the last 12 months. Tier 2 is 3 to 11. With fewer than 3 you cannot be verified. An index above 28 plays as 28.', 'cgc' ) . '</p>';
+		$cap_note = Eligibility::cap_note( null === $player['handicap_index'] ? null : (float) $player['handicap_index'] );
+		if ( '' !== $cap_note ) {
+			echo '<p class="cgc-portal__notice" role="status" data-cgc-cap-note>' . esc_html( $cap_note ) . '</p>';
+		}
 
 		self::form_open( 'cgc_profile_save' );
 		self::select(

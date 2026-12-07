@@ -9,7 +9,12 @@ declare(strict_types=1);
 
 namespace CGC\Championship\Tests\Unit;
 
+use CGC\Championship\Domain\Handicap\HandicapEngine;
+use CGC\Championship\Domain\Handicap\PlayerHandicapInput;
+use CGC\Championship\Infrastructure\MatchHandicaps;
+use CGC\Championship\Infrastructure\TournamentRepository;
 use CGC\Championship\Settings;
+use CGC\Championship\Tests\Support\Fixtures;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -55,5 +60,48 @@ final class SettingsTest extends TestCase {
 	public function test_unknown_keys_are_rejected(): void {
 		$this->assertFalse( Settings::set( 'nope', 1 ) );
 		$this->assertSame( 'fallback', Settings::get( 'nope', 'fallback' ) );
+	}
+	public function test_cgc_s_answers_are_the_defaults(): void {
+		$this->assertSame( 1, Settings::get( 'second_chance_penalty' ), 'One stroke per 2nd Chance player.' );
+		$this->assertSame( -2, Settings::get( 'pro_playing_handicap' ), 'Pros play off +2, held as -2.' );
+		$this->assertSame( 15000, Settings::get( 'entry_fee_pence' ), 'The entry fee is 150 pounds a team.' );
+		$this->assertSame( 15000, TournamentRepository::entry_fee_pence() );
+	}
+
+	public function test_the_new_rule_settings_only_take_sensible_whole_numbers(): void {
+		$this->assertFalse( Settings::set( 'second_chance_penalty', -1 ) );
+		$this->assertFalse( Settings::set( 'second_chance_penalty', '1' ) );
+		$this->assertTrue( Settings::set( 'second_chance_penalty', 2 ) );
+		$this->assertFalse( Settings::set( 'pro_playing_handicap', 99 ) );
+		$this->assertFalse( Settings::set( 'pro_playing_handicap', 1.5 ) );
+		$this->assertFalse( Settings::set( 'entry_fee_pence', -5 ) );
+		$this->assertFalse( Settings::set( 'entry_fee_pence', '15000' ) );
+		$this->assertTrue( Settings::set( 'entry_fee_pence', 17500 ) );
+		$this->assertSame( 17500, TournamentRepository::entry_fee_pence() );
+	}
+
+	public function test_a_handicap_is_written_and_read_the_way_golfers_write_it(): void {
+		$this->assertSame( '+2', Settings::format_handicap( -2 ) );
+		$this->assertSame( '0', Settings::format_handicap( 0 ) );
+		$this->assertSame( '3', Settings::format_handicap( 3 ) );
+		$this->assertSame( -2, Settings::parse_handicap( '+2' ) );
+		$this->assertSame( 0, Settings::parse_handicap( ' 0 ' ) );
+		$this->assertSame( 3, Settings::parse_handicap( '3' ) );
+		$this->assertNull( Settings::parse_handicap( '2.5' ) );
+		$this->assertNull( Settings::parse_handicap( 'two' ) );
+	}
+
+	public function test_the_match_rules_use_the_pro_and_penalty_settings(): void {
+		$profile = MatchHandicaps::default_profile();
+		$this->assertSame( -2, $profile->pro_playing_handicap );
+		$this->assertSame( 1, $profile->penalty_shots );
+		Settings::set( 'pro_playing_handicap', 0 );
+		Settings::set( 'second_chance_penalty', 2 );
+		$profile = MatchHandicaps::default_profile();
+		$this->assertSame( 0, $profile->pro_playing_handicap );
+		$this->assertSame( 2, $profile->penalty_shots );
+		$pro     = new PlayerHandicapInput( 1, 2.0, 14, Fixtures::tee(), true );
+		$results = HandicapEngine::calculate( array( $pro ), $profile );
+		$this->assertSame( 0, $results[0]->playing_handicap );
 	}
 }

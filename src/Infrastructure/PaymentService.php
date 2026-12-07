@@ -79,7 +79,7 @@ final class PaymentService {
 		if ( null === $tournament ) {
 			return new WP_Error( 'cgc_no_tournament', __( 'This tournament could not be found.', 'cgc' ) );
 		}
-		$amount   = (int) $tournament['fee_pence'];
+		$amount   = TournamentRepository::entry_fee_pence();
 		$currency = (string) $tournament['currency'];
 
 		$now  = Clock::mysql();

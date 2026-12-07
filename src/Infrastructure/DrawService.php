@@ -89,6 +89,7 @@ final class DrawService {
 						static fn( array $t ): array => array(
 							'id'             => (int) $t['id'],
 							'combined_index' => $t['combined_index'],
+							'place'          => (string) $t['country'] . '|' . (string) $t['city'],
 						),
 						$teams
 					),
@@ -279,7 +280,7 @@ final class DrawService {
 					return new WP_Error( 'cgc_draw_changed', __( 'This draw was changed after you opened it, perhaps in another window. Check the draw as it is now, then publish it.', 'cgc' ) );
 				}
 				if ( ! BracketEngine::can_publish( count( $teams ), (string) $group['bye_policy'] ) ) {
-					return new WP_Error( 'cgc_cannot_publish', __( 'This group cannot be published as it is: the default bye policy needs a group of 64, 32 or 16 teams. Move teams between groups, or choose another bye policy and draw again.', 'cgc' ) );
+					return new WP_Error( 'cgc_cannot_publish', __( 'This group cannot be published as it is: the default bye policy needs a group of 2 to 64 teams.', 'cgc' ) );
 				}
 
 				$now    = Clock::mysql();

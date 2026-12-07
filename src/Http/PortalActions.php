@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace CGC\Championship\Http;
 
+use CGC\Championship\Domain\Registration\Eligibility;
 use CGC\Championship\Infrastructure\HandicapService;
 use CGC\Championship\Infrastructure\MagicLink;
 use CGC\Championship\Infrastructure\PlayerRepository;
@@ -33,6 +34,7 @@ final class PortalActions {
 		'cgc_invite_respond',
 		'cgc_guardian_claim',
 		'cgc_member_remove',
+		'cgc_captain_change',
 		'cgc_profile_save',
 		'cgc_handicap_upload',
 	);
@@ -214,6 +216,15 @@ final class PortalActions {
 	}
 
 	/**
+	 * The captain hands the captaincy to another member of the team.
+	 */
+	private static function captain_change(): void {
+		$input = self::post();
+		$done  = Registration::change_captain( get_current_user_id(), (int) ( $input['member_id'] ?? 0 ) );
+		self::finish( is_wp_error( $done ) ? $done : null, __( 'The captain was changed.', 'cgc' ) );
+	}
+
+	/**
 	 * Saves the player's profile and handicap details.
 	 */
 	private static function profile_save(): void {
@@ -221,8 +232,14 @@ final class PortalActions {
 		if ( null === $player ) {
 			self::finish( new WP_Error( 'cgc_no_player', __( 'Your player profile could not be found.', 'cgc' ) ) );
 		}
-		$saved = HandicapService::save_profile( (int) $player['id'], self::post() );
-		self::finish( is_wp_error( $saved ) ? $saved : null, __( 'Profile saved.', 'cgc' ) );
+		$saved   = HandicapService::save_profile( (int) $player['id'], self::post() );
+		$message = __( 'Profile saved.', 'cgc' );
+		if ( ! is_wp_error( $saved ) ) {
+			// An index above 28 is capped automatically. Say so, so the player knows what CGC will use.
+			$note     = Eligibility::cap_note( null === $saved['handicap_index'] ? null : (float) $saved['handicap_index'] );
+			$message .= '' === $note ? '' : ' ' . $note;
+		}
+		self::finish( is_wp_error( $saved ) ? $saved : null, $message );
 	}
 
 	/**

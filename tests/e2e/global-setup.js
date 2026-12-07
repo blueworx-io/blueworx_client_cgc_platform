@@ -700,8 +700,10 @@ add_action( 'init', function () {
 		$now = gmdate( 'Y-m-d H:i:s' );
 		foreach ( array( 'United Kingdom' => absint( $_GET['uk'] ?? 64 ), 'Ireland' => absint( $_GET['ireland'] ?? 3 ), 'Australia' => absint( $_GET['australia'] ?? 5 ) ) as $country => $count ) {
 			$location = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}locations WHERE tournament_id = %d AND country = %s ORDER BY id ASC LIMIT 1", $tid, $country ) );
+			// An organiser sets each team's region by hand: UK teams South West, Ireland Europe, Australia Rest of World.
+			$region_id = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}regions WHERE tournament_id = %d AND name = %s", $tid, array( 'United Kingdom' => 'South West', 'Ireland' => 'Europe', 'Australia' => 'Rest of World' )[ $country ] ) );
 			for ( $i = 1; $i <= $count; $i++ ) {
-				$wpdb->insert( $p . 'teams', array( 'tenant_id' => 1, 'created_at' => $now, 'updated_at' => $now, 'tournament_id' => $tid, 'name' => sprintf( 'E2E %s %02d', $country, $i ), 'captain_player_id' => 0, 'location_id' => $location, 'status' => 'approved', 'route' => 'main' ) );
+				$wpdb->insert( $p . 'teams', array( 'tenant_id' => 1, 'created_at' => $now, 'updated_at' => $now, 'tournament_id' => $tid, 'name' => sprintf( 'E2E %s %02d', $country, $i ), 'captain_player_id' => 0, 'location_id' => $location, 'region_id' => $region_id, 'status' => 'approved', 'route' => 'main' ) );
 				// Publishing checks the entry rules: each team has a verified captain and second player.
 				$team_id = (int) $wpdb->insert_id;
 				foreach ( array( 'captain', 'player2' ) as $role ) {
@@ -767,9 +769,10 @@ add_action( 'init', function () {
 		$tid      = \CGC\Championship\Infrastructure\TournamentRepository::default_id();
 		$now      = gmdate( 'Y-m-d H:i:s' );
 		$location = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}locations WHERE tournament_id = %d AND country = 'United Kingdom' ORDER BY id ASC LIMIT 1", $tid ) );
+		$region_id = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}regions WHERE tournament_id = %d AND name = 'South West'", $tid ) );
 		$added    = 0;
 		for ( $i = 1; $i <= absint( $_GET['count'] ?? 2 ); $i++ ) {
-			$wpdb->insert( $p . 'teams', array( 'tenant_id' => 1, 'created_at' => $now, 'updated_at' => $now, 'tournament_id' => $tid, 'name' => sprintf( 'E2E Late %02d', $i ), 'captain_player_id' => 0, 'location_id' => $location, 'status' => 'approved', 'route' => 'main' ) );
+			$wpdb->insert( $p . 'teams', array( 'tenant_id' => 1, 'created_at' => $now, 'updated_at' => $now, 'tournament_id' => $tid, 'name' => sprintf( 'E2E Late %02d', $i ), 'captain_player_id' => 0, 'location_id' => $location, 'region_id' => empty( $_GET['noregion'] ) ? $region_id : null, 'status' => 'approved', 'route' => 'main' ) );
 			$team_id = (int) $wpdb->insert_id;
 			foreach ( array( 'captain', 'player2' ) as $role ) {
 				$wpdb->insert( $p . 'players', array( 'tenant_id' => 1, 'created_at' => $now, 'updated_at' => $now, 'user_id' => 9500000 + $team_id * 2 + ( 'captain' === $role ? 0 : 1 ), 'display_name' => 'E2E late ' . $team_id . ' ' . $role, 'dob' => '1990-01-01', 'governing_body' => 'WHS', 'handicap_index' => 10, 'verification_status' => 'verified' ) );
