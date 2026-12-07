@@ -2,7 +2,7 @@
 
 For the production dev team. Updated at the end of every milestone. Spec: `docs/BUILD_BRIEF.md`.
 
-Current state: **M8 Notifications and announcements, v0.10.0** on top of **M7 Finals and Golden Ticket, v0.9.1** and **Rework to Seb's answers (M1, M2, M3, M5), v0.8.x** on top of M6 Bracket progression and overrides (0.7.5: no code change, a release to check the site updates itself; 0.7.4: M6 review fixes, see "Override" and "Auto-advance winners" below). Checked: PHPUnit (`tests/Unit/ProgressionRulesTest.php`: late-entry packing, the home rule and the override methods, plus a settings test) and Playwright (`tests/e2e/progression-m6.spec.js`, see "Bracket progression and overrides (M6)").
+Current state: **M8 Notifications and announcements, v0.10.1** on top of **M7 Finals and Golden Ticket, v0.9.1** and **Rework to Seb's answers (M1, M2, M3, M5), v0.8.x** on top of M6 Bracket progression and overrides (0.7.5: no code change, a release to check the site updates itself; 0.7.4: M6 review fixes, see "Override" and "Auto-advance winners" below). Checked: PHPUnit (`tests/Unit/ProgressionRulesTest.php`: late-entry packing, the home rule and the override methods, plus a settings test) and Playwright (`tests/e2e/progression-m6.spec.js`, see "Bracket progression and overrides (M6)").
 
 ## What is real vs mocked
 
