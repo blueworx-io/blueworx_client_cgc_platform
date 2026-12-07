@@ -723,6 +723,10 @@ final class DrawService {
 				}
 			}
 		} while ( $changed );
+		// A result settled here is a finished match like any other: tell the finals, which send the winners on.
+		foreach ( array_merge( $result['walkovers'], $result['forfeits'] ) as $settled ) {
+			do_action( 'cgc_match_changed', (int) $settled, $tenant_id );
+		}
 		return $result;
 	}
 
