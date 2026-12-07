@@ -1037,6 +1037,8 @@ module.exports = async ( config ) => {
 	fs.copyFileSync( path.join( __dirname, 'm5-probe.php.txt' ), path.join( dir, 'cgc-test-harness-m5.php' ) );
 	// M6 probes (progression, overrides, bye policy) the same way.
 	fs.copyFileSync( path.join( __dirname, 'm6-probe.php.txt' ), path.join( dir, 'cgc-test-harness-m6.php' ) );
+	// M8 probes (announcements and notifications) the same way.
+	fs.copyFileSync( path.join( __dirname, 'm8-probe.php.txt' ), path.join( dir, 'cgc-test-harness-m8.php' ) );
 
 	// M7 probes (finals, Golden Tickets) the same way.
 	fs.copyFileSync( path.join( __dirname, 'm7-probe.php.txt' ), path.join( dir, 'cgc-test-harness-m7.php' ) );

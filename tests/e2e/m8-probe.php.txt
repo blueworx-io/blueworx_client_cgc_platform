@@ -1,0 +1,284 @@
+<?php
+/**
+ * Plugin Name: CGC test harness M8
+ * Description: Copied by tests/e2e/global-setup.js into the disposable test site only (never shipped). Seeds
+ *              teams and matches for the announcement and notification tests and reads back what was written.
+ */
+
+use CGC\Championship\Clock;
+use CGC\Championship\Infrastructure\MatchAdvancer;
+use CGC\Championship\Infrastructure\MatchRepository;
+use CGC\Championship\Infrastructure\MatchTransaction;
+use CGC\Championship\Infrastructure\NotificationService;
+
+// Counts every call of wp_mail(): in demo mode there must be none.
+add_filter(
+	'pre_wp_mail',
+	static function ( $pre ) {
+		update_option( 'cgc_test_m8_mail_calls', (int) get_option( 'cgc_test_m8_mail_calls', 0 ) + 1 );
+		return $pre;
+	},
+	99
+);
+
+add_action(
+	'init',
+	function () {
+		if ( ! isset( $_GET['cgc_test_m8'] ) || ! current_user_can( 'manage_options' ) || ! class_exists( NotificationService::class ) ) {
+			return;
+		}
+		global $wpdb;
+		$p    = $wpdb->prefix . 'cgc_';
+		$mode = sanitize_key( wp_unslash( $_GET['cgc_test_m8'] ) );
+		$out  = array();
+		$now  = '2027-05-01 09:00:00';
+		$ids  = static function ( $sql ) use ( $wpdb ) {
+			return array_map( 'intval', (array) $wpdb->get_col( $sql ) );
+		};
+		$in   = static function ( $list ) {
+			return $list ? implode( ',', $list ) : '0';
+		};
+
+		$clean = static function () use ( $wpdb, $p, $ids, $in ) {
+			$groups  = $ids( "SELECT id FROM {$p}groups WHERE name LIKE 'M8 %'" );
+			$regions = $ids( "SELECT id FROM {$p}regions WHERE name LIKE 'M8 %'" );
+			$teams   = $ids( "SELECT id FROM {$p}teams WHERE name LIKE 'M8 %'" );
+			$matches = $ids( "SELECT id FROM {$p}matches WHERE code LIKE 'M8-%'" );
+			foreach ( array( 'match_events', 'match_results', 'disputes', 'match_lineups', 'match_proposals' ) as $table ) {
+				$wpdb->query( "DELETE FROM {$p}{$table} WHERE match_id IN (" . $in( $matches ) . ')' );
+			}
+			$wpdb->query( "DELETE FROM {$p}matches WHERE id IN (" . $in( $matches ) . ')' );
+			$wpdb->query( "DELETE FROM {$p}groups WHERE id IN (" . $in( $groups ) . ')' );
+			$wpdb->query( "DELETE FROM {$p}regions WHERE id IN (" . $in( $regions ) . ')' );
+			$players = $ids( "SELECT player_id FROM {$p}team_members WHERE team_id IN (" . $in( $teams ) . ')' );
+			$users   = $players ? $ids( "SELECT user_id FROM {$p}players WHERE id IN (" . $in( $players ) . ')' ) : array();
+			$wpdb->query( "DELETE FROM {$p}team_members WHERE team_id IN (" . $in( $teams ) . ')' );
+			$wpdb->query( "DELETE FROM {$p}players WHERE id IN (" . $in( $players ) . ')' );
+			$wpdb->query( "DELETE FROM {$p}teams WHERE id IN (" . $in( $teams ) . ')' );
+			if ( $users ) {
+				$wpdb->query( "DELETE FROM {$p}notifications WHERE user_id IN (" . $in( $users ) . ')' );
+			}
+			$wpdb->query( "DELETE FROM {$p}announcements WHERE subject LIKE 'M8 %'" );
+			$wpdb->query( "DELETE FROM {$p}email_log WHERE to_email LIKE 'm8_%'" );
+			require_once ABSPATH . 'wp-admin/includes/user.php';
+			foreach ( $users as $user_id ) {
+				wp_delete_user( $user_id );
+			}
+			delete_option( 'cgc_test_m8_mail_calls' );
+		};
+
+		if ( 'clean' === $mode ) {
+			$clean();
+			delete_option( 'cgc_demo_now' );
+			$out = array( 'cleaned' => true );
+		} elseif ( 'clock' === $mode ) {
+			update_option( 'cgc_demo_now', sanitize_text_field( wp_unslash( $_GET['now'] ?? '' ) ) );
+			$out = array( 'now' => Clock::mysql() );
+		} elseif ( 'seed' === $mode ) {
+			$clean();
+			$tid      = \CGC\Championship\Infrastructure\TournamentRepository::default_id();
+			$stage    = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}stages WHERE tournament_id = %d AND type = 'group_ko' ORDER BY seq ASC LIMIT 1", $tid ) );
+			$location = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}locations WHERE tournament_id = %d AND country = 'United Kingdom' ORDER BY id ASC LIMIT 1", $tid ) );
+			$base     = array(
+				'tenant_id'  => 1,
+				'created_at' => $now,
+				'updated_at' => $now,
+			);
+			$region   = array();
+			$group    = array();
+			foreach ( array( 'sw' => 'SW', 'nw' => 'NW' ) as $key => $label ) {
+				$wpdb->insert( $p . 'regions', $base + array( 'tournament_id' => $tid, 'name' => 'M8 ' . $label, 'kind' => 'uk_region' ) );
+				$region[ $key ] = (int) $wpdb->insert_id;
+				$wpdb->insert(
+					$p . 'groups',
+					$base + array(
+						'stage_id'          => $stage,
+						'region_id'         => $region[ $key ],
+						'name'              => 'M8 ' . $label . ' group',
+						'target_size'       => 16,
+						'bracket_size'      => 16,
+						'seeding_method'    => 'random',
+						'bye_policy'        => 'exact_size',
+						'draw_seed'         => 'm8',
+						'draw_published_at' => $now,
+					)
+				);
+				$group[ $key ] = (int) $wpdb->insert_id;
+			}
+
+			$make_team = static function ( $name, $gid ) use ( $wpdb, $p, $base, $tid, $location, $now ) {
+				$wpdb->insert(
+					$p . 'teams',
+					$base + array(
+						'tournament_id'     => $tid,
+						'name'              => $name,
+						'captain_player_id' => 0,
+						'location_id'       => $location,
+						'group_id'          => $gid,
+						'status'            => 'approved',
+						'route'             => 'main',
+					)
+				);
+				$team_id = (int) $wpdb->insert_id;
+				$team    = array(
+					'team'   => $team_id,
+					'users'  => array(),
+					'logins' => array(),
+				);
+				foreach ( array( 'captain', 'player2' ) as $i => $role ) {
+					$login   = 'm8_' . $team_id . '_' . $role;
+					$user_id = wp_insert_user(
+						array(
+							'user_login' => $login,
+							'user_pass'  => 'M8pass!12345',
+							'user_email' => $login . '@example.test',
+							'role'       => 'cgc_player',
+						)
+					);
+					$wpdb->insert(
+						$p . 'players',
+						$base + array(
+							'user_id'             => $user_id,
+							'display_name'        => 'M8 ' . $name . ' ' . $role,
+							'gender'              => 'male',
+							'phone'               => '07700900' . str_pad( (string) $team_id, 3, '0', STR_PAD_LEFT ),
+							'dob'                 => '1990-01-01',
+							'governing_body'      => 'WHS',
+							'handicap_index'      => 0 === $i ? 10 : 18,
+							'rounds_12m'          => 20,
+							'verification_status' => 'verified',
+						)
+					);
+					$player_id = (int) $wpdb->insert_id;
+					$wpdb->insert(
+						$p . 'team_members',
+						$base + array(
+							'tournament_id'    => $tid,
+							'team_id'          => $team_id,
+							'player_id'        => $player_id,
+							'active_player_id' => $player_id,
+							'role'             => $role,
+							'invite_status'    => 'accepted',
+							'joined_at'        => $now,
+						)
+					);
+					$team['users'][ $role ]  = $user_id;
+					$team['logins'][ $role ] = $login;
+				}
+				return $team;
+			};
+			$add       = static function ( $code, $gid, $bracket, $round, $a, $b, $status, $deadline, $extra = array() ) use ( $wpdb, $p, $base, $stage ) {
+				$wpdb->insert(
+					$p . 'matches',
+					$base + array(
+						'stage_id'     => $stage,
+						'group_id'     => $gid,
+						'bracket'      => $bracket,
+						'round_no'     => $round,
+						'slot'         => (int) substr( md5( $code ), 0, 4 ) % 5000,
+						'code'         => $code,
+						'team_a_id'    => $a,
+						'team_b_id'    => $b,
+						'home_team_id' => $a,
+						'status'       => $status,
+						'deadline_at'  => $deadline,
+						'source'       => 'admin',
+					) + $extra
+				);
+				return (int) $wpdb->insert_id;
+			};
+
+			$t = array(
+				'sw_soon_a' => $make_team( 'M8 SW soon A', $group['sw'] ),
+				'sw_soon_b' => $make_team( 'M8 SW soon B', $group['sw'] ),
+				'sw_far_a'  => $make_team( 'M8 SW far A', $group['sw'] ),
+				'sw_far_b'  => $make_team( 'M8 SW far B', $group['sw'] ),
+				'sw_done_a' => $make_team( 'M8 SW done A', $group['sw'] ),
+				'sw_done_b' => $make_team( 'M8 SW done B', $group['sw'] ),
+				'nw_soon_a' => $make_team( 'M8 NW soon A', $group['nw'] ),
+				'nw_soon_b' => $make_team( 'M8 NW soon B', $group['nw'] ),
+				'win'       => $make_team( 'M8 SW winner', $group['sw'] ),
+				'lose'      => $make_team( 'M8 SW loser', $group['sw'] ),
+			);
+			// "Now" is 1 May 09:00. 72 hours on is 4 May 09:00.
+			$m = array(
+				'sw_soon' => $add( 'M8-SW-SOON', $group['sw'], 'main', 1, $t['sw_soon_a']['team'], $t['sw_soon_b']['team'], 'proposing', '2027-05-03 23:59:00' ),
+				'sw_far'  => $add( 'M8-SW-FAR', $group['sw'], 'main', 1, $t['sw_far_a']['team'], $t['sw_far_b']['team'], 'proposing', '2027-05-20 23:59:00' ),
+				'sw_done' => $add( 'M8-SW-DONE', $group['sw'], 'main', 1, $t['sw_done_a']['team'], $t['sw_done_b']['team'], 'completed', '2027-05-02 23:59:00' ),
+				'nw_soon' => $add( 'M8-NW-SOON', $group['nw'], 'main', 1, $t['nw_soon_a']['team'], $t['nw_soon_b']['team'], 'proposing', '2027-05-03 23:59:00' ),
+			);
+			// A match that sends its winner to Round 2 and its loser to the 2nd Chance Bracket.
+			$m['next']  = $add( 'M8-NEXT', $group['sw'], 'main', 2, null, null, 'pending_opponent', '2027-05-30 23:59:00' );
+			$m['chance'] = $add( 'M8-CHANCE', $group['sw'], 'second_chance', 1, null, null, 'pending_opponent', '2027-05-30 23:59:00' );
+			$m['play']  = $add(
+				'M8-PLAY',
+				$group['sw'],
+				'main',
+				1,
+				$t['win']['team'],
+				$t['lose']['team'],
+				'agreed',
+				'2027-05-10 23:59:00',
+				array(
+					'next_match_id'       => $m['next'],
+					'next_slot'           => 1,
+					'loser_next_match_id' => $m['chance'],
+					'loser_next_slot'     => 1,
+				)
+			);
+			$out = array(
+				'regions' => $region,
+				'groups'  => $group,
+				'teams'   => $t,
+				'matches' => $m,
+			);
+		} elseif ( 'advance' === $mode ) {
+			$fixture = MatchRepository::get( absint( $_GET['id'] ?? 0 ) );
+			$winner  = absint( $_GET['winner'] ?? 0 );
+			$done    = MatchTransaction::run(
+				1,
+				static function () use ( $fixture, $winner ) {
+					return MatchAdvancer::finish( $fixture, $winner, 'regulation', 'M8 test', 1, array( 'margin_text' => '3&2' ), true );
+				}
+			);
+			$out     = array( 'ok' => true === $done );
+		} elseif ( 'events' === $mode ) {
+			// The notifications that have no screen yet (qualified, Golden Ticket, reserve players), sent the way their code will.
+			$team = absint( $_GET['team'] ?? 0 );
+			NotificationService::qualified( $team, 'the Regional Final at The Grove on 20 Oct' );
+			NotificationService::golden_ticket( $team, 'the Regional Final at The Grove', '8 May 2027' );
+			NotificationService::golden_ticket( $team, 'the Regional Final at The Grove', '15 May 2027', true );
+			$player = (int) $wpdb->get_var( $wpdb->prepare( "SELECT player_id FROM {$p}team_members WHERE team_id = %d AND role = 'captain'", $team ) );
+			NotificationService::reserve_requested( $team, $player );
+			NotificationService::reserve_decided( $team, $player, true );
+			NotificationService::reserve_decided( $team, $player, false, 'Not eligible this season.' );
+			$out = array( 'sent' => true );
+		} elseif ( 'state' === $mode ) {
+			$users = array_map( 'intval', array_filter( explode( ',', sanitize_text_field( wp_unslash( $_GET['users'] ?? '' ) ) ) ) );
+			$rows  = array();
+			foreach ( $users as $user_id ) {
+				$rows[ $user_id ] = array_map(
+					static function ( $row ) {
+						return array(
+							'id'      => (int) $row['id'],
+							'type'    => $row['type'],
+							'read'    => ! empty( $row['read_at'] ),
+							'emailed' => ! empty( $row['emailed_at'] ),
+							'subject' => ( json_decode( $row['payload_json'], true ) )['subject'] ?? '',
+						);
+					},
+					(array) $wpdb->get_results( $wpdb->prepare( "SELECT id, type, read_at, emailed_at, payload_json FROM {$p}notifications WHERE user_id = %d ORDER BY id ASC", $user_id ), ARRAY_A )
+				);
+			}
+			$out = array(
+				'notifications' => $rows,
+				'email_log'     => (array) $wpdb->get_results( "SELECT to_email, template, status, is_demo, subject FROM {$p}email_log WHERE to_email LIKE 'm8_%' OR template IN ('reserve-requested') ORDER BY id ASC", ARRAY_A ),
+				'sent_rows'     => (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$p}email_log WHERE status = 'sent'" ),
+				'mail_calls'    => (int) get_option( 'cgc_test_m8_mail_calls', 0 ),
+				'announcements' => (array) $wpdb->get_results( "SELECT id, subject, channels, recipient_count FROM {$p}announcements WHERE subject LIKE 'M8 %' ORDER BY id ASC", ARRAY_A ),
+			);
+		}
+		nocache_headers();
+		wp_send_json( $out );
+	}
+);

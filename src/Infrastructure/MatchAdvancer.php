@@ -161,11 +161,11 @@ final class MatchAdvancer {
 		if ( '' !== (string) ( $fixture['advance_state'] ?? '' ) && false === self::set_state( $match_id, '', $tenant_id ) ) {
 			return MatchTransaction::db_error();
 		}
-		$moves = array( array( (int) ( $fixture['next_match_id'] ?? 0 ), (int) ( $fixture['next_slot'] ?? 0 ), $winner ) );
+		$moves = array( array( (int) ( $fixture['next_match_id'] ?? 0 ), (int) ( $fixture['next_slot'] ?? 0 ), $winner, false ) );
 		if ( 'none' !== $plan['kind'] ) {
-			$moves[] = array( $plan['target'], $plan['slot'], $plan['team'] );
+			$moves[] = array( $plan['target'], $plan['slot'], $plan['team'], true );
 		}
-		foreach ( $moves as list( $target, $slot, $team ) ) {
+		foreach ( $moves as list( $target, $slot, $team, $dropped ) ) {
 			if ( $target <= 0 ) {
 				continue;
 			}
@@ -187,8 +187,15 @@ final class MatchAdvancer {
 					continue;
 				}
 				// A team that has since left (a refund, a disqualification) is not placed; settle() then treats its place as empty.
-				if ( $holder !== $team && ! self::team_gone( $team, $tenant_id ) && ! self::place( $target, $slot, $team, $tenant_id ) ) {
-					return MatchTransaction::db_error();
+				if ( $holder !== $team && ! self::team_gone( $team, $tenant_id ) ) {
+					if ( ! self::place( $target, $slot, $team, $tenant_id ) ) {
+						return MatchTransaction::db_error();
+					}
+					if ( $dropped ) {
+						NotificationService::dropped_to_second_chance( $team, (string) $fixture['code'], $target, $tenant_id );
+					} else {
+						NotificationService::advanced( $team, (string) $fixture['code'], $target, $tenant_id );
+					}
 				}
 			}
 			$settled = self::settle( $target, $tenant_id, $force );
