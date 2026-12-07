@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.5
+
+- No change to how the plugin works. This release exists to check that the CGC site finds and installs new versions by itself.
+
 ## 0.7.4
 
 - M6 review fixes. The draw screen no longer says late entry is "warning only": it now says late entry reserves 2nd Chance Round 2 places for bye teams that lose in Round 2, and the overflow warning says how many are reserved and that an organiser decides any extra ones on CGC > Progression.
