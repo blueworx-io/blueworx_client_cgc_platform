@@ -35,7 +35,7 @@ const state = () => probe( 'state' );
 const eventNamed = ( s, name ) => s.events.find( ( e ) => e.name === name );
 const grand = ( s ) => s.events.find( ( e ) => e.kind === 'grand_final' );
 const routeOf = ( event, route ) => event.entries.find( ( e ) => e.route === route && [ 'entered', 'qualified', 'eliminated', 'finished' ].includes( e.status ) );
-const live = ( event ) => event.entries.filter( ( e ) => [ 'entered', 'qualified', 'eliminated', 'finished' ].includes( e.status ) );
+const live = ( event ) => event.entries.filter( ( e ) => [ 'entered', 'qualified', 'eliminated', 'finished' ].includes( e.status ) && ! [ 'withdrawn', 'dq' ].includes( e.team_status ) );
 
 async function noPhpProblems( page ) {
 	expect( await page.content() ).not.toMatch( PHP_PROBLEM );
@@ -47,11 +47,14 @@ test.beforeAll( async ( { browser, baseURL } ) => {
 	S.admin = await context.newPage();
 	await login( S.admin, process.env.WP_ADMIN_USER || 'admin', process.env.WP_ADMIN_PASS || 'admin' );
 	await probe( 'clean' );
+	// Groups that other test files left published would hold the finals open (an unfinished group must): set them aside.
+	await probe( 'hide_others' );
 	await probe( 'clock', { now: '2027-05-10 12:00:00' } );
 } );
 
 test.afterAll( async () => {
 	await probe( 'clean' );
+	await probe( 'restore_others' );
 } );
 
 test( 'each UK or Europe group sends exactly 2 teams to its region\'s Regional Final', async () => {
@@ -243,6 +246,19 @@ test( 'Rest of World: the Main winner is at home against the 2nd Chance winner, 
 	const replay = await probe( 'play', { group: String( row.group ) } );
 	expect( replay.matches.filter( ( m ) => m.bracket === 'final' ) ).toHaveLength( 1 );
 
+	// An agreed Group Final loses its tee time and course when a ruling changes who plays it.
+	const agreed = await probe( 'schedule', { match: String( finalMatch.id ) } );
+	expect( agreed.status ).toBe( 'agreed' );
+	const newMain = String( mainFinal.team_a_id ) === String( mainFinal.winner_team_id ) ? mainFinal.team_b_id : mainFinal.team_a_id;
+	expect( ( await probe( 'override', { match: String( mainFinal.id ), winner: String( newMain ) } ) ).error ).toBeUndefined();
+	const reset = await probe( 'match', { match: String( finalMatch.id ) } );
+	expect( reset.team_a_id ).toBe( String( newMain ) );
+	expect( reset.home_team_id ).toBe( String( newMain ) );
+	expect( reset.team_b_id ).toBe( finalMatch.team_b_id );
+	expect( reset.status ).toBe( 'open' );
+	expect( reset.scheduled_at ).toBeNull();
+	expect( reset.course_id ).toBeNull();
+
 	// The Group Final is played: the winner is entered in the Grand Final.
 	const done = await probe( 'finish', { match: String( finalMatch.id ), winner: String( finalMatch.team_b_id ) } );
 	expect( done.error ).toBeUndefined();
@@ -253,37 +269,61 @@ test( 'Rest of World: the Main winner is at home against the 2nd Chance winner, 
 	expect( entry.team_route ).toBe( 'group_final' );
 	expect( +entry.penalty ).toBe( 0 );
 	expect( live( grand( s ) ) ).toHaveLength( 6 );
-	S.rowTeam = +finalMatch.team_b_id;
+	// A ruling that leaves no winner takes the team out of the Grand Final again; a new winner takes its place.
+	expect( ( await probe( 'override', { match: String( finalMatch.id ), method: 'double_forfeit', winner: '0' } ) ).error ).toBeUndefined();
+	let after = await state();
+	expect( live( grand( after ) ) ).toHaveLength( 5 );
+	expect( grand( after ).entries.find( ( e ) => e.route === 'group_final' ).status ).toBe( 'withdrawn' );
+	expect( ( await probe( 'override', { match: String( finalMatch.id ), winner: String( finalMatch.team_b_id ) } ) ).error ).toBeUndefined();
+	after = await state();
+	expect( live( grand( after ) ) ).toHaveLength( 6 );
+	expect( routeOf( grand( after ), 'group_final' ).team_id ).toBe( finalMatch.team_b_id );
 } );
 
 test( 'Grand Final: three rounds with their own formats feed one leaderboard, penalty removed', async () => {
 	test.setTimeout( 300000 );
 	await probe( 'course' );
 	let s = await state();
+	// The Grand Final waits for every Regional Final: the Europe one is played and closed first.
+	const europe = eventNamed( s, 'Europe Regional Final' );
+	expect( ( await probe( 'close', { event: String( grand( s ).id ) } ) ).code ).toBe( 'cgc_qualification_pending' );
+	const euTeams = live( europe ).map( ( e ) => +e.team_id );
+	for ( let i = 0; i < euTeams.length; i++ ) {
+		expect( ( await probe( 'score', { round: String( europe.rounds[ 0 ].id ), team: String( euTeams[ i ] ), delta: String( i ) } ) ).error ).toBeUndefined();
+	}
+	expect( ( await probe( 'close', { event: String( europe.id ) } ) ).error ).toBeUndefined();
+	s = await state();
 	const gf = grand( s );
 	const rounds = gf.rounds.map( ( r ) => +r.id );
 	const teams = live( gf ).map( ( e ) => +e.team_id );
-	expect( teams ).toHaveLength( 6 );
+	expect( teams ).toHaveLength( 8 );
 	expect( live( gf ).every( ( e ) => +e.penalty === 0 ) ).toBe( true );
 
-	// Round 3 is changed to the matchplay final for the top two.
+	// Matchplay cannot be the first round. Round 3 is changed to the matchplay final for the top two.
+	expect( ( await probe( 'round_format', { round: String( rounds[ 0 ] ), format: 'matchplay' } ) ).code ).toBe( 'cgc_bad_format' );
 	expect( ( await probe( 'round_format', { round: String( rounds[ 2 ] ), format: 'matchplay' } ) ).error ).toBeUndefined();
 	// The first team scores best and the last worst in both Stableford rounds.
-	for ( const round of rounds.slice( 0, 2 ) ) {
+	const scoreRound = async ( round ) => {
 		for ( let i = 0; i < teams.length; i++ ) {
 			const done = await probe( 'score', { round: String( round ), team: String( teams[ i ] ), delta: String( i - 2 ) } );
 			expect( done.error ).toBeUndefined();
 		}
-	}
+	};
+	await scoreRound( rounds[ 0 ] );
+	// A matchplay result waits until every earlier round is scored.
+	expect( ( await probe( 'matchplay', { round: String( rounds[ 2 ] ), winner: String( teams[ 1 ] ) } ) ).code ).toBe( 'cgc_rounds_open' );
+	await scoreRound( rounds[ 1 ] );
 	s = await state();
 	let board = grand( s ).board;
 	expect( board.complete ).toBe( false );
 	expect( board.missing.join( ' ' ) ).toContain( 'matchplay' );
 	const refused = await probe( 'close', { event: String( gf.id ) } );
 	expect( refused.code ).toBe( 'cgc_scores_missing' );
-	expect( board.rows.map( ( r ) => r.team_id ) ).toEqual( teams );
+	// The last teams all score nothing and are split by the draw; the top five are in order.
+	expect( board.rows.slice( 0, 5 ).map( ( r ) => r.team_id ) ).toEqual( teams.slice( 0, 5 ) );
 	const totals = board.rows.map( ( r ) => r.points );
 	expect( totals[ 0 ] ).toBe( board.rows[ 0 ].rounds[ 1 ] + board.rows[ 0 ].rounds[ 2 ] );
+	expect( totals ).toEqual( totals.slice().sort( ( x, y ) => y - x ) );
 
 	// A team outside the top two cannot win the matchplay round; the second team can and finishes first.
 	expect( ( await probe( 'matchplay', { round: String( rounds[ 2 ] ), winner: String( teams[ 4 ] ) } ) ).code ).toBe( 'cgc_not_finalist' );
@@ -294,6 +334,9 @@ test( 'Grand Final: three rounds with their own formats feed one leaderboard, pe
 	expect( board.rows[ 0 ].team_id ).toBe( teams[ 1 ] );
 	expect( board.rows[ 0 ].matchplay ).toBe( 'won' );
 	expect( board.rows[ 1 ].team_id ).toBe( teams[ 0 ] );
+	// The result depends on the earlier scores and on the round's settings, so those are fixed now.
+	expect( ( await probe( 'round_format', { round: String( rounds[ 2 ] ), format: 'fourball_stableford' } ) ).code ).toBe( 'cgc_round_scored' );
+	expect( ( await probe( 'score', { round: String( rounds[ 0 ] ), team: String( teams[ 0 ] ), delta: '9' } ) ).code ).toBe( 'cgc_later_result' );
 
 	const closed = await probe( 'close', { event: String( gf.id ) } );
 	expect( closed.error ).toBeUndefined();
@@ -306,7 +349,58 @@ test( 'Grand Final: three rounds with their own formats feed one leaderboard, pe
 	await noPhpProblems( S.admin );
 	await expect( S.admin.locator( `[data-cgc-event="${ gf.id }"]` ) ).toContainText( 'Grand Final' );
 	await expect( S.admin.locator( `[data-cgc-event="${ gf.id }"]` ) ).toContainText( 'Finished' );
-	await expect( S.admin.locator( '[data-cgc-group-finals]' ) ).toContainText( 'M7 f' );
+	await expect( S.admin.locator( '[data-cgc-group-finals]' ) ).toContainText( 'M7 f T0' );
+} );
+
+test( 'a late qualifier cannot change a finished event, and an event waits for the groups that feed it', async () => {
+	test.setTimeout( 300000 );
+	await probe( 'clean' );
+	await probe( 'clock', { now: '2027-05-10 12:00:00' } );
+	const p = await probe( 'seed', { tag: 'p', n: '4', region: 'South West' } );
+	expect( ( await probe( 'play', { group: String( p.group ) } ) ).error ).toBeUndefined();
+	// A second group of the region has not finished: the Regional Final cannot close yet.
+	const q = await probe( 'seed', { tag: 'q', n: '4', region: 'South West' } );
+	await probe( 'course' );
+	let s = await state();
+	let sw = eventNamed( s, 'South West Regional Final' );
+	expect( live( sw ) ).toHaveLength( 2 );
+
+	// A team that leaves (a refund) is no longer in the field: it does not block the closing.
+	const leaver = routeOf( sw, 'second_chance' );
+	await probe( 'withdraw_team', { team: String( leaver.team_id ) } );
+	s = await state();
+	sw = eventNamed( s, 'South West Regional Final' );
+	expect( sw.board.rows ).toHaveLength( 1 );
+	const stayer = +sw.board.rows[ 0 ].team_id;
+	expect( ( await probe( 'score', { round: String( sw.rounds[ 0 ].id ), team: String( stayer ), delta: '0' } ) ).error ).toBeUndefined();
+	expect( ( await probe( 'close', { event: String( sw.id ) } ) ).code ).toBe( 'cgc_qualification_pending' );
+
+	// Once the second group has played, its two teams are entered, scored, and the event closes.
+	expect( ( await probe( 'play', { group: String( q.group ) } ) ).error ).toBeUndefined();
+	s = await state();
+	sw = eventNamed( s, 'South West Regional Final' );
+	expect( live( sw ) ).toHaveLength( 3 );
+	const others = live( sw ).map( ( e ) => +e.team_id ).filter( ( id ) => id !== stayer );
+	for ( let i = 0; i < others.length; i++ ) {
+		expect( ( await probe( 'score', { round: String( sw.rounds[ 0 ].id ), team: String( others[ i ] ), delta: String( i + 1 ) } ) ).error ).toBeUndefined();
+	}
+	expect( ( await probe( 'close', { event: String( sw.id ) } ) ).error ).toBeUndefined();
+
+	// A group that finishes after that cannot add a team to the finished event.
+	const late = await probe( 'seed', { tag: 'u', n: '4', region: 'South West' } );
+	expect( ( await probe( 'play', { group: String( late.group ) } ) ).error ).toBeUndefined();
+	const refused = await probe( 'evaluate', { group: String( late.group ) } );
+	expect( refused.code ).toBe( 'cgc_event_closed' );
+	s = await state();
+	expect( eventNamed( s, 'South West Regional Final' ).entries.filter( ( e ) => +e.source_group_id === late.group ) ).toHaveLength( 0 );
+	// The finished leaderboard is the stored one.
+	const closedBoard = eventNamed( s, 'South West Regional Final' );
+	expect( closedBoard.board.rows.map( ( r ) => r.rank ) ).toEqual( closedBoard.board.rows.map( ( r, i ) => i + 1 ) );
+
+	// The Grand Final waits for a group that has not decided its brackets.
+	await probe( 'seed', { tag: 'r', n: '4', region: 'North West' } );
+	const grandEvent = grand( s );
+	expect( ( await probe( 'close', { event: String( grandEvent.id ) } ) ).code ).toBe( 'cgc_qualification_pending' );
 } );
 
 test( 'the Finals forms need a nonce', async () => {
@@ -337,6 +431,10 @@ test( 'Golden Ticket draw: only eligible teams, repeatable from the seed, respon
 	await noPhpProblems( S.admin );
 	await expect( S.admin.locator( '[data-cgc-draw]' ) ).toContainText( '8 teams are eligible' );
 
+	// The draw waits for the payment cut-off, so a team that pays late but in time is still in it.
+	await probe( 'clock', { now: '2027-04-01 12:00:00' } );
+	expect( ( await probe( 'draw', { seed: 'seed-42' } ) ).code ).toBe( 'cgc_draw_early' );
+
 	await probe( 'clock', { now: '2027-05-10 12:00:00' } );
 	const drawn = await probe( 'draw', { seed: 'seed-42' } );
 	expect( drawn.error ).toBeUndefined();
@@ -355,14 +453,23 @@ test( 'Golden Ticket draw: only eligible teams, repeatable from the seed, respon
 	expect( s.tickets ).toHaveLength( 4 );
 	expect( s.tickets.every( ( t ) => t.status === 'offered' && t.respond_by === '2027-05-17 12:00:00' ) ).toBe( true );
 
-	// The organiser assigns the venue; a team cannot accept before that.
+	// The Regional Finals exist as soon as the tickets are offered (no group has finished), so the organiser can assign them.
+	expect( s.events.map( ( e ) => e.name ).sort() ).toEqual( [ 'Europe Regional Final', 'Midlands Regional Final', 'North West Regional Final', 'South East Regional Final', 'South West Regional Final' ] );
+	expect( s.events.every( ( e ) => live( e ).length === 0 ) ).toBe( true );
+	const sw = eventNamed( s, 'South West Regional Final' );
+	const nw = eventNamed( s, 'North West Regional Final' );
+
+	// A team cannot accept before the venue is chosen. The organiser chooses it on the screen.
 	const first = s.tickets[ 0 ];
 	expect( ( await probe( 'respond', { ticket: first.id, accept: '1' } ) ).code ).toBe( 'cgc_no_venue' );
-	const event = await probe( 'event', { region: 'South West' } );
-	expect( ( await probe( 'assign', { ticket: first.id, event: String( event.id ) } ) ).error ).toBeUndefined();
+	await S.admin.goto( '/wp-admin/admin.php?page=cgc-golden-tickets' );
+	await S.admin.locator( `[data-ticket="${ first.id }"] select[name="event_id"]` ).selectOption( { label: 'North West Regional Final' } );
+	await S.admin.locator( `[data-ticket="${ first.id }"]` ).locator( 'button:has-text("Assign")' ).first().click();
+	await S.admin.waitForURL( /page=cgc-golden-tickets/ );
+	await expect( S.admin.locator( '.bw-notice--success' ) ).toContainText( 'Regional Final assigned' );
 	expect( ( await probe( 'respond', { ticket: first.id, accept: '1' } ) ).error ).toBeUndefined();
 	s = await state();
-	const ticketEvent = eventNamed( s, 'South West Regional Final' );
+	const ticketEvent = eventNamed( s, 'North West Regional Final' );
 	let entry = routeOf( ticketEvent, 'golden_ticket' );
 	expect( entry ).toBeTruthy();
 	expect( entry.team_id ).toBe( first.team_id );
@@ -371,14 +478,14 @@ test( 'Golden Ticket draw: only eligible teams, repeatable from the seed, respon
 
 	// A decline gives the ticket to the next team in the draw's order.
 	const second = s.tickets[ 1 ];
-	expect( ( await probe( 'assign', { ticket: second.id, event: String( event.id ) } ) ).error ).toBeUndefined();
+	expect( ( await probe( 'assign', { ticket: second.id, event: String( sw.id ) } ) ).error ).toBeUndefined();
 	expect( ( await probe( 'respond', { ticket: second.id, accept: '0' } ) ).error ).toBeUndefined();
 	s = await state();
 	expect( s.tickets ).toHaveLength( 5 );
 	const fifth = s.tickets[ 4 ];
 	expect( +fifth.team_id ).toBe( order[ 4 ] );
 	expect( fifth.replaces_id ).toBe( second.id );
-	expect( +fifth.event_id ).toBe( +event.id );
+	expect( +fifth.event_id ).toBe( +sw.id );
 	expect( s.tickets[ 1 ].status ).toBe( 'declined' );
 
 	// Unanswered tickets expire after the respond-by date and go to the next team in the order.
@@ -399,7 +506,8 @@ test( 'Golden Ticket draw: only eligible teams, repeatable from the seed, respon
 	expect( new Set( s.tickets.map( ( t ) => t.team_id ) ).size ).toBe( 8 );
 	expect( s.tickets.find( ( t ) => t.id === first.id ).status ).toBe( 'accepted' );
 
-	// Qualifying by playing overrides the ticket: it stays accepted as the backup and is not passed down.
+	// Qualifying by playing overrides the ticket: the holder wins its group (in the South West) while its ticket was for the
+	// North West. The play route is used, the ticket entry is set aside, and the ticket stays accepted as the backup.
 	const holder = +first.team_id;
 	const played = await probe( 'play', { group: String( g.group ), prefer: String( holder ) } );
 	expect( played.error ).toBeUndefined();
@@ -410,8 +518,23 @@ test( 'Golden Ticket draw: only eligible teams, repeatable from the seed, respon
 	expect( mine[ 0 ].route ).toBe( 'main' );
 	expect( mine[ 0 ].team_route ).toBe( 'main' );
 	expect( live( swEvent ) ).toHaveLength( 2 );
+	const ticketEntry = eventNamed( s, 'North West Regional Final' ).entries.find( ( e ) => +e.team_id === holder );
+	expect( ticketEntry.status ).toBe( 'superseded' );
+	expect( live( eventNamed( s, 'North West Regional Final' ) ) ).toHaveLength( 0 );
 	expect( s.tickets.find( ( t ) => t.id === first.id ).status ).toBe( 'accepted' );
 	expect( s.tickets ).toHaveLength( 8 );
+
+	// A ruling takes the playing place away before any scores: the accepted ticket is the backup again.
+	const mainFinal = played.matches.filter( ( m ) => m.bracket === 'main' ).sort( ( x, y ) => y.round_no - x.round_no )[ 0 ];
+	const other = String( mainFinal.team_a_id ) === String( holder ) ? mainFinal.team_b_id : mainFinal.team_a_id;
+	expect( ( await probe( 'override', { match: String( mainFinal.id ), winner: String( other ) } ) ).error ).toBeUndefined();
+	s = await state();
+	expect( eventNamed( s, 'South West Regional Final' ).entries.find( ( e ) => +e.team_id === holder ).status ).toBe( 'withdrawn' );
+	expect( eventNamed( s, 'South West Regional Final' ).entries.find( ( e ) => String( e.team_id ) === String( other ) ).route ).toBe( 'main' );
+	const back = eventNamed( s, 'North West Regional Final' ).entries.find( ( e ) => +e.team_id === holder );
+	expect( back.status ).toBe( 'entered' );
+	expect( back.route ).toBe( 'golden_ticket' );
+	expect( back.team_route ).toBe( 'golden_ticket' );
 
 	// The screen lists the tickets with their status.
 	await S.admin.goto( '/wp-admin/admin.php?page=cgc-golden-tickets' );

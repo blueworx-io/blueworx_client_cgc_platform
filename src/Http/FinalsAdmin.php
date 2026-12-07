@@ -14,7 +14,6 @@ use CGC\Championship\Domain\Finals\Leaderboard;
 use CGC\Championship\Infrastructure\CourseRepository;
 use CGC\Championship\Infrastructure\FinalsService;
 use CGC\Championship\Infrastructure\GoldenTicketService;
-use CGC\Championship\Infrastructure\MatchQueries;
 use CGC\Championship\Infrastructure\MatchRepository;
 use CGC\Championship\Infrastructure\MatchTransaction;
 use CGC\Championship\Infrastructure\QualificationService;
@@ -171,7 +170,7 @@ final class FinalsAdmin {
 	 * @param int $tournament Tournament.
 	 */
 	private static function group_finals_card( int $tournament ): void {
-		$rows = array_filter( MatchQueries::for_admin( 500 ), static fn( array $m ): bool => 'final' === (string) $m['bracket'] );
+		$rows = FinalsService::group_finals( $tournament );
 		if ( array() === $rows ) {
 			return;
 		}
@@ -183,7 +182,6 @@ final class FinalsAdmin {
 		}
 		echo '</tbody></table></div>';
 		self::card_close();
-		unset( $tournament );
 	}
 
 	/**

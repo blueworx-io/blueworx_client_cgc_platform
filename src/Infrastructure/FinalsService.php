@@ -176,6 +176,8 @@ final class FinalsService {
 				'venue_id'      => $venue,
 				'event_date'    => $date,
 				'status'        => self::OPEN,
+				// The recorded random draw for ties nothing else can split: fixed from the start, so the order shown before the event closes is the final one and a matchplay pairing cannot move.
+				'tie_seed'      => bin2hex( random_bytes( 8 ) ),
 			)
 		);
 		if ( false === $ok ) {
@@ -246,11 +248,12 @@ final class FinalsService {
 		$entries = Schema::table( 'final_entries' );
 		$teams   = Schema::table( 'teams' );
 		$rows    = $wpdb->get_results(
-			$wpdb->prepare( "SELECT e.*, t.name AS team_name FROM {$entries} e JOIN {$teams} t ON t.id = e.team_id WHERE e.event_id = %d AND e.tenant_id = %d ORDER BY e.id ASC", $event_id, $tenant_id ),
+			$wpdb->prepare( "SELECT e.*, t.name AS team_name, t.status AS team_status FROM {$entries} e JOIN {$teams} t ON t.id = e.team_id WHERE e.event_id = %d AND e.tenant_id = %d ORDER BY e.id ASC", $event_id, $tenant_id ),
 			ARRAY_A
 		);
 		$rows    = is_array( $rows ) ? $rows : array();
-		return $live_only ? array_values( array_filter( $rows, static fn( array $r ): bool => in_array( (string) $r['status'], self::LIVE, true ) ) ) : $rows;
+		// A team that has since withdrawn (a refund) or been disqualified is not in the field any more.
+		return $live_only ? array_values( array_filter( $rows, static fn( array $r ): bool => in_array( (string) $r['status'], self::LIVE, true ) && ! in_array( (string) $r['team_status'], array( 'withdrawn', 'dq' ), true ) ) ) : $rows;
 	}
 
 	/**
@@ -276,6 +279,13 @@ final class FinalsService {
 		$current = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE event_id = %d AND team_id = %d AND tenant_id = %d", $event_id, $team_id, $tenant_id ), ARRAY_A );
 		$penalty = QualificationRules::penalty_applies( $route, (string) $event['kind'] ) ? 1 : 0;
 		$now     = Clock::mysql();
+		if ( self::OPEN !== (string) $event['status'] ) {
+			// A finished event is not changed by a late qualifier: an organiser has to decide what to do.
+			if ( is_array( $current ) && in_array( (string) $current['status'], self::LIVE, true ) ) {
+				return (int) $current['id'];
+			}
+			return new WP_Error( 'cgc_event_closed', __( 'That event is already closed, so a late qualifier cannot be added to it. An organiser has to rule on it.', 'cgc' ) );
+		}
 		if ( is_array( $current ) ) {
 			$live   = in_array( (string) $current['status'], self::LIVE, true );
 			$keep   = $live && QualificationRules::ROUTE_GOLDEN_TICKET === $route && QualificationRules::ROUTE_GOLDEN_TICKET !== (string) $current['route'];
@@ -301,6 +311,13 @@ final class FinalsService {
 			) ) {
 				return MatchTransaction::db_error();
 			}
+			if ( $live && ! $keep && (int) $current['penalty'] !== $penalty ) {
+				// The penalty changed (a ticket holder who now plays as a 2nd Chance team): a saved card is worked out again with the new strokes.
+				$again = self::rescore_team( $event_id, $team_id, $tenant_id );
+				if ( is_wp_error( $again ) ) {
+					return $again;
+				}
+			}
 			return (int) $current['id'];
 		}
 		$ok = $wpdb->insert(
@@ -316,6 +333,75 @@ final class FinalsService {
 			)
 		);
 		return false === $ok ? MatchTransaction::db_error() : (int) $wpdb->insert_id;
+	}
+
+	/**
+	 * Works a team's saved cards out again from the gross scores on them (after its strokes changed).
+	 *
+	 * @param int $event_id  Event.
+	 * @param int $team_id   Team.
+	 * @param int $tenant_id Tenant.
+	 * @return bool|WP_Error
+	 */
+	private static function rescore_team( int $event_id, int $team_id, int $tenant_id ): bool|WP_Error {
+		foreach ( self::rounds( $event_id, $tenant_id ) as $round ) {
+			$gross = self::saved_gross( (int) $round['id'], $team_id, $tenant_id );
+			if ( array() === $gross || GrandFinalStandings::STABLEFORD !== (string) $round['format'] ) {
+				continue;
+			}
+			$done = self::record_scores( (int) $round['id'], $team_id, $gross, get_current_user_id(), $tenant_id );
+			if ( is_wp_error( $done ) ) {
+				return $done;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Makes the Regional Final of every UK and Europe region, so an organiser can assign Golden Tickets to them before any
+	 * group has finished.
+	 *
+	 * @param int $tournament_id Tournament.
+	 * @param int $tenant_id     Tenant.
+	 * @return bool|WP_Error
+	 */
+	public static function ensure_regional_events( int $tournament_id, int $tenant_id = 1 ): bool|WP_Error {
+		global $wpdb;
+
+		$regions = Schema::table( 'regions' );
+		$ids     = $wpdb->get_col( $wpdb->prepare( "SELECT id FROM {$regions} WHERE tournament_id = %d AND tenant_id = %d AND kind IN ( 'uk_region', 'europe' ) ORDER BY id ASC", $tournament_id, $tenant_id ) );
+		foreach ( is_array( $ids ) ? $ids : array() as $id ) {
+			$event = self::ensure_event( $tournament_id, self::REGIONAL, (int) $id, $tenant_id );
+			if ( is_wp_error( $event ) ) {
+				return $event;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * The Rest of World Group Finals of a tournament, with both team names.
+	 *
+	 * @param int $tournament_id Tournament.
+	 * @param int $tenant_id     Tenant.
+	 * @return list<array<string, mixed>>
+	 */
+	public static function group_finals( int $tournament_id, int $tenant_id = 1 ): array {
+		global $wpdb;
+
+		$matches = Schema::table( 'matches' );
+		$stages  = Schema::table( 'stages' );
+		$teams   = Schema::table( 'teams' );
+		$rows    = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT m.*, ta.name AS team_a_name, tb.name AS team_b_name FROM {$matches} m JOIN {$stages} s ON s.id = m.stage_id AND s.tournament_id = %d LEFT JOIN {$teams} ta ON ta.id = m.team_a_id LEFT JOIN {$teams} tb ON tb.id = m.team_b_id
+				WHERE m.bracket = 'final' AND m.tenant_id = %d ORDER BY m.deadline_at ASC, m.id ASC",
+				$tournament_id,
+				$tenant_id
+			),
+			ARRAY_A
+		);
+		return is_array( $rows ) ? $rows : array();
 	}
 
 	/**
@@ -394,7 +480,7 @@ final class FinalsService {
 		if ( null === $round || null === $event || self::OPEN !== (string) $event['status'] ) {
 			return new WP_Error( 'cgc_bad_round', __( 'That round cannot be changed.', 'cgc' ) );
 		}
-		if ( ! in_array( $format, GrandFinalStandings::formats(), true ) || ( self::REGIONAL === $event['kind'] && GrandFinalStandings::STABLEFORD !== $format ) ) {
+		if ( ! in_array( $format, GrandFinalStandings::formats(), true ) || ( self::REGIONAL === $event['kind'] && GrandFinalStandings::STABLEFORD !== $format ) || ( GrandFinalStandings::MATCHPLAY === $format && (int) $round['round_no'] < 2 ) ) {
 			return new WP_Error( 'cgc_bad_format', __( 'Choose a format this round can have.', 'cgc' ) );
 		}
 		if ( '' !== $play_date && 1 !== preg_match( '/^\d{4}-\d{2}-\d{2}$/', $play_date ) ) {
@@ -404,6 +490,9 @@ final class FinalsService {
 			return new WP_Error( 'cgc_bad_course', __( 'That course does not exist.', 'cgc' ) );
 		}
 		$scores = Schema::table( 'final_scores' );
+		if ( ! empty( $round['winner_team_id'] ) ) {
+			return new WP_Error( 'cgc_round_scored', __( 'A matchplay result is already recorded for this round, so its format and course are fixed.', 'cgc' ) );
+		}
 		if ( (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$scores} WHERE round_id = %d AND tenant_id = %d", $round_id, $tenant_id ) ) > 0 ) {
 			return new WP_Error( 'cgc_round_scored', __( 'Scores are already in for this round, so its format and course are fixed.', 'cgc' ) );
 		}
@@ -605,6 +694,11 @@ final class FinalsService {
 		if ( GrandFinalStandings::STABLEFORD !== (string) $round['format'] ) {
 			return new WP_Error( 'cgc_not_stableford', __( 'This round is not a Stableford round. Record its matchplay result instead.', 'cgc' ) );
 		}
+		foreach ( self::rounds( (int) $round['event_id'], $tenant_id ) as $later ) {
+			if ( (int) $later['round_no'] > (int) $round['round_no'] && ! empty( $later['winner_team_id'] ) ) {
+				return new WP_Error( 'cgc_later_result', __( 'A later matchplay round has a result, which depends on these scores. Its result has to be cleared before scores here can change.', 'cgc' ) );
+			}
+		}
 		$entry = self::entry_of( (int) $round['event_id'], $team_id, $tenant_id );
 		if ( null === $entry ) {
 			return new WP_Error( 'cgc_not_entered', __( 'That team is not in this event.', 'cgc' ) );
@@ -746,6 +840,9 @@ final class FinalsService {
 		if ( null === $round || null === $event || self::OPEN !== (string) $event['status'] || GrandFinalStandings::MATCHPLAY !== (string) $round['format'] ) {
 			return new WP_Error( 'cgc_bad_round', __( 'That is not a matchplay round of an open event.', 'cgc' ) );
 		}
+		if ( (int) $round['round_no'] < 2 || ! self::rounds_complete_before( (int) $event['id'], (int) $round['round_no'], $tenant_id ) ) {
+			return new WP_Error( 'cgc_rounds_open', __( 'A matchplay result needs every earlier round scored for every team first.', 'cgc' ) );
+		}
 		if ( ! in_array( $winner_id, self::finalists( $event, $round, $tenant_id ), true ) ) {
 			return new WP_Error( 'cgc_not_finalist', __( 'The winner must be one of the top two teams after the earlier rounds.', 'cgc' ) );
 		}
@@ -765,6 +862,33 @@ final class FinalsService {
 			return MatchTransaction::db_error();
 		}
 		return false === AuditLogger::log( 'finals.matchplay', 'final_round', $round_id, __( 'Matchplay final result recorded', 'cgc' ), $before, array( 'winner_team_id' => $winner_id ), $tenant_id ) ? MatchTransaction::db_error() : true;
+	}
+
+	/**
+	 * Whether every round before a round number is complete: every team scored in each Stableford round and each matchplay
+	 * round decided.
+	 *
+	 * @param int $event_id  Event.
+	 * @param int $round_no  Round number.
+	 * @param int $tenant_id Tenant.
+	 */
+	private static function rounds_complete_before( int $event_id, int $round_no, int $tenant_id ): bool {
+		$data = self::round_data( $event_id, $tenant_id );
+		foreach ( $data['rounds'] as $round ) {
+			if ( $round['round_no'] >= $round_no ) {
+				continue;
+			}
+			if ( GrandFinalStandings::MATCHPLAY === $round['format'] ) {
+				if ( null === $round['winner_team_id'] ) {
+					return false;
+				}
+				continue;
+			}
+			if ( count( $round['scores'] ) < count( $data['teams'] ) ) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**
@@ -901,6 +1025,20 @@ final class FinalsService {
 				}
 			}
 		}
+		if ( self::COMPLETE === (string) $event['status'] ) {
+			// A finished event shows the order that was stored when it closed, not one worked out again from today's indexes.
+			$position = array();
+			foreach ( $entries as $team => $entry ) {
+				$position[ $team ] = (int) ( $entry['position'] ?? 0 );
+			}
+			if ( ! in_array( 0, $position, true ) ) {
+				usort( $ranked, static fn( array $a, array $b ): int => $position[ $a['team_id'] ] <=> $position[ $b['team_id'] ] );
+				foreach ( $ranked as $i => $row ) {
+					$ranked[ $i ]['rank']  = $position[ $row['team_id'] ];
+					$ranked[ $i ]['drawn'] = false;
+				}
+			}
+		}
 		$rows = array();
 		foreach ( $ranked as $row ) {
 			$entry     = $entries[ $row['team_id'] ];
@@ -961,6 +1099,10 @@ final class FinalsService {
 		$event = self::event( $event_id, $tenant_id );
 		if ( null === $event || self::OPEN !== (string) $event['status'] ) {
 			return new WP_Error( 'cgc_bad_event', __( 'That event is already closed.', 'cgc' ) );
+		}
+		$waiting = QualificationService::pending( $event, $tenant_id );
+		if ( array() !== $waiting ) {
+			return new WP_Error( 'cgc_qualification_pending', __( 'Not everyone has qualified yet: ', 'cgc' ) . implode( '; ', array_slice( $waiting, 0, 6 ) ) . '.' );
 		}
 		$board = self::leaderboard( $event_id, $tenant_id );
 		if ( is_wp_error( $board ) ) {

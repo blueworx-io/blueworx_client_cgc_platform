@@ -31,8 +31,8 @@ final class GoldenTicketDraw {
 	/**
 	 * Teams that may be drawn.
 	 *
-	 * @param list<array{id: int, status: string, paid_at: string|null, country: string}> $teams  Team rows with the country of their playing location.
-	 * @param string                                                                      $cutoff Cut-off as a UTC database time (Y-m-d H:i:s).
+	 * @param list<array{id: int, status: string, paid_at: string|null, country: string, region_kind?: string}> $teams  Team rows with the kind of the region an organiser set by hand (uk_region, europe or row; empty when none is set) and the country of their playing location, which stands in until a region is set.
+	 * @param string                                                                                            $cutoff Cut-off as a UTC database time (Y-m-d H:i:s).
 	 * @return list<int> Team ids, lowest first.
 	 */
 	public static function eligible( array $teams, string $cutoff ): array {
@@ -42,7 +42,8 @@ final class GoldenTicketDraw {
 			if ( in_array( $team['status'], self::EXCLUDED, true ) || '' === $paid || $paid > $cutoff ) {
 				continue;
 			}
-			if ( ! in_array( ChampionshipTemplate::kind_for_country( $team['country'] ), array( ChampionshipTemplate::KIND_UK, ChampionshipTemplate::KIND_EUROPE ), true ) ) {
+			$kind = '' !== (string) ( $team['region_kind'] ?? '' ) ? (string) $team['region_kind'] : ChampionshipTemplate::kind_for_country( $team['country'] );
+			if ( ! in_array( $kind, array( ChampionshipTemplate::KIND_UK, ChampionshipTemplate::KIND_EUROPE ), true ) ) {
 				continue;
 			}
 			$ids[ $team['id'] ] = $team['id'];

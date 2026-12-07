@@ -48,7 +48,8 @@ final class QualificationService {
 	 */
 	public static function on_match_changed( $match_id, $tenant_id = 1 ): void {
 		$fixture = MatchRepository::get( (int) $match_id, (int) $tenant_id );
-		if ( null === $fixture || MatchRepository::COMPLETED !== (string) $fixture['status'] || empty( $fixture['group_id'] ) ) {
+		// A result that waits for an organiser's approval (Auto-advance winners off) qualifies nobody until it is released.
+		if ( null === $fixture || MatchRepository::COMPLETED !== (string) $fixture['status'] || '' !== (string) ( $fixture['advance_state'] ?? '' ) || empty( $fixture['group_id'] ) ) {
 			return;
 		}
 		if ( 'final' === (string) $fixture['bracket'] ) {
@@ -86,7 +87,7 @@ final class QualificationService {
 
 		$table = Schema::table( 'matches' );
 		$final = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE group_id = %d AND bracket = %s AND tenant_id = %d ORDER BY round_no DESC, slot ASC LIMIT 1", $group_id, $bracket, $tenant_id ), ARRAY_A );
-		if ( ! is_array( $final ) || MatchRepository::COMPLETED !== (string) $final['status'] || empty( $final['winner_team_id'] ) ) {
+		if ( ! is_array( $final ) || MatchRepository::COMPLETED !== (string) $final['status'] || '' !== (string) ( $final['advance_state'] ?? '' ) || empty( $final['winner_team_id'] ) ) {
 			return null;
 		}
 		$team = TeamRepository::get( (int) $final['winner_team_id'], $tenant_id );
@@ -142,6 +143,8 @@ final class QualificationService {
 				}
 				$changed = $made || $changed;
 			}
+			// A Group Final that was settled without a result being entered (a refund's walkover) still sends its winner on.
+			$changed = self::reconcile_group_final( $group, $tenant_id ) || $changed;
 		} else {
 			$wanted = array();
 			$event  = null;
@@ -158,7 +161,8 @@ final class QualificationService {
 				if ( is_wp_error( $entry ) ) {
 					return $entry;
 				}
-				$changed = ( ! $had || self::set_aside_ticket( $q['team_id'], (int) $event['id'], $tournament, $tenant_id ) ) || $changed;
+				$aside   = self::set_aside_ticket( $q['team_id'], (int) $event['id'], $tournament, $tenant_id );
+				$changed = ( ! $had || $aside ) || $changed;
 			}
 			$changed = self::withdraw_stale( $group_id, FinalsService::REGIONAL, $wanted, $tenant_id ) || $changed;
 		}
@@ -302,8 +306,38 @@ final class QualificationService {
 				)
 			);
 			$any = true;
+			if ( FinalsService::REGIONAL === $kind ) {
+				self::restore_ticket( (int) $row['team_id'], $tenant_id );
+			}
 		}
 		return $any;
+	}
+
+	/**
+	 * A team that lost the place it earned by playing falls back on its accepted Golden Ticket (the automatic backup), unless
+	 * it still holds another Regional Final place it earned by playing.
+	 *
+	 * @param int $team_id   Team.
+	 * @param int $tenant_id Tenant.
+	 */
+	private static function restore_ticket( int $team_id, int $tenant_id ): void {
+		global $wpdb;
+
+		$tickets = Schema::table( 'golden_tickets' );
+		$entries = Schema::table( 'final_entries' );
+		$events  = Schema::table( 'final_events' );
+		$ticket  = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$tickets} WHERE team_id = %d AND tenant_id = %d AND status = 'accepted' AND event_id IS NOT NULL ORDER BY id DESC LIMIT 1", $team_id, $tenant_id ), ARRAY_A );
+		$event   = is_array( $ticket ) ? FinalsService::event( (int) $ticket['event_id'], $tenant_id ) : null;
+		if ( null === $event || FinalsService::OPEN !== (string) $event['status'] ) {
+			return;
+		}
+		$earned = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$entries} e JOIN {$events} v ON v.id = e.event_id WHERE e.team_id = %d AND e.tenant_id = %d AND e.route IN ( 'main', 'second_chance' ) AND e.status = 'entered' AND v.kind = 'regional_final'", $team_id, $tenant_id ) );
+		if ( $earned > 0 ) {
+			return;
+		}
+		if ( ! is_wp_error( FinalsService::add_entry( (int) $event['id'], $team_id, QualificationRules::ROUTE_GOLDEN_TICKET, null, (int) $ticket['id'], $tenant_id ) ) ) {
+			self::set_route( $team_id, QualificationRules::ROUTE_GOLDEN_TICKET, $tenant_id );
+		}
 	}
 
 	/**
@@ -333,12 +367,16 @@ final class QualificationService {
 			if ( ! in_array( (string) $existing['status'], MatchAdvancer::UNPLAYED, true ) ) {
 				return false; // Already played: an organiser decides (CGC > Progression).
 			}
-			$done = $wpdb->update(
+			$done      = $wpdb->update(
 				$matches,
 				array(
 					'team_a_id'    => $main,
 					'team_b_id'    => $second,
 					'home_team_id' => $main,
+					// A new opponent has not agreed the old tee time, course or dates.
+					'status'       => MatchRepository::OPEN,
+					'scheduled_at' => null,
+					'course_id'    => null,
 					'updated_at'   => Clock::mysql(),
 				),
 				array(
@@ -346,7 +384,12 @@ final class QualificationService {
 					'tenant_id' => $tenant_id,
 				)
 			);
-			return false === $done ? MatchTransaction::db_error() : true;
+			$proposals = Schema::table( 'match_proposals' );
+			$now       = Clock::mysql();
+			if ( false === $done || false === $wpdb->query( $wpdb->prepare( "UPDATE {$proposals} SET status = 'expired', responded_at = %s, updated_at = %s WHERE match_id = %d AND tenant_id = %d AND status = 'open'", $now, $now, (int) $existing['id'], $tenant_id ) ) ) {
+				return MatchTransaction::db_error();
+			}
+			return true;
 		}
 
 		$rounds = Schema::table( 'rounds' );
@@ -400,36 +443,112 @@ final class QualificationService {
 	}
 
 	/**
-	 * A Group Final is finished: its winner goes to the Grand Final with the route group_final.
+	 * A Group Final is finished or its result changed: its winner is entered in the Grand Final with the route group_final,
+	 * and a team that is no longer the winner (a ruling made it a double forfeit, or the other team won) is taken out unless
+	 * it already has scores.
 	 *
-	 * @param array<string, mixed> $fixture     The Group Final match.
+	 * @param array<string, mixed> $fixture   The Group Final match.
 	 * @param int                  $tenant_id Tenant.
+	 * @return bool Whether anything changed.
 	 */
-	private static function group_final_done( array $fixture, int $tenant_id ): void {
+	private static function group_final_done( array $fixture, int $tenant_id ): bool {
+		$stage = self::tournament_of_stage( (int) $fixture['stage_id'], $tenant_id );
+		if ( null === $stage || 'group_final' !== (string) $stage['type'] ) {
+			return false;
+		}
 		$winner = empty( $fixture['winner_team_id'] ) ? 0 : (int) $fixture['winner_team_id'];
-		$stage  = self::tournament_of_stage( (int) $fixture['stage_id'], $tenant_id );
-		if ( $winner < 1 || null === $stage || 'group_final' !== (string) $stage['type'] ) {
-			return;
-		}
-		$team = TeamRepository::get( $winner, $tenant_id );
-		if ( null === $team || in_array( (string) $team['status'], array( 'withdrawn', 'dq', 'draft' ), true ) ) {
-			return;
-		}
-		$grand = FinalsService::ensure_event( (int) $stage['tournament_id'], FinalsService::GRAND, null, $tenant_id );
+		$team   = $winner > 0 ? TeamRepository::get( $winner, $tenant_id ) : null;
+		$valid  = null !== $team && ! in_array( (string) $team['status'], array( 'withdrawn', 'dq', 'draft' ), true );
+		$grand  = FinalsService::ensure_event( (int) $stage['tournament_id'], FinalsService::GRAND, null, $tenant_id );
 		if ( is_wp_error( $grand ) ) {
-			return;
+			return false;
+		}
+		$changed = self::withdraw_stale( (int) $fixture['group_id'], FinalsService::GRAND, $valid ? array( $winner ) : array(), $tenant_id );
+		if ( ! $valid ) {
+			return $changed;
 		}
 		$had   = null !== FinalsService::entry_of( (int) $grand['id'], $winner, $tenant_id );
 		$entry = FinalsService::add_entry( (int) $grand['id'], $winner, QualificationRules::ROUTE_GROUP_FINAL, (int) $fixture['group_id'], null, $tenant_id );
 		if ( is_wp_error( $entry ) ) {
-			return;
+			return $changed;
 		}
 		self::set_route( $winner, QualificationRules::ROUTE_GROUP_FINAL, $tenant_id );
 		TeamRepository::set_status( $winner, 'qualified', $tenant_id );
-		self::withdraw_stale( (int) $fixture['group_id'], FinalsService::GRAND, array( $winner ), $tenant_id );
 		if ( ! $had ) {
 			AuditLogger::log( 'qualification.group_final', 'group', (int) $fixture['group_id'], __( 'Group Final winner sent to the Grand Final', 'cgc' ), null, array( 'team_id' => $winner ), $tenant_id );
 		}
+		return ! $had || $changed;
+	}
+
+	/**
+	 * Sends on the winner of a group's finished Group Final, however its result was recorded (the hook may have missed a
+	 * result a refund settled).
+	 *
+	 * @param array<string, mixed> $group     Group row.
+	 * @param int                  $tenant_id Tenant.
+	 * @return bool Whether anything changed.
+	 */
+	private static function reconcile_group_final( array $group, int $tenant_id ): bool {
+		global $wpdb;
+
+		$matches = Schema::table( 'matches' );
+		$final   = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$matches} WHERE group_id = %d AND bracket = 'final' AND tenant_id = %d ORDER BY id ASC LIMIT 1", (int) $group['id'], $tenant_id ), ARRAY_A );
+		if ( ! is_array( $final ) || MatchRepository::COMPLETED !== (string) $final['status'] || '' !== (string) ( $final['advance_state'] ?? '' ) ) {
+			return false;
+		}
+		return self::group_final_done( $final, $tenant_id );
+	}
+
+	/**
+	 * What still has to happen before an event can be closed: every group that feeds it must have its brackets decided and
+	 * its winners entered (a Group Final played for a Rest of World group), and the Grand Final also waits for every
+	 * Regional Final. Closing earlier would leave late qualifiers out of a finished event.
+	 *
+	 * @param array<string, mixed> $event     Event row.
+	 * @param int                  $tenant_id Tenant.
+	 * @return list<string> Plain-language reasons; empty when nothing is pending.
+	 */
+	public static function pending( array $event, int $tenant_id = 1 ): array {
+		global $wpdb;
+
+		$tournament = (int) $event['tournament_id'];
+		$grand      = FinalsService::GRAND === (string) $event['kind'];
+		$out        = array();
+		if ( $grand ) {
+			foreach ( FinalsService::events( $tournament, $tenant_id ) as $other ) {
+				if ( FinalsService::REGIONAL === (string) $other['kind'] && FinalsService::OPEN === (string) $other['status'] ) {
+					/* translators: %s: event name. */
+					$out[] = sprintf( __( '%s is not closed yet', 'cgc' ), (string) $other['name'] );
+				}
+			}
+		}
+		$matches = Schema::table( 'matches' );
+		foreach ( GroupService::all( $tournament, $tenant_id ) as $group ) {
+			if ( empty( $group['draw_published_at'] ) ) {
+				continue;
+			}
+			$kind = (string) ( $group['region_kind'] ?? '' );
+			if ( ! $grand && ( ChampionshipTemplate::KIND_ROW === $kind || (int) $group['region_id'] !== (int) $event['region_id'] ) ) {
+				continue;
+			}
+			$name = (string) $group['name'];
+			foreach ( array( 'main', 'second_chance' ) as $bracket ) {
+				// Decided means the last match is finished and released; a winner who has since left is not undecided.
+				$last = $wpdb->get_row( $wpdb->prepare( "SELECT status, advance_state FROM {$matches} WHERE group_id = %d AND bracket = %s AND tenant_id = %d ORDER BY round_no DESC, slot ASC LIMIT 1", (int) $group['id'], $bracket, $tenant_id ), ARRAY_A );
+				if ( is_array( $last ) && ( MatchRepository::COMPLETED !== (string) $last['status'] || '' !== (string) $last['advance_state'] ) ) {
+					/* translators: 1: group name, 2: bracket. */
+					$out[] = sprintf( __( '%1$s has not decided its %2$s final', 'cgc' ), $name, 'main' === $bracket ? __( 'Main', 'cgc' ) : __( '2nd Chance', 'cgc' ) );
+				}
+			}
+			if ( $grand && ChampionshipTemplate::KIND_ROW === $kind ) {
+				$final = $wpdb->get_row( $wpdb->prepare( "SELECT status, winner_team_id FROM {$matches} WHERE group_id = %d AND bracket = 'final' AND tenant_id = %d LIMIT 1", (int) $group['id'], $tenant_id ), ARRAY_A );
+				if ( ! is_array( $final ) || MatchRepository::COMPLETED !== (string) $final['status'] || empty( $final['winner_team_id'] ) ) {
+					/* translators: %s: group name. */
+					$out[] = sprintf( __( '%s has not played its Group Final', 'cgc' ), $name );
+				}
+			}
+		}
+		return array_values( array_unique( $out ) );
 	}
 
 	/**

@@ -17,6 +17,7 @@ use CGC\Championship\Infrastructure\GroupService;
 use CGC\Championship\Infrastructure\MatchAdvancer;
 use CGC\Championship\Infrastructure\MatchRepository;
 use CGC\Championship\Infrastructure\MatchTransaction;
+use CGC\Championship\Infrastructure\ProgressionService;
 use CGC\Championship\Infrastructure\QualificationService;
 use CGC\Championship\Infrastructure\TournamentRepository;
 use CGC\Championship\Settings;
@@ -94,6 +95,17 @@ add_action(
 			$clean();
 			delete_option( 'cgc_demo_now' );
 			$out = array( 'cleaned' => true );
+		} elseif ( 'hide_others' === $mode ) {
+			// Groups other tests left published would (rightly) hold the Regional Finals open: set them aside for this file.
+			$others = $ids( "SELECT id FROM {$p}groups WHERE name NOT LIKE 'M7 %' AND draw_published_at IS NOT NULL" );
+			update_option( 'cgc_m7_hidden_groups', $others, false );
+			$wpdb->query( "UPDATE {$p}groups SET draw_published_at = NULL WHERE id IN (" . $in( $others ) . ')' );
+			$out = array( 'hidden' => count( $others ) );
+		} elseif ( 'restore_others' === $mode ) {
+			$others = array_map( 'intval', (array) get_option( 'cgc_m7_hidden_groups', array() ) );
+			$wpdb->query( "UPDATE {$p}groups SET draw_published_at = '2027-05-01 09:00:00' WHERE id IN (" . $in( $others ) . ')' );
+			delete_option( 'cgc_m7_hidden_groups' );
+			$out = array( 'restored' => count( $others ) );
 		} elseif ( 'clock' === $mode ) {
 			update_option( 'cgc_demo_now', $get( 'now' ) );
 			$out = array( 'now' => Clock::mysql() );
@@ -171,6 +183,7 @@ add_action(
 						'name'              => $team_name,
 						'captain_player_id' => $players['captain'],
 						'location_id'       => $loc,
+						'region_id'         => $region ?: null,
 						'group_id'          => $gid,
 						'status'            => $status,
 						'route'             => 'main',
@@ -253,6 +266,14 @@ add_action(
 				}
 			);
 			$out = $err( $result ) ?? array( 'done' => true );
+		} elseif ( 'override' === $mode ) {
+			$result = ProgressionService::override( (int) $get( 'match' ), $get( 'method', 'admin_decision' ), (int) $get( 'winner', '0' ), 'test ruling', get_current_user_id() );
+			$out    = $err( $result ) ?? array( 'done' => true );
+		} elseif ( 'schedule' === $mode ) {
+			$wpdb->update( $p . 'matches', array( 'status' => 'agreed', 'scheduled_at' => '2027-10-01 10:00:00', 'course_id' => (int) $wpdb->get_var( "SELECT id FROM {$p}courses LIMIT 1" ) ), array( 'id' => (int) $get( 'match' ) ) );
+			$out = (array) $wpdb->get_row( $wpdb->prepare( "SELECT id, status, scheduled_at, course_id, team_a_id, team_b_id FROM {$p}matches WHERE id = %d", (int) $get( 'match' ) ), ARRAY_A );
+		} elseif ( 'match' === $mode ) {
+			$out = (array) $wpdb->get_row( $wpdb->prepare( "SELECT id, status, scheduled_at, course_id, team_a_id, team_b_id, home_team_id, winner_team_id FROM {$p}matches WHERE id = %d", (int) $get( 'match' ) ), ARRAY_A );
 		} elseif ( 'evaluate' === $mode ) {
 			$result = QualificationService::evaluate_group_now( (int) $get( 'group' ) );
 			$out    = $err( $result ) ?? $result;

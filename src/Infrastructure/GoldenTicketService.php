@@ -109,9 +109,10 @@ final class GoldenTicketService {
 
 		$teams     = Schema::table( 'teams' );
 		$locations = Schema::table( 'locations' );
+		$regions   = Schema::table( 'regions' );
 		$rows      = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT t.id, t.status, t.paid_at, COALESCE( l.country, '' ) AS country FROM {$teams} t LEFT JOIN {$locations} l ON l.id = t.location_id WHERE t.tournament_id = %d AND t.tenant_id = %d",
+				"SELECT t.id, t.status, t.paid_at, COALESCE( l.country, '' ) AS country, COALESCE( r.kind, '' ) AS region_kind FROM {$teams} t LEFT JOIN {$locations} l ON l.id = t.location_id LEFT JOIN {$regions} r ON r.id = t.region_id WHERE t.tournament_id = %d AND t.tenant_id = %d",
 				$tournament_id,
 				$tenant_id
 			),
@@ -120,10 +121,11 @@ final class GoldenTicketService {
 		$list      = array();
 		foreach ( is_array( $rows ) ? $rows : array() as $row ) {
 			$list[] = array(
-				'id'      => (int) $row['id'],
-				'status'  => (string) $row['status'],
-				'paid_at' => null === $row['paid_at'] ? null : (string) $row['paid_at'],
-				'country' => (string) $row['country'],
+				'id'          => (int) $row['id'],
+				'status'      => (string) $row['status'],
+				'paid_at'     => null === $row['paid_at'] ? null : (string) $row['paid_at'],
+				'country'     => (string) $row['country'],
+				'region_kind' => (string) $row['region_kind'],
 			);
 		}
 		return GoldenTicketDraw::eligible( $list, self::cutoff( $tournament_id, $tenant_id ) );
@@ -163,6 +165,10 @@ final class GoldenTicketService {
 				if ( null !== self::draw_for( $tournament_id, $tenant_id ) ) {
 					return new WP_Error( 'cgc_draw_done', __( 'The Golden Ticket draw has already been made.', 'cgc' ) );
 				}
+				// Teams can still pay until the cut-off, and a team that pays later but before it must be in the draw.
+				if ( Clock::mysql() <= self::cutoff( $tournament_id, $tenant_id ) ) {
+					return new WP_Error( 'cgc_draw_early', __( 'The draw can only be made once the payment cut-off has passed, so every team that paid in time is in it.', 'cgc' ) );
+				}
 				$eligible = self::eligible( $tournament_id, $tenant_id );
 				if ( array() === $eligible ) {
 					return new WP_Error( 'cgc_nobody_eligible', __( 'No team is eligible yet: it must be paid before the cut-off and play in the UK, Ireland or Europe.', 'cgc' ) );
@@ -185,6 +191,11 @@ final class GoldenTicketService {
 					return MatchTransaction::db_error();
 				}
 				$draw_id = (int) $wpdb->insert_id;
+				// The Regional Finals exist before the tickets are offered, so the organiser can assign them and a team can accept inside its 7 days.
+				$events = FinalsService::ensure_regional_events( $tournament_id, $tenant_id );
+				if ( is_wp_error( $events ) ) {
+					return $events;
+				}
 				$winners = array_slice( $order, 0, GoldenTicketDraw::TICKETS );
 				foreach ( $winners as $team ) {
 					$made = self::offer( $draw_id, $team, null, null, $tenant_id );

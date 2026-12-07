@@ -56,6 +56,34 @@ final class GoldenTicketDrawTest extends TestCase {
 		$this->assertSame( array( 1, 2, 3, 4, 6 ), GoldenTicketDraw::eligible( $teams, self::CUTOFF ) );
 	}
 
+	public function test_the_region_an_organiser_set_by_hand_wins_over_the_country(): void {
+		$teams = array(
+			array(
+				'id'          => 1,
+				'status'      => 'approved',
+				'paid_at'     => '2027-03-01 10:00:00',
+				'country'     => 'Canada',
+				'region_kind' => 'uk_region',
+			),
+			array(
+				'id'          => 2,
+				'status'      => 'approved',
+				'paid_at'     => '2027-03-01 10:00:00',
+				'country'     => 'United Kingdom',
+				'region_kind' => 'row',
+			),
+			array(
+				'id'          => 3,
+				'status'      => 'approved',
+				'paid_at'     => '2027-03-01 10:00:00',
+				'country'     => 'Ireland',
+				'region_kind' => '',
+			),
+		);
+
+		$this->assertSame( array( 1, 3 ), GoldenTicketDraw::eligible( $teams, self::CUTOFF ) );
+	}
+
 	public function test_the_draw_picks_four_eligible_teams_and_only_those(): void {
 		$eligible = range( 100, 140 );
 
