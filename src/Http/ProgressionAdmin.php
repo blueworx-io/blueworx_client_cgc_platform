@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace CGC\Championship\Http;
 
 use CGC\Championship\Domain\Bracket\ResultOverride;
+use CGC\Championship\Domain\Presentation\Display;
 use CGC\Championship\Infrastructure\MatchQueries;
 use CGC\Championship\Infrastructure\MatchRepository;
 use CGC\Championship\Infrastructure\ProgressionService;
@@ -193,7 +194,8 @@ final class ProgressionAdmin {
 	 * Every match that can take a result, each with a button that opens the override drawer.
 	 */
 	private static function matches_card(): void {
-		$rows = MatchQueries::for_admin( 200 );
+		$window = Display::page_window( MatchQueries::count_for_admin(), isset( $_GET['paged'] ) ? absint( $_GET['paged'] ) : 1, 200 ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only paging.
+		$rows   = MatchQueries::for_admin( $window['per_page'], 1, $window['offset'] );
 		echo '<section class="bw-card bw-card--flush"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Override a result', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
 		if ( array() === $rows ) {
 			Admin::empty_state( __( 'No matches yet', 'cgc' ), __( 'Matches appear here when a draw is published and both teams are known.', 'cgc' ) );
@@ -209,6 +211,7 @@ final class ProgressionAdmin {
 				echo '<button type="button" class="bw-btn bw-btn--secondary bw-btn--sm" data-cgc-override data-match="' . esc_attr( (string) $fixture['id'] ) . '" data-code="' . esc_attr( (string) $fixture['code'] ) . '" data-team-a="' . esc_attr( (string) $fixture['team_a_id'] ) . '" data-name-a="' . esc_attr( (string) $fixture['team_a_name'] ) . '" data-team-b="' . esc_attr( (string) $fixture['team_b_id'] ) . '" data-name-b="' . esc_attr( (string) $fixture['team_b_name'] ) . '">' . esc_html__( 'Override', 'cgc' ) . '</button></td></tr>';
 			}
 			echo '</tbody></table></div>';
+			ControlRoom::pager( $window, array( 'page' => self::PAGE ) );
 		}
 		echo '</div></section>';
 	}

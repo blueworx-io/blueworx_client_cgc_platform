@@ -11,6 +11,7 @@ namespace CGC\Championship\Http;
 
 use CGC\Championship\DemoMode;
 use CGC\Championship\Domain\Payment\Money;
+use CGC\Championship\Domain\Presentation\Display;
 use CGC\Championship\Domain\Registration\Eligibility;
 use CGC\Championship\Domain\Registration\TierBadge;
 use CGC\Championship\Infrastructure\FunnelReport;
@@ -181,7 +182,8 @@ final class Admin {
 				echo '<th>' . esc_html( $heading ) . '</th>';
 			}
 			echo '</tr></thead><tbody>';
-			foreach ( $payments as $payment ) {
+			$window = Display::page_window( count( $payments ), isset( $_GET['paged'] ) ? absint( $_GET['paged'] ) : 1, 50 ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only paging.
+			foreach ( array_slice( $payments, $window['offset'], $window['per_page'] ) as $payment ) {
 				echo '<tr data-payment="' . esc_attr( (string) $payment['id'] ) . '"><td><span class="bw-table__primary">' . esc_html( (string) $payment['team_name'] ) . '</span></td>';
 				echo '<td><code>' . esc_html( (string) $payment['provider_ref'] ) . '</code></td>';
 				echo '<td class="bw-table__num">' . esc_html( Money::format( (int) $payment['amount_pence'], (string) $payment['currency'] ) ) . '</td>';
@@ -200,6 +202,13 @@ final class Admin {
 				echo '</td></tr>';
 			}
 			echo '</tbody></table></div>';
+			ControlRoom::pager(
+				$window,
+				array(
+					'page'       => 'cgc-payments',
+					'tournament' => (string) $tournament_id,
+				)
+			);
 		}
 		echo '</div></section>';
 		self::close();
@@ -224,7 +233,8 @@ final class Admin {
 				echo '<th>' . esc_html( $heading ) . '</th>';
 			}
 			echo '</tr></thead><tbody>';
-			foreach ( $queue as $row ) {
+			$window = Display::page_window( count( $queue ), isset( $_GET['paged'] ) ? absint( $_GET['paged'] ) : 1, 100 ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only paging.
+			foreach ( array_slice( $queue, $window['offset'], $window['per_page'] ) as $row ) {
 				$bodies = HandicapService::governing_bodies();
 				$body   = $bodies[ (string) $row['governing_body'] ] ?? (string) $row['governing_body'];
 				echo '<tr data-verification="' . esc_attr( (string) $row['id'] ) . '"><td><span class="bw-table__primary">' . esc_html( (string) $row['display_name'] ) . '</span><span class="bw-table__sub">' . esc_html( (string) $row['user_email'] ) . '</span></td>';
@@ -248,6 +258,7 @@ final class Admin {
 				echo '<button type="submit" name="decision" value="reject" class="bw-btn bw-btn--danger bw-btn--sm">' . esc_html__( 'Reject', 'cgc' ) . '</button></form></td></tr>';
 			}
 			echo '</tbody></table></div>';
+			ControlRoom::pager( $window, array( 'page' => 'cgc-handicaps' ) );
 		}
 		echo '</div></section>';
 		self::close();

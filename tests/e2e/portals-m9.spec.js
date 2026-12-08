@@ -194,6 +194,33 @@ test( 'entrants and teams: search, region picker, CSV and paging', async () => {
 	expect( await S.admin.locator( '[data-cgc-entrants] tbody tr' ).count() ).toBeLessThanOrEqual( 50 );
 } );
 
+test( 'reserves: an organiser approves one and declines another with a reason, and the captain is told', async () => {
+	const keep = await probe( 'reserve', { team: 'M7 z T03', name: 'Keep reserve' } );
+	const drop = await probe( 'reserve', { team: 'M7 z T03', name: 'Drop reserve' } );
+	await adminPage( 'cgc-registrations' );
+	const card = S.admin.locator( '[data-cgc-reserves]' );
+	await expect( card.locator( `tr[data-reserve="${ keep.member }"]` ) ).toContainText( 'Keep reserve' );
+	await card.locator( `tr[data-reserve="${ keep.member }"]` ).getByRole( 'button', { name: 'Approve reserve' } ).click();
+	await expect( S.admin.locator( '.bw-notice--success' ) ).toContainText( 'Reserve approved' );
+
+	// A decline needs a reason; the browser asks for it, and the server refuses an empty one too.
+	const row = S.admin.locator( `[data-cgc-reserves] tr[data-reserve="${ drop.member }"]` );
+	await row.locator( 'input[name="reason"]' ).fill( 'Already plays for another club team this season.' );
+	await row.getByRole( 'button', { name: 'Decline' } ).click();
+	await expect( S.admin.locator( '.bw-notice--success' ) ).toContainText( 'Reserve declined' );
+	await expect( S.admin.locator( `tr[data-reserve="${ keep.member }"], tr[data-reserve="${ drop.member }"]` ) ).toHaveCount( 0 );
+
+	const kept = await probe( 'member', { id: String( keep.member ) } );
+	expect( kept.member.reserve_approved_at ).not.toBeNull();
+	expect( kept.member.left_at ).toBeNull();
+	const dropped = await probe( 'member', { id: String( drop.member ) } );
+	expect( dropped.member.invite_status ).toBe( 'removed' );
+	expect( dropped.member.left_at ).not.toBeNull();
+	const told = dropped.captain.filter( ( row ) => row.type === 'reserve.decided' ).map( ( row ) => JSON.parse( row.payload_json ) );
+	expect( told ).toHaveLength( 2 );
+	expect( told[ 1 ].message ).toContain( 'Already plays for another club team' );
+} );
+
 test( 'platform settings: the entry fee reaches the landing page, and a bad value saves nothing', async ( { baseURL } ) => {
 	await adminPage( 'cgc-platform' );
 	await S.admin.fill( '#cgc-ps-fee', '175' );

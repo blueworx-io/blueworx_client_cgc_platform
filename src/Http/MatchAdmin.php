@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace CGC\Championship\Http;
 
+use CGC\Championship\Domain\Presentation\Display;
 use CGC\Championship\Infrastructure\ChatService;
 use CGC\Championship\Infrastructure\CourseRepository;
 use CGC\Championship\Infrastructure\DeadlineService;
@@ -90,12 +91,13 @@ final class MatchAdmin {
 		echo '</select></span></div></div><p><button type="submit" class="bw-btn bw-btn--primary">' . esc_html__( 'Save', 'cgc' ) . '</button></p></form>';
 		echo '</div></section>';
 
-		$rows = MatchQueries::for_admin( 200 );
+		$window = Display::page_window( MatchQueries::count_for_admin(), isset( $_GET['paged'] ) ? absint( $_GET['paged'] ) : 1, 50 ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only paging.
+		$rows   = MatchQueries::for_admin( $window['per_page'], 1, $window['offset'] );
 		echo '<section class="bw-card bw-card--flush"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'All matches', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
 		if ( ! is_array( $rows ) || array() === $rows ) {
 			Admin::empty_state( __( 'No matches yet', 'cgc' ), __( 'Matches appear here when a draw is published and both teams are known.', 'cgc' ) );
 		} else {
-			echo '<div class="bw-tablescroll"><table class="bw-table"><thead><tr>';
+			echo '<div class="bw-tablescroll"><table class="bw-table" data-cgc-matches><thead><tr>';
 			foreach ( array( __( 'Match', 'cgc' ), __( 'Teams', 'cgc' ), __( 'Status', 'cgc' ), __( 'Played on', 'cgc' ), __( 'Deadline', 'cgc' ), __( 'Proposals', 'cgc' ) ) as $heading ) {
 				echo '<th>' . esc_html( $heading ) . '</th>';
 			}
@@ -105,6 +107,7 @@ final class MatchAdmin {
 				echo '<tr><td>' . esc_html( (string) $fixture['code'] ) . '</td><td>' . esc_html( (string) $fixture['team_a_name'] . ' v ' . (string) $fixture['team_b_name'] ) . '</td><td><span class="bw-badge bw-badge--neutral">' . esc_html( self::status_label( $fixture ) ) . '</span></td><td>' . esc_html( empty( $fixture['scheduled_at'] ) ? '-' : Admin::date( (string) $fixture['scheduled_at'] ) ) . '</td><td>' . esc_html( empty( $fixture['deadline_at'] ) ? '-' : Admin::date( (string) $fixture['deadline_at'] ) ) . '</td><td>' . esc_html( (string) count( ProposalService::history( (int) $fixture['id'] ) ) ) . '</td></tr>';
 			}
 			echo '</tbody></table></div>';
+			ControlRoom::pager( $window, array( 'page' => self::MATCHES ) );
 		}
 		echo '</div></section>';
 		Admin::close();
