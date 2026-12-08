@@ -96,6 +96,10 @@ final class RoleSwitcher {
 	public static function enqueue(): void {
 		if ( DemoMode::enabled() ) {
 			FrontViews::enqueue();
+			// The bar shows on every wp-admin screen, so it brings the design system with it (its rules only touch bw- classes).
+			if ( is_admin() && function_exists( 'blueworx_admin_design_enqueue' ) ) {
+				blueworx_admin_design_enqueue();
+			}
 		}
 	}
 
@@ -124,7 +128,9 @@ final class RoleSwitcher {
 		foreach ( self::roles() as $key => $role ) {
 			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="' . esc_attr( self::ACTION ) . '"><input type="hidden" name="as" value="' . esc_attr( $key ) . '">';
 			wp_nonce_field( self::ACTION, '_cgc_nonce', false );
-			echo '<button type="submit" data-as="' . esc_attr( $key ) . '" aria-pressed="' . ( $current === $key ? 'true' : 'false' ) . '">' . esc_html( $role['label'] ) . '</button></form>';
+			// In wp-admin the buttons are the design system's small buttons; the public site styles them in cgc-front.css.
+			$class = is_admin() ? ' class="bw-btn bw-btn--sm ' . ( $current === $key ? 'bw-btn--primary' : 'bw-btn--secondary' ) . '"' : '';
+			echo '<button type="submit"' . $class . ' data-as="' . esc_attr( $key ) . '" aria-pressed="' . ( $current === $key ? 'true' : 'false' ) . '">' . esc_html( $role['label'] ) . '</button></form>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- $class is a fixed string.
 		}
 		echo '</nav>';
 	}

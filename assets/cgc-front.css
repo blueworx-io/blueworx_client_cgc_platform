@@ -113,14 +113,12 @@
 /* Role switcher (demo only) */
 .cgc-switcher { position: fixed; z-index: 99999; left: 0; right: 0; bottom: 0; display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; justify-content: center; padding: .4rem .6rem; background: #0f3d2e; color: #f7f1e1; font: 600 .85rem system-ui, sans-serif; box-shadow: 0 -4px 14px rgba(0,0,0,.25); }
 .cgc-switcher form { display: inline; margin: 0; }
-.cgc-switcher button { min-height: 36px; min-width: 44px; padding: .2rem .8rem; border-radius: 999px; border: 1px solid #f7f1e1; background: transparent; color: #f7f1e1; cursor: pointer; font: inherit; }
-.cgc-switcher button[aria-pressed="true"] { background: #f7f1e1; color: #0f3d2e; }
-.cgc-switcher button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+.cgc-switcher:not(.cgc-switcher--admin) button { min-height: 36px; min-width: 44px; padding: .2rem .8rem; border-radius: 999px; border: 1px solid #f7f1e1; background: transparent; color: #f7f1e1; cursor: pointer; font: inherit; }
+.cgc-switcher:not(.cgc-switcher--admin) button[aria-pressed="true"] { background: #f7f1e1; color: #0f3d2e; }
+.cgc-switcher:not(.cgc-switcher--admin) button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
 body.cgc-has-switcher { padding-bottom: 3.5rem; }
-/* In wp-admin the bar sits in the admin bar's row (left of "Howdy"), so it never covers a sticky save bar or the last row of a list. */
+/* In wp-admin the bar sits in the admin bar's row (left of "Howdy"), so it never covers a sticky save bar or the last row of a list. Its buttons there are the design system's own. */
 .cgc-switcher--admin { top: 0; bottom: auto; left: auto; right: 190px; width: auto; height: 32px; padding: 0 .5rem; gap: .25rem; flex-wrap: nowrap; box-shadow: none; background: transparent; z-index: 100000; }
-.cgc-switcher--admin button { min-height: 24px; padding: 0 .6rem; font-size: .75rem; border-color: #a7aaad; color: #f0f0f1; }
-.cgc-switcher--admin button[aria-pressed="true"] { background: #f0f0f1; color: #1d2327; }
 .cgc-switcher--admin > span { color: #a7aaad; font-size: .75rem; }
 @media (max-width: 782px) { .cgc-switcher--admin { top: 46px; right: 0; left: 0; height: auto; justify-content: center; background: #1d2327; flex-wrap: wrap; padding: .25rem; } }
 

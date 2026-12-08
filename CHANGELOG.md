@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.5
+
+- In wp-admin the demo role switcher now uses the design system's buttons. The Overview's avatars are the standard size.
+
 ## 0.11.4
 
 - The Overview screen now styles its avatars and progress bars the design system way, so the shared admin check passes. No visible change.

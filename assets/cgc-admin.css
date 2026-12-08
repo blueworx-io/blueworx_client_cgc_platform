@@ -3,6 +3,3 @@
 body.cgc-admin #wpcontent { padding-left: 0; }
 body.cgc-admin #wpbody-content { padding-bottom: 0; }
 body.cgc-admin #wpfooter { display: none; }
-
-/* A small avatar for table rows and the activity list, sized from the design system tokens. */
-.bw-avatar.cgc-avatar-sm { width: var(--bw-control-h-sm); height: var(--bw-control-h-sm); font-size: var(--bw-size-xs); }

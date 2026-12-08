@@ -93,7 +93,7 @@ final class ControlRoom {
 	 * @param string $name Name.
 	 */
 	public static function avatar( string $name ): string {
-		return '<span class="bw-avatar cgc-avatar-sm" aria-hidden="true">' . esc_html( Display::initials( $name ) ) . '</span>';
+		return '<span class="bw-avatar" aria-hidden="true">' . esc_html( Display::initials( $name ) ) . '</span>';
 	}
 
 	/**
