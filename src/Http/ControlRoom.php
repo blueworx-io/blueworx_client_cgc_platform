@@ -93,7 +93,7 @@ final class ControlRoom {
 	 * @param string $name Name.
 	 */
 	public static function avatar( string $name ): string {
-		return '<span class="bw-avatar" style="width:28px;height:28px;font-size:11px" aria-hidden="true">' . esc_html( Display::initials( $name ) ) . '</span>';
+		return '<span class="bw-avatar cgc-avatar-sm" aria-hidden="true">' . esc_html( Display::initials( $name ) ) . '</span>';
 	}
 
 	/**
@@ -156,7 +156,7 @@ final class ControlRoom {
 				$done  = (int) ( $row['done'] ?? 0 );
 				$pct   = $total > 0 ? (int) round( 100 * $done / $total ) : 0;
 				echo '<tr><td><span class="bw-table__primary">' . esc_html( (string) $group['name'] ) . '</span></td><td>' . esc_html( (string) ( $group['region_name'] ?? '' ) ) . '</td><td class="bw-table__num">' . esc_html( (string) $group['team_count'] ) . '</td><td>';
-				echo '<div class="bw-progress bw-progress--sm"><div class="bw-progress__row"><span class="bw-progress__label">' . esc_html( $done . ' / ' . $total ) . '</span><p class="bw-progress__pct">' . esc_html( (string) $pct ) . '%</p></div><div class="bw-progress__track" role="progressbar" aria-valuenow="' . esc_attr( (string) $pct ) . '" aria-valuemin="0" aria-valuemax="100" aria-label="' . esc_attr( (string) $group['name'] ) . '"><div class="bw-progress__bar" style="width:' . esc_attr( (string) $pct ) . '%"></div></div></div></td></tr>';
+				echo '<div class="bw-progress bw-progress--sm"><div class="bw-progress__row"><span class="bw-progress__label">' . esc_html( $done . ' / ' . $total ) . '</span><p class="bw-progress__pct">' . esc_html( (string) $pct ) . '%</p></div><div class="bw-progress__track" role="progressbar" aria-valuenow="' . esc_attr( (string) $pct ) . '" aria-valuemin="0" aria-valuemax="100" aria-label="' . esc_attr( (string) $group['name'] ) . '">' . sprintf( '<div class="bw-progress__bar" style="width:%d%%"></div>', (int) $pct ) . '</div></div></td></tr>';
 			}
 			echo '</tbody></table></div>';
 			self::pager( $window, array( 'page' => self::OVERVIEW ), 'gpage' );

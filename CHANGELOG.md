@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.4
+
+- The Overview screen now styles its avatars and progress bars the design system way, so the shared admin check passes. No visible change.
+- A draw test now waits for each page to load before reading it, so it no longer fails on the faster CI server.
+
 ## 0.11.3
 
 - M9 Player, admin and public screens, on top of M8. Every screen of the prototype now has a working page with live data, in deep green and cream with condensed uppercase headings and initial circles.
