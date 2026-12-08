@@ -11,6 +11,7 @@ namespace CGC\Championship\Infrastructure;
 
 use CGC\Championship\Clock;
 use CGC\Championship\DemoMode;
+use CGC\Championship\Settings;
 
 // Table names come from Schema::table(), never from input.
 // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
@@ -68,8 +69,9 @@ final class Notifier {
 		// Read again, not this request's copy: a switch turned on a moment ago must stop this email. The fresh read
 		// can only add demo mode: an email queued in demo mode stays in the outbox, and when the database will not
 		// say whether demo mode is on, nothing real is sent.
-		$state  = DemoMode::state( true );
-		$demo   = $was_demo || true === $state;
+		$state = DemoMode::state( true );
+		// The "log" email mode (Super Admin > Platform) keeps every message in the outbox even outside demo mode.
+		$demo   = $was_demo || true === $state || 'log' === Settings::get( 'email_mode', 'wp_mail' );
 		$status = 'logged';
 		if ( ! $demo ) {
 			$status = null === $state ? 'failed' : ( wp_mail( $to, $message['subject'], $message['body'] ) ? 'sent' : 'failed' );

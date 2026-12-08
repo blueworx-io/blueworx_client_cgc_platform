@@ -13,6 +13,7 @@ use CGC\Championship\Clock;
 use CGC\Championship\DemoMode;
 use CGC\Championship\Domain\Scoring\ScorecardEngine;
 use CGC\Championship\Domain\Wedge\WedgeSignature;
+use CGC\Championship\Settings;
 use WP_Error;
 use WP_REST_Request;
 
@@ -37,6 +38,9 @@ final class WedgeSimulator {
 	public static function simulate( int $match_id, bool $wrong_margin = false, ?string $event_id = null, int $tenant_id = 1 ): array|WP_Error {
 		if ( ! DemoMode::enabled() ) {
 			return new WP_Error( 'cgc_not_demo', __( 'The Wedge simulator only runs in demo mode.', 'cgc' ) );
+		}
+		if ( 'webhook' === Settings::get( 'wedge_mode', 'simulator' ) ) {
+			return new WP_Error( 'cgc_wedge_webhook_mode', __( 'Wedge is set to the real webhook (Super Admin > Platform), so the simulator is off.', 'cgc' ) );
 		}
 		$fixture = MatchRepository::get( $match_id, $tenant_id );
 		if ( null === $fixture || empty( $fixture['team_a_id'] ) || empty( $fixture['team_b_id'] ) ) {

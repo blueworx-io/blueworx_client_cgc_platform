@@ -44,6 +44,13 @@ final class Settings {
 			'pro_playing_handicap'        => -2,
 			// Entry fee per team, in pence. CGC: £150. New tournaments take it; a tournament keeps its own fee once made.
 			'entry_fee_pence'             => 15000,
+			// Integration mode switches (Super Admin > Platform). Payments: mock only (Stripe is not switched on). Handicap: manual
+			// (the mock lookup is not built). Email: "log" keeps every message in the outbox, "wp_mail" sends (never in demo mode).
+			// Wedge: "simulator" shows the demo button, "webhook" leaves only the real signed route.
+			'payments_mode'               => 'mock',
+			'handicap_provider'           => 'manual',
+			'email_mode'                  => 'wp_mail',
+			'wedge_mode'                  => 'simulator',
 			'default_tenant_id'           => 1,
 			// Demo switch: when true the mock payment gateway reports a failed payment.
 			'mock_payment_fail'           => false,
@@ -129,6 +136,15 @@ final class Settings {
 			return false;
 		}
 		if ( 'entry_fee_pence' === $key && ( ! is_int( $value ) || $value < 0 || $value > 1000000 ) ) {
+			return false;
+		}
+		$modes = array(
+			'payments_mode'     => array( 'mock' ),
+			'handicap_provider' => array( 'manual' ),
+			'email_mode'        => array( 'log', 'wp_mail' ),
+			'wedge_mode'        => array( 'simulator', 'webhook' ),
+		);
+		if ( isset( $modes[ $key ] ) && ! in_array( $value, $modes[ $key ], true ) ) {
 			return false;
 		}
 		$all = self::all();

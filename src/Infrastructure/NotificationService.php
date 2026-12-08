@@ -39,12 +39,16 @@ final class NotificationService {
 	 * @param int                  $match_id  Match the message is about (0 for none).
 	 * @param array<string, mixed> $extra     Extra values kept with the notification.
 	 * @param int                  $tenant_id Tenant.
+	 * @param bool                 $captains_only Tell only the captain (announcements to captains).
 	 */
-	public static function team( int $team_id, string $type, string $subject, string $message, int $match_id = 0, array $extra = array(), int $tenant_id = 1 ): void {
+	public static function team( int $team_id, string $type, string $subject, string $message, int $match_id = 0, array $extra = array(), int $tenant_id = 1, bool $captains_only = false ): void {
 		global $wpdb;
 
 		$now = Clock::mysql();
 		foreach ( self::recipients( $team_id, $tenant_id ) as $person ) {
+			if ( $captains_only && ! $person['captain'] ) {
+				continue;
+			}
 			$wpdb->insert(
 				Schema::table( 'notifications' ),
 				array(
@@ -120,7 +124,7 @@ final class NotificationService {
 	 *
 	 * @param int $team_id   Team.
 	 * @param int $tenant_id Tenant.
-	 * @return list<array{user_id: int, email: string, core: bool}>
+	 * @return list<array{user_id: int, email: string, core: bool, captain: bool}>
 	 */
 	public static function recipients( int $team_id, int $tenant_id = 1 ): array {
 		global $wpdb;
@@ -147,6 +151,7 @@ final class NotificationService {
 					'user_id' => (int) $row['user_id'],
 					'email'   => (string) ( $row['user_email'] ?? '' ),
 					'core'    => in_array( (string) $row['role'], array( 'captain', 'player2' ), true ),
+					'captain' => 'captain' === (string) $row['role'],
 				);
 			}
 		}

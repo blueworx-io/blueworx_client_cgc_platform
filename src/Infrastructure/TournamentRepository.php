@@ -141,6 +141,65 @@ final class TournamentRepository {
 	}
 
 	/**
+	 * Makes a tournament from the "CGC Championship" template: its stage, locations, the four stages, regions and venues.
+	 *
+	 * @param string $name      Name.
+	 * @param int    $year      Season year.
+	 * @param int    $tenant_id Tenant.
+	 * @return int Tournament id, or 0 when it could not be saved.
+	 */
+	public static function create_from_template( string $name, int $year, int $tenant_id = 1 ): int {
+		$id = self::create(
+			array(
+				'name'         => $name,
+				'season_year'  => $year,
+				'status'       => 'registering',
+				'fee_pence'    => self::entry_fee_pence(),
+				'template_key' => self::DEFAULT_TEMPLATE,
+				'start'        => $year . substr( self::DEFAULT_START, 4 ),
+			),
+			$tenant_id
+		);
+		if ( 0 === $id ) {
+			return 0;
+		}
+		foreach ( self::default_locations() as $country => $cities ) {
+			foreach ( $cities as $city ) {
+				if ( ! self::ensure_location( $id, $country, $city, $tenant_id ) ) {
+					return 0;
+				}
+			}
+		}
+		return ChampionshipSetup::ensure( $id, $tenant_id ) ? $id : 0;
+	}
+
+	/**
+	 * Opens or suspends a tournament.
+	 *
+	 * @param int    $id        Tournament.
+	 * @param string $status    registering or suspended.
+	 * @param int    $tenant_id Tenant.
+	 */
+	public static function set_status( int $id, string $status, int $tenant_id = 1 ): bool {
+		global $wpdb;
+
+		if ( ! in_array( $status, array( 'registering', 'suspended' ), true ) ) {
+			return false;
+		}
+		return false !== $wpdb->update(
+			Schema::table( 'tournaments' ),
+			array(
+				'status'     => $status,
+				'updated_at' => Clock::mysql(),
+			),
+			array(
+				'id'        => $id,
+				'tenant_id' => $tenant_id,
+			)
+		);
+	}
+
+	/**
 	 * Id of the default tournament, or 0.
 	 *
 	 * @param int $tenant_id Tenant.

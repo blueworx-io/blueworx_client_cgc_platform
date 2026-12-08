@@ -1,0 +1,24 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "cgc/public-site",
+	"title": "CGC public site",
+	"category": "widgets",
+	"description": "The public landing page, the brackets of each group, or the Regional and Grand Final leaderboards. Drawn on the server.",
+	"textdomain": "cgc",
+	"attributes": {
+		"view": { "type": "string", "default": "landing", "enum": [ "landing", "brackets", "leaderboards" ] },
+		"heading": { "type": "string", "default": "" },
+		"intro": { "type": "string", "default": "" }
+	},
+	"supports": {
+		"html": false,
+		"color": false,
+		"typography": false,
+		"spacing": false,
+		"align": false,
+		"customClassName": false
+	},
+	"editorScript": "file:./edit.js",
+	"render": "file:./render.php"
+}

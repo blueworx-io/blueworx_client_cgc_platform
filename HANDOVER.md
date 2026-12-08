@@ -2,7 +2,7 @@
 
 For the production dev team. Updated at the end of every milestone. Spec: `docs/BUILD_BRIEF.md`.
 
-Current state: **M7 Finals and Golden Ticket, v0.9.1** (see "Finals and Golden Tickets (M7)" below). Checked: PHPUnit (`tests/Unit/QualificationRulesTest.php`, `LeaderboardTest.php`, `GrandFinalStandingsTest.php`, `GoldenTicketDrawTest.php`, `FinalsHandicapsTest.php`) and Playwright (`tests/e2e/finals-m7.spec.js`). Before it: the rework to Seb's answers for M1, M2, M3 and M5 (0.8.x), and M6 Bracket progression and overrides (0.7.x).
+Current state: **M9 Portals UI, v0.10.0** (see "Screens by role (M9)" below). Before it: **M7 Finals and Golden Ticket, v0.9.1** (see "Finals and Golden Tickets (M7)" below). Checked: PHPUnit (`tests/Unit/QualificationRulesTest.php`, `LeaderboardTest.php`, `GrandFinalStandingsTest.php`, `GoldenTicketDrawTest.php`, `FinalsHandicapsTest.php`) and Playwright (`tests/e2e/finals-m7.spec.js`). Before it: the rework to Seb's answers for M1, M2, M3 and M5 (0.8.x), and M6 Bracket progression and overrides (0.7.x).
 
 ## What is real vs mocked
 
@@ -134,6 +134,38 @@ Current state: **M7 Finals and Golden Ticket, v0.9.1** (see "Finals and Golden T
 - **Not built.** The captain's answer to a ticket in the player portal (an organiser records it on the screen with "Team accepts" / "Team declines"), emails about tickets and finals (M8), the player-facing finals leaderboard (M9), the `wp cgc golden-tickets draw` command (M10), a screen to edit a Regional Final's venue and date, and the per-player lineup for finals (the captain and second player play).
 - **Schema.** CGC_DB_VERSION 12: tables `final_events`, `final_rounds`, `final_entries`, `final_scores`; columns `regions.grand_final_places`, `golden_ticket_draws.order_json`, `golden_tickets.event_id`, `offered_at`, `responded_at`, `replaces_id`.
 - **Tests.** `tests/Unit/QualificationRulesTest`, `LeaderboardTest`, `GrandFinalStandingsTest`, `GoldenTicketDrawTest`, `FinalsHandicapsTest`. `tests/e2e/finals-m7.spec.js` (probe `tests/e2e/m7-probe.php.txt`, copied into the test site by `global-setup.js`): each UK and Europe group sends exactly 2 teams to its region's event; the 2nd Chance team has one stroke fewer at the Regional Final and normal at the Grand Final; places per region and the recorded draw; the Rest of World Group Final (Main winner at home, window, winner to the Grand Final); the three-round Grand Final with a matchplay final; the Golden Ticket draw (only eligible teams, repeats from its seed, respond-by, expiry, reassigning, playing overrides the ticket).
+
+## Screens by role (M9)
+
+Every screen of the Vercel prototype (https://cgc-tournament-platform-brief-fa12a.vercel.app/) has a counterpart. The Vercel entry fee is £90; CGC's is £150 (the `entry_fee_pence` setting, shown on the landing page and the player's team card).
+
+| Brief screen | Where it is | Code |
+|---|---|---|
+| Player: dashboard (next match, countdown, team, matches, route status) | Portal page, Home tab | `Http/PortalScreens::dashboard()`, `Infrastructure/RouteStatus` |
+| Player: Next Match, Your Team, Profile | Portal tabs Next match, Your team, Profile | `PortalScreens`, `PortalMatches`, `PortalView` |
+| Player: Main Draw, 2nd Chance, leaderboards | Portal tabs Main draw, 2nd Chance, Leaderboards | `Http/FrontViews` (shared with the public site), `Infrastructure/BracketQueries` |
+| Player: Messaging, notifications | Portal tabs Messages (one row per match chat; the chat is on the match), Notifications (mark all read) | `PortalScreens` |
+| Tournament Admin: Overview | CGC > Overview | `Http/ControlRoom::page_overview()` |
+| Entrants and teams (region picker per team, filters, CSV, reserves approval) | CGC > Entrants and teams (slug `cgc-registrations`) | `Http/EntrantsAdmin`, `TeamRepository::approve_reserve()` |
+| Groups, Draw, Results and disputes, Handicap queue, Finals, Golden Tickets, Progression | The M3 to M7 screens | unchanged |
+| Qualifiers board | CGC > Finals ("Who each group sent on") | `FinalsAdmin`, `QualificationService::overview()` |
+| Communications | CGC > Communications | `ControlRoom::page_comms()` |
+| Payments and funnel | CGC > Payments (funnel on top) | `Admin::page_payments()`, `ControlRoom::funnel()` |
+| Venues | CGC > Venues (date and capacity) | `ControlRoom::page_venues()` |
+| Super Admin: Tournaments, Admins and users, Billing, Platform settings | CGC > Tournaments, Admins and users, Billing, Platform settings | `Http/PlatformAdmin` |
+| Public: landing, brackets, leaderboards | Block "CGC public site" (`blocks/public-site`), view landing, brackets or leaderboards | `Http/PublicSite`, `FrontViews` |
+| Demo role switcher | Bar at the bottom of every page while demo mode is on | `Http/RoleSwitcher` |
+
+Things to know:
+
+- **Pages.** The plugin still does not create or lock pages. Make one page for each public view (patterns "CGC landing page", "CGC brackets page", "CGC leaderboards page") and one for the portal, and the site's page lock must cover them. The pages find each other from the saved pages (option `cgc_public_pages`). A block page's title is its one h1, so the blocks start at h2.
+- **Demo role switcher.** It logs a visitor in as `cgc-demo-super`, `cgc-demo-admin` or `cgc-demo-player` (made the first time, random passwords nobody sees) with no password. That is only acceptable because `DemoMode` can only be on at a site that is allowed to run it. Never allow demo mode on a live site. The demo player gets a draft team "Demo Birdies"; the full hero storyline is M10.
+- **Reserves.** An accepted reserve is shown on Entrants and teams until an organiser approves it (new column `team_members.reserve_approved_at`). The lineup form does not yet insist on an approved reserve.
+- **Platform settings.** The saved switches are real settings (`payments_mode` mock only, `handicap_provider` manual only, `email_mode` log or wp_mail, `wedge_mode` simulator or webhook). Only email and Wedge change behaviour. Branding and the "defaults" toggles of the brief (require WHS verification, match chat, public leaderboards) are not built: nothing reads them yet.
+- **Paging.** `Display::page_window()` and `ControlRoom::pager()`. The entrants list is filtered and paged in PHP after loading the tournament's teams (`TeamRepository::list_for_admin()`); at 2,500 teams that is one query and a slice, and the route status runs one small query for each of the 50 rows shown. Move the filters into SQL if it gets slow.
+- **Lighthouse.** The player screens use landmarks, labelled controls, 44px targets, visible focus and colours with enough contrast, and the Playwright test checks the basics. A real Lighthouse run was not made here.
+- **Front-end styles.** `assets/cgc-front.css` (deep green, cream, condensed uppercase headings, avatar circles) serves the portal, the public site and the role switcher. The admin screens use the shared admin design system.
+- **Not in M9.** Bulk move of teams between groups on Entrants and teams (use CGC > Groups), disqualify from the entrants table (use CGC > Progression), tee-time sheets, invite-only registration with invite codes, the stage builder.
 
 ## Registration, teams and payment (M2)
 

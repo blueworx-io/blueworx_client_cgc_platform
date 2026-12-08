@@ -57,6 +57,21 @@ final class SettingsTest extends TestCase {
 		$this->assertSame( 10, Settings::get( 'golden_ticket_days' ) );
 	}
 
+	public function test_the_mode_switches_default_to_mock_and_only_take_known_modes(): void {
+		$this->assertSame( 'mock', Settings::get( 'payments_mode' ) );
+		$this->assertSame( 'manual', Settings::get( 'handicap_provider' ) );
+		$this->assertSame( 'wp_mail', Settings::get( 'email_mode' ) );
+		$this->assertSame( 'simulator', Settings::get( 'wedge_mode' ) );
+		$this->assertTrue( Settings::set( 'email_mode', 'log' ) );
+		$this->assertTrue( Settings::set( 'wedge_mode', 'webhook' ) );
+		$this->assertSame( 'log', Settings::get( 'email_mode' ) );
+		// Stripe and the mock handicap lookup are not switched on, so they cannot be chosen.
+		$this->assertFalse( Settings::set( 'payments_mode', 'stripe' ) );
+		$this->assertFalse( Settings::set( 'handicap_provider', 'lookup' ) );
+		$this->assertFalse( Settings::set( 'email_mode', 'smtp' ) );
+		$this->assertSame( 'mock', Settings::get( 'payments_mode' ) );
+	}
+
 	public function test_unknown_keys_are_rejected(): void {
 		$this->assertFalse( Settings::set( 'nope', 1 ) );
 		$this->assertSame( 'fallback', Settings::get( 'nope', 'fallback' ) );

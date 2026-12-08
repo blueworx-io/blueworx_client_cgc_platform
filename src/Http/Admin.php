@@ -51,6 +51,9 @@ final class Admin {
 		add_action( 'admin_post_cgc_admin_refund', array( self::class, 'handle_refund' ) );
 		add_action( 'admin_post_cgc_admin_approve', array( self::class, 'handle_approve' ) );
 		add_action( 'admin_post_cgc_admin_captain', array( self::class, 'handle_captain' ) );
+		ControlRoom::register();
+		EntrantsAdmin::register();
+		PlatformAdmin::register();
 	}
 
 	/**
@@ -67,14 +70,16 @@ final class Admin {
 	 */
 	public static function add_menu(): void {
 		self::$screens[] = (string) add_menu_page( __( 'CGC Championship', 'cgc' ), __( 'CGC', 'cgc' ), 'cgc_manage_tournament', self::SLUG, array( self::class, 'page_registrations' ), 'dashicons-awards', 56 );
-		self::$screens[] = (string) add_submenu_page( self::SLUG, __( 'Registrations', 'cgc' ), __( 'Registrations', 'cgc' ), 'cgc_manage_tournament', self::SLUG, array( self::class, 'page_registrations' ) );
+		self::$screens[] = (string) add_submenu_page( self::SLUG, __( 'Entrants and teams', 'cgc' ), __( 'Entrants and teams', 'cgc' ), 'cgc_manage_tournament', self::SLUG, array( self::class, 'page_registrations' ) );
 		self::$screens[] = (string) add_submenu_page( self::SLUG, __( 'Payments', 'cgc' ), __( 'Payments', 'cgc' ), 'cgc_manage_payments', 'cgc-payments', array( self::class, 'page_payments' ) );
 		self::$screens[] = (string) add_submenu_page( self::SLUG, __( 'Handicap queue', 'cgc' ), __( 'Handicap queue', 'cgc' ), 'cgc_approve_handicaps', 'cgc-handicaps', array( self::class, 'page_handicaps' ) );
+		ControlRoom::add_menu( self::SLUG );
 		DrawAdmin::add_menu( self::SLUG );
 		MatchAdmin::add_menu( self::SLUG );
 		ResultsAdmin::add_menu( self::SLUG );
 		ProgressionAdmin::add_menu( self::SLUG );
 		FinalsAdmin::add_menu( self::SLUG );
+		PlatformAdmin::add_menu( self::SLUG );
 		if ( DemoMode::enabled() ) {
 			self::$screens[] = (string) add_submenu_page( self::SLUG, __( 'Email outbox', 'cgc' ), __( 'Email outbox', 'cgc' ), 'cgc_manage_platform', 'cgc-emails', array( self::class, 'page_emails' ) );
 		}
@@ -145,61 +150,10 @@ final class Admin {
 	}
 
 	/**
-	 * Registrations: the funnel and every team.
+	 * Entrants and teams: the funnel, every team, region pickers and the reserves waiting for approval.
 	 */
 	public static function page_registrations(): void {
-		if ( ! current_user_can( 'cgc_manage_tournament' ) ) {
-			wp_die( esc_html__( 'You do not have permission to see this page.', 'cgc' ), '', array( 'response' => 403 ) );
-		}
-		$tournament_id = self::tournament_id();
-		$counts        = FunnelReport::counts( $tournament_id );
-		$teams         = TeamRepository::list_for_admin( $tournament_id );
-
-		self::open( __( 'Registrations', 'cgc' ), __( 'How many teams have reached each step of entry, and where each team is now.', 'cgc' ) );
-		self::tournament_picker( self::SLUG, $tournament_id );
-
-		echo '<div class="bw-summary" data-cgc-funnel>';
-		foreach ( FunnelReport::labels() as $key => $label ) {
-			echo '<div class="bw-summary__cell"><span class="bw-summary__label">' . esc_html( $label ) . '</span><span class="bw-summary__value" data-funnel="' . esc_attr( $key ) . '">' . esc_html( (string) $counts[ $key ] ) . '</span></div>';
-		}
-		echo '</div>';
-
-		echo '<section class="bw-card bw-card--flush"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Teams', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
-		if ( array() === $teams ) {
-			self::empty_state( __( 'No teams yet', 'cgc' ), __( 'Teams appear here as soon as a captain creates one.', 'cgc' ) );
-		} else {
-			echo '<div class="bw-tablescroll"><table class="bw-table"><thead><tr>';
-			foreach ( array( __( 'Team', 'cgc' ), __( 'Captain', 'cgc' ), __( 'Location', 'cgc' ), __( 'Payment', 'cgc' ), __( 'Handicaps', 'cgc' ), __( 'Status', 'cgc' ), '' ) as $heading ) {
-				echo '<th>' . esc_html( $heading ) . '</th>';
-			}
-			echo '</tr></thead><tbody>';
-			foreach ( $teams as $team ) {
-				$location = '' === (string) $team['city'] ? (string) $team['country'] : $team['country'] . ' - ' . $team['city'];
-				echo '<tr data-team="' . esc_attr( (string) $team['id'] ) . '"><td><span class="bw-table__primary">' . esc_html( (string) $team['name'] ) . '</span></td>';
-				echo '<td>' . esc_html( (string) $team['captain_name'] ) . '</td><td>' . esc_html( $location ) . '</td>';
-				echo '<td>' . ( null === $team['payment_status'] ? esc_html__( 'None', 'cgc' ) : wp_kses_post(
-					self::payment_badge(
-						array(
-							'status'   => $team['payment_status'],
-							'provider' => 'mock',
-						)
-					)
-				) ) . '</td>';
-				/* translators: %d: number of verified players out of 2. */
-				echo '<td>' . esc_html( sprintf( __( '%d of 2 verified', 'cgc' ), (int) $team['verified_core'] ) ) . '</td>';
-				echo '<td>' . esc_html( ucfirst( (string) $team['status'] ) ) . '</td><td class="bw-table__actions">';
-				if ( TeamRepository::PAID === $team['status'] && (int) $team['verified_core'] >= 2 ) {
-					echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="cgc_admin_approve"><input type="hidden" name="team_id" value="' . esc_attr( (string) $team['id'] ) . '"><input type="hidden" name="tournament" value="' . esc_attr( (string) $tournament_id ) . '">';
-					wp_nonce_field( 'cgc_admin_approve', '_cgc_nonce' );
-					echo '<button type="submit" class="bw-btn bw-btn--primary bw-btn--sm">' . esc_html__( 'Approve', 'cgc' ) . '</button></form>';
-				}
-				self::captain_form( (int) $team['id'], $tournament_id );
-				echo '</td></tr>';
-			}
-			echo '</tbody></table></div>';
-		}
-		echo '</div></section>';
-		self::close();
+		EntrantsAdmin::page();
 	}
 
 	/**
@@ -214,6 +168,7 @@ final class Admin {
 
 		self::open( __( 'Payments', 'cgc' ), __( 'Entry fees for each team. Payments are simulated: no card is charged and no money moves.', 'cgc' ) );
 		self::tournament_picker( 'cgc-payments', $tournament_id );
+		ControlRoom::funnel( $tournament_id );
 		echo '<div class="bw-notice bw-notice--warning" role="status"><i class="bw-icon bw-notice__icon" data-lucide="triangle-alert"></i><div class="bw-notice__body"><p class="bw-notice__text">' . esc_html__( 'Entry fees are non-refundable except when a region is cancelled for low numbers. Refunding a team\'s entry fee withdraws the team and frees its players to enter another team. A refund does not withdraw a team that still has another paid payment, or a team that is still a draft (a payment left behind by a failure).', 'cgc' ) . '</p></div></div>';
 
 		echo '<section class="bw-card bw-card--flush"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Payments', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
@@ -371,7 +326,7 @@ final class Admin {
 	 * @param int $team_id       Team.
 	 * @param int $tournament_id Tournament shown on the screen.
 	 */
-	private static function captain_form( int $team_id, int $tournament_id ): void {
+	public static function captain_form( int $team_id, int $tournament_id ): void {
 		$others = array_filter( TeamRepository::members( $team_id, true ), static fn( array $member ): bool => Eligibility::ROLE_CAPTAIN !== $member['role'] );
 		$team   = TeamRepository::get( $team_id );
 		if ( array() === $others || null === $team || in_array( $team['status'], array( TeamRepository::WITHDRAWN, 'dq' ), true ) ) {

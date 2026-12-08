@@ -1,0 +1,312 @@
+const { test, expect } = require( '@playwright/test' );
+const { PHP_PROBLEM } = require( './helpers' );
+
+// M9: the player, admin, Super Admin and public screens, the role switcher and paging, on a real WordPress site.
+// Groups come from the M7 test probe (tests/e2e/m7-probe.php.txt), which builds small published groups with the real engines.
+test.describe.configure( { mode: 'serial' } );
+
+const S = { pages: {} };
+
+async function login( page, user, pass ) {
+	for ( let attempt = 1; attempt <= 3; attempt++ ) {
+		await page.goto( '/wp-login.php' );
+		await page.fill( '#user_login', user );
+		await page.fill( '#user_pass', pass );
+		await page.click( '#wp-submit' );
+		try {
+			await page.waitForURL( ( url ) => ! /wp-login/.test( url.pathname ), { timeout: 20000 } );
+			return;
+		} catch ( error ) {
+			if ( attempt === 3 ) {
+				throw error;
+			}
+		}
+	}
+}
+
+async function probe( mode, params = {} ) {
+	const query = new URLSearchParams( { cgc_test_m7: mode, ...params } );
+	const response = await S.admin.request.get( '/wp-admin/?' + query.toString() );
+	return response.json();
+}
+
+async function noPhpProblems( page ) {
+	expect( await page.content() ).not.toMatch( PHP_PROBLEM );
+}
+
+// A page address with extra query arguments, whether or not the site has pretty permalinks.
+function withArgs( link, args ) {
+	const url = new URL( link );
+	Object.entries( args ).forEach( ( [ key, value ] ) => url.searchParams.set( key, String( value ) ) );
+	return url.toString();
+}
+
+async function makePage( title, block ) {
+	const nonceResponse = await S.admin.request.get( '/wp-admin/admin-ajax.php?action=rest-nonce' );
+	const nonce = await nonceResponse.text();
+	const response = await S.admin.request.post( '/index.php?rest_route=/wp/v2/pages', {
+		headers: { 'X-WP-Nonce': nonce },
+		data: { title, status: 'publish', content: block },
+	} );
+	expect( response.ok() ).toBe( true );
+	const body = await response.json();
+	return { id: body.id, link: body.link };
+}
+
+// The switcher only signs in to accounts it made itself. A site that is reused may hold older accounts with these logins.
+async function removeDemoUsers() {
+	const nonceResponse = await S.admin.request.get( '/wp-admin/admin-ajax.php?action=rest-nonce' );
+	const nonce = await nonceResponse.text();
+	const found = await S.admin.request.get( '/index.php?rest_route=/wp/v2/users&search=cgc-demo&context=edit', { headers: { 'X-WP-Nonce': nonce } } );
+	for ( const user of await found.json() ) {
+		if ( /^cgc-demo-/.test( user.username ) ) {
+			await S.admin.request.delete( '/index.php?rest_route=/wp/v2/users/' + user.id + '&force=true&reassign=1', { headers: { 'X-WP-Nonce': nonce } } );
+		}
+	}
+}
+
+async function adminPage( slug ) {
+	const response = await S.admin.goto( '/wp-admin/admin.php?page=' + slug );
+	expect( response.status() ).toBe( 200 );
+	await noPhpProblems( S.admin );
+}
+
+test.beforeAll( async ( { browser, baseURL } ) => {
+	test.setTimeout( 300000 );
+	const context = await browser.newContext( { baseURL } );
+	S.context = context;
+	S.admin = await context.newPage();
+	await login( S.admin, process.env.WP_ADMIN_USER || 'admin', process.env.WP_ADMIN_PASS || 'admin' );
+	await removeDemoUsers();
+	await probe( 'clean' );
+	await probe( 'hide_others' );
+	await probe( 'clock', { now: '2027-05-10 12:00:00' } );
+	S.pages.portal = await makePage( 'M9 portal', '<!-- wp:cgc/player-portal /-->' );
+	S.pages.landing = await makePage( 'M9 landing', '<!-- wp:cgc/public-site {"view":"landing"} /-->' );
+	S.pages.brackets = await makePage( 'M9 brackets', '<!-- wp:cgc/public-site {"view":"brackets"} /-->' );
+	S.pages.boards = await makePage( 'M9 boards', '<!-- wp:cgc/public-site {"view":"leaderboards"} /-->' );
+	const seeded = await probe( 'seed', { tag: 'z', n: '4', region: 'South West' } );
+	expect( seeded.ok ).toBe( true );
+	S.group = seeded.group;
+	const played = await probe( 'play', { group: String( seeded.group ) } );
+	expect( played.error ).toBeUndefined();
+} );
+
+test.afterAll( async () => {
+	await probe( 'clean' );
+	await probe( 'restore_others' );
+	// The pages this file made.
+	const nonceResponse = await S.admin.request.get( '/wp-admin/admin-ajax.php?action=rest-nonce' );
+	const nonce = await nonceResponse.text();
+	for ( const page of Object.values( S.pages ) ) {
+		await S.admin.request.delete( '/index.php?rest_route=/wp/v2/pages/' + page.id + '&force=true', { headers: { 'X-WP-Nonce': nonce } } );
+	}
+} );
+
+test( 'the public landing page says "Enter your team" with the fee and links to the portal', async ( { browser, baseURL } ) => {
+	const visitor = await ( await browser.newContext( { baseURL } ) ).newPage();
+	await visitor.goto( S.pages.landing.link );
+	await noPhpProblems( visitor );
+	const cta = visitor.locator( '[data-cgc-enter]' );
+	await expect( cta ).toHaveText( 'Enter your team — £150' );
+	await expect( visitor.locator( '.cgc-public h1' ) ).toHaveCount( 0 );
+	await expect( visitor.locator( '.cgc-public h2.cgc-public__title' ) ).toHaveCount( 1 );
+	await expect( visitor.getByText( 'Powered by CGC Platform' ) ).toBeVisible();
+	await expect( visitor.locator( '[data-cgc-groups] a' ).first() ).toBeVisible();
+	const href = await cta.getAttribute( 'href' );
+	expect( href ).toBe( S.pages.portal.link );
+	S.visitor = visitor;
+} );
+
+test( 'a public bracket shows the Main draw and the 2nd Chance draw of a published group', async () => {
+	await S.visitor.goto( withArgs( S.pages.brackets.link, { cgc_group: S.group } ) );
+	await noPhpProblems( S.visitor );
+	await expect( S.visitor.locator( '[data-cgc-bracket="main"]' ) ).toBeVisible();
+	await expect( S.visitor.locator( '[data-cgc-bracket="second_chance"]' ) ).toBeVisible();
+	await expect( S.visitor.locator( '[data-cgc-bracket="main"] .cgc-avatar' ).first() ).toBeVisible();
+	await expect( S.visitor.locator( '[data-cgc-bracket="main"]' ).getByText( /M7 z T0\d/ ).first() ).toBeVisible();
+	// The group list links to it.
+	await S.visitor.goto( S.pages.brackets.link );
+	await expect( S.visitor.locator( '[data-cgc-groups] a', { hasText: 'M7 z' } ) ).toBeVisible();
+	// A made-up group shows nothing private.
+	await S.visitor.goto( withArgs( S.pages.brackets.link, { cgc_group: 999999 } ) );
+	await expect( S.visitor.getByText( 'That group has no published draw.' ) ).toBeVisible();
+} );
+
+test( 'the public leaderboards page lists the Regional Final and the Grand Final', async () => {
+	await S.visitor.goto( S.pages.boards.link );
+	await noPhpProblems( S.visitor );
+	await expect( S.visitor.locator( '[data-cgc-events] a' ).first() ).toBeVisible();
+	await expect( S.visitor.locator( '.cgc-public h1' ) ).toHaveCount( 0 );
+} );
+
+test( 'the admin screens of the control room and the Super Admin all open with live data', async () => {
+	for ( const slug of [ 'cgc-overview', 'cgc-registrations', 'cgc-payments', 'cgc-comms', 'cgc-venues', 'cgc-tournaments', 'cgc-users', 'cgc-billing', 'cgc-platform' ] ) {
+		await adminPage( slug );
+		await expect( S.admin.locator( 'h1.bw-pagehead__h1' ) ).toBeVisible();
+	}
+	await adminPage( 'cgc-overview' );
+	await expect( S.admin.locator( '[data-kpi="played"]' ) ).toContainText( '/' );
+	await expect( S.admin.locator( '[data-cgc-progress]' ) ).toContainText( 'M7 z' );
+	await adminPage( 'cgc-payments' );
+	await expect( S.admin.locator( '[data-cgc-funnel]' ) ).toBeVisible();
+	await adminPage( 'cgc-venues' );
+	await expect( S.admin.locator( '[data-cgc-venues] tbody tr' ).first() ).toBeVisible();
+	await adminPage( 'cgc-tournaments' );
+	await expect( S.admin.locator( '[data-cgc-tournaments] tbody tr' ).first() ).toBeVisible();
+	await adminPage( 'cgc-billing' );
+	await expect( S.admin.locator( '[data-kpi="fee"]' ) ).toBeVisible();
+} );
+
+test( 'entrants and teams: search, region picker, CSV and paging', async () => {
+	await adminPage( 'cgc-registrations' );
+	await S.admin.fill( '#cgc-ent-s', 'M7 z T02' );
+	await S.admin.getByRole( 'button', { name: 'Filter' } ).click();
+	const rows = S.admin.locator( '[data-cgc-entrants] tbody tr' );
+	await expect( rows ).toHaveCount( 1 );
+	await expect( rows.first() ).toContainText( 'M7 z T02' );
+
+	// Set the region by hand and see it kept.
+	const row = rows.first();
+	await row.locator( 'select[name="region_id"]' ).selectOption( { label: 'Midlands' } );
+	await row.getByRole( 'button', { name: 'Save' } ).click();
+	await expect( S.admin.locator( '.bw-notice--success' ) ).toBeVisible();
+	await expect( S.admin.locator( '[data-cgc-entrants] tbody tr select[name="region_id"] option:checked' ).first() ).toHaveText( 'Midlands' );
+
+	// Put it back so the group keeps working.
+	await S.admin.locator( '[data-cgc-entrants] tbody tr select[name="region_id"]' ).first().selectOption( { label: 'South West' } );
+	await S.admin.locator( '[data-cgc-entrants] tbody tr' ).first().getByRole( 'button', { name: 'Save' } ).click();
+	await expect( S.admin.locator( '.bw-notice--success' ) ).toBeVisible();
+
+	const [ download ] = await Promise.all( [ S.admin.waitForEvent( 'download' ), S.admin.getByRole( 'button', { name: 'Export CSV' } ).click() ] );
+	expect( download.suggestedFilename() ).toBe( 'cgc-teams.csv' );
+
+	// 64 more teams: the list pages at 50 and page 2 has the rest.
+	const big = await probe( 'seed', { tag: 'y', n: '64', region: 'Midlands' } );
+	expect( big.ok ).toBe( true );
+	await adminPage( 'cgc-registrations' );
+	await expect( S.admin.locator( '[data-cgc-entrants] tbody tr' ) ).toHaveCount( 50 );
+	await expect( S.admin.locator( '[data-cgc-pager]' ) ).toBeVisible();
+	await S.admin.locator( '[data-cgc-pager] a', { hasText: '2' } ).first().click();
+	await expect( S.admin.locator( '[data-cgc-pager] a[aria-current="page"]' ) ).toHaveText( '2' );
+	await noPhpProblems( S.admin );
+	expect( await S.admin.locator( '[data-cgc-entrants] tbody tr' ).count() ).toBeGreaterThan( 0 );
+	expect( await S.admin.locator( '[data-cgc-entrants] tbody tr' ).count() ).toBeLessThanOrEqual( 50 );
+} );
+
+test( 'platform settings: the entry fee reaches the landing page, and a bad value saves nothing', async ( { baseURL } ) => {
+	await adminPage( 'cgc-platform' );
+	await S.admin.fill( '#cgc-ps-fee', '175' );
+	await S.admin.getByRole( 'button', { name: 'Save settings' } ).click();
+	await expect( S.admin.locator( '.bw-notice--success' ) ).toBeVisible();
+	const visitor = await ( await S.admin.context().browser().newContext( { baseURL } ) ).newPage();
+	await visitor.goto( S.pages.landing.link );
+	await expect( visitor.locator( '[data-cgc-enter]' ) ).toHaveText( 'Enter your team — £175' );
+
+	await S.admin.fill( '#cgc-ps-pen', '9' );
+	// The browser would stop a penalty above 5 itself: switch its check off to prove the server refuses it too.
+	await S.admin.locator( 'form[action$="admin-post.php"]:has(#cgc-ps-pen)' ).evaluate( ( form ) => { form.noValidate = true; } );
+	await S.admin.getByRole( 'button', { name: 'Save settings' } ).click();
+	await expect( S.admin.locator( '.bw-notice--danger' ) ).toBeVisible();
+
+	// Stripe and the mock handicap lookup cannot be chosen.
+	await expect( S.admin.locator( 'input[name="payments_mode"][value="stripe"]' ) ).toBeDisabled();
+	await expect( S.admin.locator( 'input[name="handicap_provider"][value="lookup"]' ) ).toBeDisabled();
+
+	await S.admin.fill( '#cgc-ps-fee', '150' );
+	await S.admin.fill( '#cgc-ps-pen', '1' );
+	await S.admin.getByRole( 'button', { name: 'Save settings' } ).click();
+	await expect( S.admin.locator( '.bw-notice--success' ) ).toBeVisible();
+	await visitor.goto( S.pages.landing.link );
+	await expect( visitor.locator( '[data-cgc-enter]' ) ).toHaveText( 'Enter your team — £150' );
+} );
+
+test( 'communications: an announcement is sent, audited and listed', async () => {
+	await adminPage( 'cgc-comms' );
+	await S.admin.selectOption( '#cgc-aud', 'all' );
+	await S.admin.fill( '#cgc-subj', 'Round one is open' );
+	await S.admin.fill( '#cgc-body', 'Please arrange your first match.' );
+	await S.admin.getByRole( 'button', { name: 'Send announcement' } ).click();
+	await expect( S.admin.locator( '.bw-notice--success' ) ).toContainText( 'Sent to' );
+	await expect( S.admin.locator( '[data-cgc-sent]' ) ).toContainText( 'Round one is open' );
+} );
+
+test( 'venues: a date and capacity are saved', async () => {
+	await adminPage( 'cgc-venues' );
+	const row = S.admin.locator( '[data-cgc-venues] tbody tr' ).first();
+	await row.locator( 'input[name="capacity"]' ).fill( '48' );
+	await row.getByRole( 'button', { name: 'Save' } ).click();
+	await expect( S.admin.locator( '.bw-notice--success' ) ).toBeVisible();
+	await expect( S.admin.locator( '[data-cgc-venues] tbody tr' ).first().locator( 'input[name="capacity"]' ) ).toHaveValue( '48' );
+} );
+
+test( 'a tournament can be suspended and opened again from the Super Admin screen', async () => {
+	await adminPage( 'cgc-tournaments' );
+	const row = S.admin.locator( '[data-cgc-tournaments] tbody tr' ).first();
+	await row.getByRole( 'button', { name: 'Suspend' } ).click();
+	await expect( S.admin.locator( '[data-cgc-tournaments] tbody tr' ).first() ).toContainText( 'Suspended' );
+	await S.admin.locator( '[data-cgc-tournaments] tbody tr' ).first().getByRole( 'button', { name: 'Open' } ).click();
+	await expect( S.admin.locator( '[data-cgc-tournaments] tbody tr' ).first() ).toContainText( 'Registering' );
+} );
+
+test( 'the role switcher signs in as each seeded user and back to the public', async ( { browser, baseURL } ) => {
+	const page = await ( await browser.newContext( { baseURL } ) ).newPage();
+	await page.goto( S.pages.landing.link );
+	const bar = page.locator( '[data-cgc-switcher]' );
+	await expect( bar ).toBeVisible();
+	await expect( bar.locator( 'button[data-as="public"]' ) ).toHaveAttribute( 'aria-pressed', 'true' );
+
+	await bar.locator( 'button[data-as="admin"]' ).click();
+	await expect( page ).toHaveURL( /page=cgc-overview/ );
+	await noPhpProblems( page );
+	await expect( page.locator( '[data-cgc-kpis]' ) ).toBeVisible();
+	// A Tournament Admin cannot open the Super Admin screens.
+	const forbidden = await page.goto( '/wp-admin/admin.php?page=cgc-platform' );
+	expect( forbidden.status() ).toBe( 403 );
+
+	await page.goto( '/wp-admin/admin.php?page=cgc-overview' );
+	await page.locator( '[data-cgc-switcher] button[data-as="super"]' ).click();
+	await expect( page ).toHaveURL( /page=cgc-tournaments/ );
+	await expect( page.locator( 'h1.bw-pagehead__h1' ) ).toHaveText( 'Tournaments' );
+
+	await page.locator( '[data-cgc-switcher] button[data-as="player"]' ).click();
+	await noPhpProblems( page );
+	await expect( page.locator( '[data-cgc-dashboard]' ) ).toBeVisible();
+	await expect( page.locator( '[data-cgc-next-match]' ) ).toBeVisible();
+	await expect( page.locator( '[data-cgc-switcher] button[data-as="player"]' ) ).toHaveAttribute( 'aria-pressed', 'true' );
+
+	S.player = page;
+} );
+
+test( 'the player screens open: next match, team, draws, leaderboards, messages, notifications', async () => {
+	const tabs = [ 'match', 'team', 'draw', 'second', 'boards', 'messages', 'alerts', 'profile' ];
+	for ( const tab of tabs ) {
+		await S.player.goto( withArgs( S.pages.portal.link, { cgc_tab: tab } ) );
+		await noPhpProblems( S.player );
+		await expect( S.player.locator( '.cgc-tabs a[aria-current="page"]' ) ).toHaveAttribute( 'data-tab', tab );
+	}
+	await S.player.goto( withArgs( S.pages.portal.link, { cgc_tab: 'alerts' } ) );
+	await expect( S.player.locator( '[data-cgc-empty]' ) ).toBeVisible();
+} );
+
+test( 'the player dashboard fits a phone and has the landmarks a screen reader needs', async () => {
+	await S.player.setViewportSize( { width: 375, height: 700 } );
+	await S.player.goto( S.pages.portal.link );
+	const overflow = await S.player.evaluate( () => document.documentElement.scrollWidth - window.innerWidth );
+	expect( overflow ).toBeLessThanOrEqual( 1 );
+	await expect( S.player.locator( 'nav[aria-label="Player sections"]' ) ).toBeVisible();
+	await expect( S.player.locator( '[data-cgc-next-match][aria-labelledby]' ) ).toBeVisible();
+	// Every tab link is a comfortable touch target.
+	const heights = await S.player.locator( '.cgc-tabs a' ).evaluateAll( ( links ) => links.map( ( a ) => a.getBoundingClientRect().height ) );
+	heights.forEach( ( h ) => expect( h ).toBeGreaterThanOrEqual( 44 ) );
+	// Every button and field on the page has a name.
+	const unnamed = await S.player.evaluate( () =>
+		Array.from( document.querySelectorAll( '.cgc-portal button, .cgc-portal input:not([type="hidden"]), .cgc-portal select' ) )
+			.filter( ( el ) => ! ( el.getAttribute( 'aria-label' ) || ( el.labels && el.labels.length ) || el.textContent.trim() || el.value ) )
+			.length
+	);
+	expect( unnamed ).toBe( 0 );
+	// And back to the public.
+	await S.player.locator( '[data-cgc-switcher] button[data-as="public"]' ).click();
+	await expect( S.player.locator( '[data-cgc-switcher] button[data-as="public"]' ) ).toHaveAttribute( 'aria-pressed', 'true' );
+} );
