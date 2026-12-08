@@ -21,6 +21,7 @@ use CGC\Championship\Infrastructure\PaymentService;
 use CGC\Championship\Infrastructure\Registration;
 use CGC\Championship\Infrastructure\TeamRepository;
 use CGC\Championship\Infrastructure\TournamentRepository;
+use CGC\Championship\Settings;
 use WP_Error;
 
 /**
@@ -82,9 +83,17 @@ final class Admin {
 		FinalsAdmin::add_menu( self::SLUG );
 		PlatformAdmin::add_menu( self::SLUG );
 		AnnouncementsAdmin::add_menu( self::SLUG );
-		if ( DemoMode::enabled() ) {
+		if ( self::outbox_on() ) {
 			self::$screens[] = (string) add_submenu_page( self::SLUG, __( 'Email outbox', 'cgc' ), __( 'Email outbox', 'cgc' ), 'cgc_manage_platform', 'cgc-emails', array( self::class, 'page_emails' ) );
 		}
+	}
+
+	/**
+	 * Whether emails are being kept in the outbox instead of sent: in demo mode, and whenever Platform settings has
+	 * Email set to "Log only". Then the Email outbox screen is shown, so a kept email can always be read.
+	 */
+	public static function outbox_on(): bool {
+		return DemoMode::enabled() || 'log' === Settings::get( 'email_mode', 'wp_mail' );
 	}
 
 	/**
@@ -268,11 +277,11 @@ final class Admin {
 	 * Demo email outbox: every message the plugin "sent".
 	 */
 	public static function page_emails(): void {
-		if ( ! current_user_can( 'cgc_manage_platform' ) || ! DemoMode::enabled() ) {
+		if ( ! current_user_can( 'cgc_manage_platform' ) || ! self::outbox_on() ) {
 			wp_die( esc_html__( 'You do not have permission to see this page.', 'cgc' ), '', array( 'response' => 403 ) );
 		}
 		$rows = Notifier::recent( 50 );
-		self::open( __( 'Email outbox', 'cgc' ), __( 'Demo mode sends no email. Each message is kept here instead.', 'cgc' ) );
+		self::open( __( 'Email outbox', 'cgc' ), __( 'In demo mode, or with Email set to "Log only" on Platform settings, no email is sent. Each message is kept here instead.', 'cgc' ) );
 		echo '<section class="bw-card bw-card--flush"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Latest messages', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
 		if ( array() === $rows ) {
 			self::empty_state( __( 'No messages yet', 'cgc' ), __( 'Sign-in links, team invites, match notices and announcements appear here.', 'cgc' ) );
@@ -319,6 +328,7 @@ final class Admin {
 		if ( ! current_user_can( 'cgc_manage_payments' ) ) {
 			wp_die( esc_html__( 'You do not have permission to do that.', 'cgc' ), '', array( 'response' => 403 ) );
 		}
+		self::scoped( 'cgc_act_on_payment', isset( $_POST['payment_id'] ) ? absint( $_POST['payment_id'] ) : 0, 'cgc_manage_payments' );
 		$done    = PaymentService::refund(
 			isset( $_POST['payment_id'] ) ? absint( $_POST['payment_id'] ) : 0,
 			isset( $_POST['reason'] ) ? sanitize_textarea_field( wp_unslash( (string) $_POST['reason'] ) ) : ''
@@ -361,6 +371,7 @@ final class Admin {
 		if ( ! current_user_can( 'cgc_manage_tournament' ) ) {
 			wp_die( esc_html__( 'You do not have permission to do that.', 'cgc' ), '', array( 'response' => 403 ) );
 		}
+		self::scoped( 'cgc_act_on_team', isset( $_POST['team_id'] ) ? absint( $_POST['team_id'] ) : 0, 'cgc_manage_tournament' );
 		$done = TeamRepository::change_captain( isset( $_POST['team_id'] ) ? absint( $_POST['team_id'] ) : 0, isset( $_POST['member_id'] ) ? absint( $_POST['member_id'] ) : 0, __( 'an organiser', 'cgc' ) );
 		self::back( self::SLUG, $done, __( 'The captain was changed.', 'cgc' ) );
 	}
@@ -373,8 +384,40 @@ final class Admin {
 		if ( ! current_user_can( 'cgc_manage_tournament' ) ) {
 			wp_die( esc_html__( 'You do not have permission to do that.', 'cgc' ), '', array( 'response' => 403 ) );
 		}
+		self::scoped( 'cgc_act_on_team', isset( $_POST['team_id'] ) ? absint( $_POST['team_id'] ) : 0, 'cgc_manage_tournament' );
 		$done = Registration::approve_team( isset( $_POST['team_id'] ) ? absint( $_POST['team_id'] ) : 0 );
 		self::back( self::SLUG, $done, __( 'Team approved.', 'cgc' ) );
+	}
+
+	/**
+	 * Stops an action on something outside the region or tournament the admin looks after (AdminScope).
+	 *
+	 * @param string $meta_cap A meta capability of AdminScope, such as cgc_act_on_team.
+	 * @param int    $id       The team, member, payment, group, region or tournament being changed.
+	 * @param string $cap      The plain capability the action needs.
+	 */
+	public static function scoped( string $meta_cap, int $id, string $cap ): void {
+		if ( ! current_user_can( $meta_cap, $id, $cap ) ) {
+			wp_die( esc_html__( 'That is outside the region or tournament you look after, so you cannot change it.', 'cgc' ), '', array( 'response' => 403 ) );
+		}
+	}
+
+	/**
+	 * Stops a change of a team's region unless the admin looks after both the team and the new region ("no region"
+	 * needs the whole tournament).
+	 *
+	 * @param int    $team_id   Team.
+	 * @param int    $region_id New region, 0 for none.
+	 * @param string $cap       The plain capability the action needs.
+	 */
+	public static function scoped_region_change( int $team_id, int $region_id, string $cap ): void {
+		self::scoped( 'cgc_act_on_team', $team_id, $cap );
+		$team = TeamRepository::get( $team_id );
+		if ( $region_id > 0 ) {
+			self::scoped( 'cgc_act_on_region', $region_id, $cap );
+		} elseif ( null !== $team ) {
+			self::scoped( 'cgc_act_on_tournament', (int) $team['tournament_id'], $cap );
+		}
 	}
 
 	/**

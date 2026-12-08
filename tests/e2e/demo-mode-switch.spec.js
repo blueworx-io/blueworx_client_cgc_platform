@@ -76,6 +76,27 @@ test( 'a site without a wp-config value starts with demo mode off and the switch
 	await expect( page.getByText( 'No match is ready for a simulated result.' ) ).toHaveCount( 0 );
 } );
 
+test( 'with demo mode off, the "Log only" email setting shows the Email outbox, where the kept emails are', async () => {
+	// Pick an email mode on Platform settings and save the form as it is otherwise.
+	async function emailMode( value ) {
+		await page.goto( '/wp-admin/admin.php?page=cgc-platform' );
+		await page.locator( `input[name="email_mode"][value="${ value }"]` ).check();
+		await page.getByRole( 'button', { name: 'Save settings' } ).click();
+		await expect( page.locator( '.bw-notice--success' ) ).toBeVisible();
+	}
+	await emailMode( 'log' );
+	await expect( page.locator( '#adminmenu a[href="admin.php?page=cgc-emails"]' ) ).toHaveCount( 1 );
+	const open = await page.goto( '/wp-admin/admin.php?page=cgc-emails' );
+	expect( open.status() ).toBe( 200 );
+	await noPhpProblems( page );
+	await expect( page.locator( 'h1.bw-pagehead__h1' ) ).toHaveText( 'Email outbox' );
+
+	await emailMode( 'wp_mail' );
+	await expect( page.locator( '#adminmenu a[href="admin.php?page=cgc-emails"]' ) ).toHaveCount( 0 );
+	const closed = await page.goto( '/wp-admin/admin.php?page=cgc-emails' );
+	expect( closed.status() ).toBe( 403 );
+} );
+
 test( 'an admin turns demo mode on: banner, Email outbox and the Wedge simulator appear, and it is audited', async () => {
 	await openSettings();
 	await page.locator( TOGGLE ).check( { force: true } );

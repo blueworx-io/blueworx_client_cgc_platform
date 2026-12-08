@@ -235,6 +235,20 @@ final class SettingsAdminTest extends TestCase {
 		$this->assertFalse( SettingsAdmin::write( array( 'demo_mode' => false ) ) );
 	}
 
+	public function test_a_demo_account_cannot_change_the_demo_switch(): void {
+		// Anyone can become the demo Super Admin with the role switcher: turning demo mode off from there would leave
+		// that visitor signed in as a Super Admin of a site that is no longer a demo.
+		$this->use_db( '1' );
+		$GLOBALS['cgc_test_user_meta'] = array( 7 => array( 'cgc_demo_seeded' => '1' ) );
+		try {
+			$this->assertFalse( $this->save_sent( array( 'demo_mode' => false ) ) );
+		} finally {
+			$GLOBALS['cgc_test_user_meta'] = array();
+		}
+		$this->assertSame( array(), $this->db->inserts );
+		$this->assertSame( array(), $this->db->updates );
+	}
+
 	public function test_a_save_with_an_explicit_value_works(): void {
 		$this->use_db( '1' );
 		$this->assertTrue( $this->save_sent( array( 'demo_mode' => false ) ) );

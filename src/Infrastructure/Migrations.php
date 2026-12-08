@@ -28,6 +28,35 @@ final class Migrations {
 	}
 
 	/**
+	 * Data steps that need the new columns, so they run after dbDelta. Each runs only on an upgrade from before the
+	 * database version that needs it.
+	 *
+	 * @param string $from Database version the site had before this install ('' on a fresh install).
+	 * @return bool Whether all steps finished.
+	 */
+	public static function after_schema( string $from ): bool {
+		if ( '' !== $from && (int) $from < 14 && ! self::approve_existing_reserves() ) {
+			return false;
+		}
+		return true;
+	}
+
+	/**
+	 * Database version 14 added team_members.reserve_approved_at: an organiser approves a reserve who joins an entered
+	 * team. Before that there was no such step, so a reserve already on an entered team counts as approved (from the
+	 * day they joined). Without this every existing reserve would show as waiting. Safe to run again: it only fills
+	 * empty values.
+	 */
+	public static function approve_existing_reserves(): bool {
+		global $wpdb;
+
+		$members = Schema::table( 'team_members' );
+		$teams   = Schema::table( 'teams' );
+		$done    = $wpdb->query( "UPDATE {$members} SET reserve_approved_at = COALESCE( joined_at, updated_at ) WHERE role = 'reserve' AND invite_status = 'accepted' AND left_at IS NULL AND reserve_approved_at IS NULL AND team_id IN ( SELECT id FROM {$teams} WHERE status <> 'draft' )" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- Table names from Schema, no input.
+		return false !== $done;
+	}
+
+	/**
 	 * Turns any plugin table that is not InnoDB into InnoDB. Transactions and row locks need it;
 	 * MyISAM keeps every write even after a rollback. Tables from before version 0.2.1 may be MyISAM
 	 * on a server whose default engine was MyISAM.

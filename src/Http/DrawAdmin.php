@@ -305,6 +305,7 @@ final class DrawAdmin {
 	 */
 	public static function handle_build(): void {
 		self::guard_post( 'cgc_groups_build' );
+		Admin::scoped( 'cgc_act_on_tournament', self::post_int( 'tournament' ), self::CAP );
 		$result = GroupService::build( self::post_int( 'tournament' ) );
 		$text   = is_wp_error( $result ) ? '' : sprintf(
 			/* translators: 1: number of groups, 2: number of teams. */
@@ -320,6 +321,7 @@ final class DrawAdmin {
 	 */
 	public static function handle_unassigned(): void {
 		self::guard_post( 'cgc_groups_unassigned' );
+		Admin::scoped( 'cgc_act_on_tournament', self::post_int( 'tournament' ), self::CAP );
 		$result = GroupService::build_unassigned( self::post_int( 'tournament' ) );
 		$text   = is_wp_error( $result ) ? '' : sprintf(
 			/* translators: 1: number of new groups, 2: number of teams. */
@@ -335,6 +337,7 @@ final class DrawAdmin {
 	 */
 	public static function handle_team_region(): void {
 		self::guard_post( 'cgc_team_region' );
+		Admin::scoped_region_change( self::post_int( 'team_id' ), self::post_int( 'region_id' ), self::CAP );
 		$result = GroupService::set_team_region( self::post_int( 'team_id' ), self::post_int( 'region_id' ) );
 		Admin::back( self::GROUPS, is_wp_error( $result ) ? $result : true, __( 'Region saved. Build the groups again, or move the team, for the change to reach a group.', 'cgc' ) );
 	}
@@ -344,6 +347,8 @@ final class DrawAdmin {
 	 */
 	public static function handle_move(): void {
 		self::guard_post( 'cgc_groups_move' );
+		Admin::scoped( 'cgc_act_on_team', self::post_int( 'team_id' ), self::CAP );
+		Admin::scoped( 'cgc_act_on_group', self::post_int( 'to_group' ), self::CAP );
 		$result = GroupService::move_team(
 			self::post_int( 'team_id' ),
 			self::post_int( 'to_group' ),
@@ -357,6 +362,7 @@ final class DrawAdmin {
 	 */
 	public static function handle_preview(): void {
 		self::guard_post( 'cgc_draw_preview' );
+		Admin::scoped( 'cgc_act_on_group', self::post_int( 'group' ), self::CAP );
 		$manual = array();
 		// phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Checked in guard_post(); every value is cast to a whole number below.
 		$posted = isset( $_POST['manual_seed'] ) && is_array( $_POST['manual_seed'] ) ? wp_unslash( $_POST['manual_seed'] ) : array();
@@ -386,6 +392,7 @@ final class DrawAdmin {
 	 */
 	public static function handle_swap(): void {
 		self::guard_post( 'cgc_draw_swap' );
+		Admin::scoped( 'cgc_act_on_group', self::post_int( 'group' ), self::CAP );
 		$result = DrawService::swap(
 			self::post_int( 'group' ),
 			self::post_int( 'team_a' ),
@@ -400,6 +407,7 @@ final class DrawAdmin {
 	 */
 	public static function handle_resolve(): void {
 		self::guard_post( 'cgc_draw_resolve' );
+		Admin::scoped( 'cgc_act_on_group', self::post_int( 'group' ), self::CAP );
 		$result = DrawService::repair_withdrawals( self::post_int( 'group' ) );
 		$text   = is_wp_error( $result ) || 0 === $result['teams']
 			? __( 'No team that left is still in an unplayed fixture of this draw, so nothing was changed.', 'cgc' )
@@ -412,6 +420,7 @@ final class DrawAdmin {
 	 */
 	public static function handle_publish(): void {
 		self::guard_post( 'cgc_draw_publish' );
+		Admin::scoped( 'cgc_act_on_group', self::post_int( 'group' ), self::CAP );
 		$result = DrawService::publish(
 			self::post_int( 'group' ),
 			isset( $_POST['revision'] ) ? sanitize_key( wp_unslash( (string) $_POST['revision'] ) ) : '' // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Checked in guard_post().

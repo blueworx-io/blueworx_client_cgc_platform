@@ -20,6 +20,7 @@ use CGC\Championship\Infrastructure\AuditLogger;
 use CGC\Championship\Infrastructure\FunnelReport;
 use CGC\Championship\Infrastructure\GroupService;
 use CGC\Championship\Infrastructure\HandicapService;
+use CGC\Championship\Infrastructure\PaymentService;
 use CGC\Championship\Infrastructure\Schema;
 use WP_Error;
 
@@ -114,7 +115,8 @@ final class ControlRoom {
 		foreach ( array( 'paid', 'approved', 'active', 'qualified', 'eliminated' ) as $name ) {
 			$entered += isset( $status[ $name ] ) ? (int) $status[ $name ]->n : 0;
 		}
-		$revenue = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COALESCE( SUM( p.amount_pence ), 0 ) FROM {$payments} p JOIN {$teams} t ON t.id = p.team_id WHERE t.tournament_id = %d AND p.status = 'paid'", $tournament ) );
+		$holds   = PaymentService::holds_money_sql( 'p' );
+		$revenue = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COALESCE( SUM( p.amount_pence ), 0 ) FROM {$payments} p JOIN {$teams} t ON t.id = p.team_id WHERE t.tournament_id = %d AND {$holds}", $tournament ) );
 		$totals  = $wpdb->get_row(
 			$wpdb->prepare(
 				"SELECT COUNT(*) AS total, SUM( status = 'completed' ) AS done, SUM( status = 'disputed' ) AS disputed FROM {$matches}
@@ -237,21 +239,29 @@ final class ControlRoom {
 		global $wpdb;
 
 		self::check( 'cgc_manage_tournament' );
-		$venues  = Schema::table( 'venues' );
-		$courses = Schema::table( 'courses' );
-		$regions = Schema::table( 'regions' );
-		$events  = Schema::table( 'final_events' );
-		$entries = Schema::table( 'final_entries' );
-		$rows    = $wpdb->get_results(
-			"SELECT v.id, v.event_date, v.capacity, c.name AS course_name, r.name AS region_name,
-				( SELECT COUNT(*) FROM {$entries} e JOIN {$events} ev ON ev.id = e.event_id WHERE ev.venue_id = v.id AND e.status IN ( 'entered', 'qualified', 'eliminated', 'finished' ) ) AS entrants
-			FROM {$venues} v JOIN {$courses} c ON c.id = v.course_id LEFT JOIN {$regions} r ON r.id = v.region_id ORDER BY v.event_date ASC, v.id ASC", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table names come from Schema, no input.
+		$tournament = Admin::tournament_id();
+		$venues     = Schema::table( 'venues' );
+		$courses    = Schema::table( 'courses' );
+		$regions    = Schema::table( 'regions' );
+		$stages     = Schema::table( 'stages' );
+		$events     = Schema::table( 'final_events' );
+		$entries    = Schema::table( 'final_entries' );
+		// Only the chosen tournament's venues: each venue belongs to one of its stages.
+		$rows   = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT v.id, v.event_date, v.capacity, c.name AS course_name, r.name AS region_name,
+					( SELECT COUNT(*) FROM {$entries} e JOIN {$events} ev ON ev.id = e.event_id WHERE ev.venue_id = v.id AND e.status IN ( 'entered', 'qualified', 'eliminated', 'finished' ) ) AS entrants
+				FROM {$venues} v JOIN {$courses} c ON c.id = v.course_id LEFT JOIN {$regions} r ON r.id = v.region_id
+				WHERE v.stage_id IN ( SELECT id FROM {$stages} WHERE tournament_id = %d ) ORDER BY v.event_date ASC, v.id ASC",
+				$tournament
+			),
 			ARRAY_A
 		);
-		$rows    = is_array( $rows ) ? $rows : array();
-		$window  = Display::page_window( count( $rows ), isset( $_GET['paged'] ) ? absint( $_GET['paged'] ) : 1, 25 ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only paging.
+		$rows   = is_array( $rows ) ? $rows : array();
+		$window = Display::page_window( count( $rows ), isset( $_GET['paged'] ) ? absint( $_GET['paged'] ) : 1, 25 ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only paging.
 
 		Admin::open( __( 'Venues', 'cgc' ), __( 'The courses that host the Regional Finals and the Grand Final. Set the date and how many teams each can take.', 'cgc' ) );
+		Admin::tournament_picker( self::VENUES, $tournament );
 		echo '<section class="bw-card bw-card--flush"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Venues', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
 		if ( array() === $rows ) {
 			Admin::empty_state( __( 'No venues yet', 'cgc' ), __( 'The championship template adds a venue for each Regional Final.', 'cgc' ) );
@@ -259,13 +269,19 @@ final class ControlRoom {
 			echo '<div class="bw-tablescroll"><table class="bw-table" data-cgc-venues><thead><tr><th>' . esc_html__( 'Course', 'cgc' ) . '</th><th>' . esc_html__( 'Region', 'cgc' ) . '</th><th>' . esc_html__( 'Teams', 'cgc' ) . '</th><th>' . esc_html__( 'Date and capacity', 'cgc' ) . '</th></tr></thead><tbody>';
 			foreach ( array_slice( $rows, $window['offset'], $window['per_page'] ) as $row ) {
 				echo '<tr data-venue="' . esc_attr( (string) $row['id'] ) . '"><td><span class="bw-table__primary">' . esc_html( (string) $row['course_name'] ) . '</span></td><td>' . esc_html( (string) $row['region_name'] ) . '</td><td class="bw-table__num">' . esc_html( (string) $row['entrants'] ) . '</td><td>';
-				echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="cgc_venue_save"><input type="hidden" name="venue_id" value="' . esc_attr( (string) $row['id'] ) . '">';
+				echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="cgc_venue_save"><input type="hidden" name="venue_id" value="' . esc_attr( (string) $row['id'] ) . '"><input type="hidden" name="tournament" value="' . esc_attr( (string) $tournament ) . '">';
 				wp_nonce_field( 'cgc_venue_save', '_cgc_nonce' );
 				echo '<input type="date" class="bw-input bw-input--sm" name="event_date" value="' . esc_attr( (string) ( $row['event_date'] ?? '' ) ) . '" aria-label="' . esc_attr__( 'Date', 'cgc' ) . '"> <input type="number" class="bw-input bw-input--sm" name="capacity" min="0" max="500" value="' . esc_attr( (string) $row['capacity'] ) . '" aria-label="' . esc_attr__( 'Capacity', 'cgc' ) . '"> ';
 				echo '<button type="submit" class="bw-btn bw-btn--secondary bw-btn--sm">' . esc_html__( 'Save', 'cgc' ) . '</button></form></td></tr>';
 			}
 			echo '</tbody></table></div>';
-			self::pager( $window, array( 'page' => self::VENUES ) );
+			self::pager(
+				$window,
+				array(
+					'page'       => self::VENUES,
+					'tournament' => (string) $tournament,
+				)
+			);
 		}
 		echo '</div></section>';
 		Admin::close();
@@ -284,7 +300,7 @@ final class ControlRoom {
 		$capacity = isset( $_POST['capacity'] ) ? absint( $_POST['capacity'] ) : 0;
 		$table    = Schema::table( 'venues' );
 		$before   = $wpdb->get_row( $wpdb->prepare( "SELECT event_date, capacity FROM {$table} WHERE id = %d AND tenant_id = 1", $id ), ARRAY_A );
-		$valid    = '' === $date || ( 1 === preg_match( '/^\d{4}-\d{2}-\d{2}$/', $date ) && false !== strtotime( $date ) );
+		$valid    = '' === $date || Display::is_date( $date );
 		if ( ! is_array( $before ) || ! $valid || $capacity > 500 ) {
 			Admin::back( self::VENUES, new WP_Error( 'cgc_venue', __( 'Enter a real date (or leave it empty) and a capacity up to 500.', 'cgc' ) ), '' );
 		}

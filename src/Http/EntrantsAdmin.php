@@ -13,6 +13,7 @@ use CGC\Championship\Domain\Presentation\Display;
 use CGC\Championship\Infrastructure\GroupService;
 use CGC\Championship\Infrastructure\RouteStatus;
 use CGC\Championship\Infrastructure\TeamRepository;
+use WP_Error;
 
 /**
  * The team table of the organiser. Every list pages (50 a page), so 2,500 teams stay usable.
@@ -93,11 +94,15 @@ final class EntrantsAdmin {
 			),
 			static fn( string $v ): bool => '' !== $v
 		);
+		// A form on page 2 comes back to page 2. The pager sets its own page number.
+		if ( $window['page'] > 1 ) {
+			$keep['paged'] = (string) $window['page'];
+		}
 
 		Admin::open( __( 'Entrants and teams', 'cgc' ), __( 'Every team: who captains it, where it plays, what it has paid and where it is in the championship. Search, filter and set regions here.', 'cgc' ) );
 		Admin::tournament_picker( Admin::SLUG, $tournament );
 		ControlRoom::funnel( $tournament );
-		self::reserves_card( $tournament );
+		self::reserves_card( $tournament, $keep );
 
 		echo '<form method="get" class="bw-toolbar bw-toolbar--card" role="search"><input type="hidden" name="page" value="' . esc_attr( Admin::SLUG ) . '"><input type="hidden" name="tournament" value="' . esc_attr( (string) $tournament ) . '">';
 		echo '<label class="screen-reader-text" for="cgc-ent-s">' . esc_html__( 'Search teams', 'cgc' ) . '</label><input id="cgc-ent-s" type="search" class="bw-input bw-input--sm" name="s" value="' . esc_attr( $filters['s'] ) . '" placeholder="' . esc_attr__( 'Team or captain', 'cgc' ) . '"> ';
@@ -123,8 +128,10 @@ final class EntrantsAdmin {
 				echo '<th>' . esc_html( $heading ) . '</th>';
 			}
 			echo '</tr></thead><tbody>';
-			foreach ( array_slice( $teams, $window['offset'], $window['per_page'] ) as $team ) {
-				self::row( $team, $tournament, $regions, $keep );
+			$shown  = array_slice( $teams, $window['offset'], $window['per_page'] );
+			$routes = RouteStatus::for_teams( $shown );
+			foreach ( $shown as $team ) {
+				self::row( $team, $tournament, $regions, $keep, $routes[ (int) $team['id'] ]['label'] );
 			}
 			echo '</tbody></table></div>';
 			ControlRoom::pager( $window, $keep );
@@ -140,10 +147,10 @@ final class EntrantsAdmin {
 	 * @param int                   $tournament Tournament.
 	 * @param array<int, string>    $regions    Region id to name.
 	 * @param array<string, string> $keep       Filters to carry through a form post.
+	 * @param string                $route      Where the team is (RouteStatus).
 	 */
-	private static function row( array $team, int $tournament, array $regions, array $keep ): void {
+	private static function row( array $team, int $tournament, array $regions, array $keep, string $route ): void {
 		$location = '' === (string) $team['city'] ? (string) $team['country'] : $team['country'] . ' - ' . $team['city'];
-		$route    = RouteStatus::for_team( (int) $team['id'] );
 		echo '<tr data-team="' . esc_attr( (string) $team['id'] ) . '"><td><span class="bw-person">' . ControlRoom::avatar( (string) $team['name'] ) . ' <span class="bw-table__primary">' . esc_html( (string) $team['name'] ) . '</span></span></td>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped in avatar().
 		echo '<td>' . esc_html( (string) $team['captain_name'] ) . '</td><td>' . esc_html( $location ) . '</td><td>';
 		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="cgc_entrant_region"><input type="hidden" name="team_id" value="' . esc_attr( (string) $team['id'] ) . '"><input type="hidden" name="tournament" value="' . esc_attr( (string) $tournament ) . '"><input type="hidden" name="back" value="' . esc_attr( (string) wp_json_encode( $keep ) ) . '">';
@@ -163,7 +170,7 @@ final class EntrantsAdmin {
 			)
 		);
 		/* translators: %d: number of verified players out of 2. */
-		echo '</td><td>' . esc_html( sprintf( __( '%d of 2 verified', 'cgc' ), (int) $team['verified_core'] ) ) . '</td><td>' . esc_html( ucfirst( (string) $team['status'] ) ) . '</td><td>' . esc_html( $route['label'] ) . '</td><td class="bw-table__actions">';
+		echo '</td><td>' . esc_html( sprintf( __( '%d of 2 verified', 'cgc' ), (int) $team['verified_core'] ) ) . '</td><td>' . esc_html( ucfirst( (string) $team['status'] ) ) . '</td><td>' . esc_html( $route ) . '</td><td class="bw-table__actions">';
 		if ( TeamRepository::PAID === $team['status'] && (int) $team['verified_core'] >= 2 ) {
 			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="cgc_admin_approve"><input type="hidden" name="team_id" value="' . esc_attr( (string) $team['id'] ) . '"><input type="hidden" name="tournament" value="' . esc_attr( (string) $tournament ) . '">';
 			wp_nonce_field( 'cgc_admin_approve', '_cgc_nonce' );
@@ -176,9 +183,10 @@ final class EntrantsAdmin {
 	/**
 	 * Reserves added to a team who an organiser has not approved yet.
 	 *
-	 * @param int $tournament Tournament.
+	 * @param int                   $tournament Tournament.
+	 * @param array<string, string> $keep       Filters to carry through a form post.
 	 */
-	private static function reserves_card( int $tournament ): void {
+	private static function reserves_card( int $tournament, array $keep ): void {
 		$pending = TeamRepository::pending_reserves( $tournament );
 		if ( array() === $pending ) {
 			return;
@@ -186,10 +194,10 @@ final class EntrantsAdmin {
 		echo '<section class="bw-card bw-card--flush" data-cgc-reserves><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Reserves waiting for approval', 'cgc' ) . '</h2></div></div><div class="bw-card__body"><div class="bw-tablescroll"><table class="bw-table"><thead><tr><th>' . esc_html__( 'Player', 'cgc' ) . '</th><th>' . esc_html__( 'Team', 'cgc' ) . '</th><th></th></tr></thead><tbody>';
 		foreach ( array_slice( $pending, 0, 50 ) as $row ) {
 			echo '<tr data-reserve="' . esc_attr( (string) $row['member_id'] ) . '"><td>' . ControlRoom::avatar( (string) $row['display_name'] ) . ' ' . esc_html( (string) $row['display_name'] ) . '</td><td>' . esc_html( (string) $row['team_name'] ) . '</td><td class="bw-table__actions">'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped in avatar().
-			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="cgc_reserve_approve"><input type="hidden" name="member_id" value="' . esc_attr( (string) $row['member_id'] ) . '"><input type="hidden" name="tournament" value="' . esc_attr( (string) $tournament ) . '">';
+			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="cgc_reserve_approve"><input type="hidden" name="member_id" value="' . esc_attr( (string) $row['member_id'] ) . '"><input type="hidden" name="tournament" value="' . esc_attr( (string) $tournament ) . '"><input type="hidden" name="back" value="' . esc_attr( (string) wp_json_encode( $keep ) ) . '">';
 			wp_nonce_field( 'cgc_reserve_approve', '_cgc_nonce' );
 			echo '<button type="submit" class="bw-btn bw-btn--primary bw-btn--sm">' . esc_html__( 'Approve reserve', 'cgc' ) . '</button></form>';
-			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" class="bw-toolbar"><input type="hidden" name="action" value="cgc_reserve_decline"><input type="hidden" name="member_id" value="' . esc_attr( (string) $row['member_id'] ) . '"><input type="hidden" name="tournament" value="' . esc_attr( (string) $tournament ) . '">';
+			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" class="bw-toolbar"><input type="hidden" name="action" value="cgc_reserve_decline"><input type="hidden" name="member_id" value="' . esc_attr( (string) $row['member_id'] ) . '"><input type="hidden" name="tournament" value="' . esc_attr( (string) $tournament ) . '"><input type="hidden" name="back" value="' . esc_attr( (string) wp_json_encode( $keep ) ) . '">';
 			wp_nonce_field( 'cgc_reserve_decline', '_cgc_nonce' );
 			echo '<label class="screen-reader-text" for="cgc-rsv-' . esc_attr( (string) $row['member_id'] ) . '">' . esc_html__( 'Reason', 'cgc' ) . '</label><input type="text" class="bw-input bw-input--sm" id="cgc-rsv-' . esc_attr( (string) $row['member_id'] ) . '" name="reason" placeholder="' . esc_attr__( 'Reason (shown to the captain)', 'cgc' ) . '" required maxlength="500"> ';
 			echo '<button type="submit" class="bw-btn bw-btn--secondary bw-btn--sm">' . esc_html__( 'Decline', 'cgc' ) . '</button></form></td></tr>';
@@ -210,12 +218,26 @@ final class EntrantsAdmin {
 		if ( ! current_user_can( 'cgc_manage_draw' ) ) {
 			wp_die( esc_html__( 'You do not have permission to do that.', 'cgc' ), '', array( 'response' => 403 ) );
 		}
-		$result = GroupService::set_team_region( isset( $_POST['team_id'] ) ? absint( $_POST['team_id'] ) : 0, isset( $_POST['region_id'] ) ? absint( $_POST['region_id'] ) : 0 );
-		$flash  = is_wp_error( $result ) ? Portal::flash( 'error', $result->get_error_message() ) : Portal::flash( 'success', __( 'Region saved. Build the groups again, or move the team, for the change to reach a group.', 'cgc' ) );
-		$back   = isset( $_POST['back'] ) ? json_decode( sanitize_text_field( wp_unslash( (string) $_POST['back'] ) ), true ) : array();
-		$args   = array( 'cgc_f' => $flash );
+		$team_id   = isset( $_POST['team_id'] ) ? absint( $_POST['team_id'] ) : 0;
+		$region_id = isset( $_POST['region_id'] ) ? absint( $_POST['region_id'] ) : 0;
+		Admin::scoped_region_change( $team_id, $region_id, 'cgc_manage_draw' );
+		$result = GroupService::set_team_region( $team_id, $region_id );
+		self::back( is_wp_error( $result ) ? $result : true, __( 'Region saved. Build the groups again, or move the team, for the change to reach a group.', 'cgc' ) );
+	}
+
+	/**
+	 * Leaves a message and goes back to the list as it was: the same search, filters and page. Never returns.
+	 *
+	 * @param bool|WP_Error $result  Outcome.
+	 * @param string        $success Message on success.
+	 */
+	private static function back( bool|WP_Error $result, string $success ): never {
+		$flash = is_wp_error( $result ) ? Portal::flash( 'error', $result->get_error_message() ) : Portal::flash( 'success', $success );
+		// Nonce checked by the caller.
+		$back = isset( $_POST['back'] ) ? json_decode( sanitize_text_field( wp_unslash( (string) $_POST['back'] ) ), true ) : array(); // phpcs:ignore WordPress.Security.NonceVerification.Missing
+		$args = array( 'cgc_f' => $flash );
 		foreach ( is_array( $back ) ? $back : array() as $key => $value ) {
-			if ( in_array( $key, array( 'page', 'tournament', 's', 'status', 'region', 'paged' ), true ) && is_scalar( $value ) ) {
+			if ( in_array( $key, array( 'tournament', 's', 'status', 'region', 'paged' ), true ) && is_scalar( $value ) ) {
 				$args[ $key ] = sanitize_text_field( (string) $value );
 			}
 		}
@@ -232,8 +254,10 @@ final class EntrantsAdmin {
 		if ( ! current_user_can( 'cgc_manage_tournament' ) ) {
 			wp_die( esc_html__( 'You do not have permission to do that.', 'cgc' ), '', array( 'response' => 403 ) );
 		}
-		$done = TeamRepository::approve_reserve( isset( $_POST['member_id'] ) ? absint( $_POST['member_id'] ) : 0, get_current_user_id() );
-		Admin::back( Admin::SLUG, $done, __( 'Reserve approved. The captain has been told.', 'cgc' ) );
+		$member = isset( $_POST['member_id'] ) ? absint( $_POST['member_id'] ) : 0;
+		Admin::scoped( 'cgc_act_on_member', $member, 'cgc_manage_tournament' );
+		$done = TeamRepository::approve_reserve( $member, get_current_user_id() );
+		self::back( $done, __( 'Reserve approved. The captain has been told.', 'cgc' ) );
 	}
 
 	/**
@@ -244,9 +268,11 @@ final class EntrantsAdmin {
 		if ( ! current_user_can( 'cgc_manage_tournament' ) ) {
 			wp_die( esc_html__( 'You do not have permission to do that.', 'cgc' ), '', array( 'response' => 403 ) );
 		}
+		$member = isset( $_POST['member_id'] ) ? absint( $_POST['member_id'] ) : 0;
+		Admin::scoped( 'cgc_act_on_member', $member, 'cgc_manage_tournament' );
 		$reason = isset( $_POST['reason'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['reason'] ) ) : '';
-		$done   = TeamRepository::decline_reserve( isset( $_POST['member_id'] ) ? absint( $_POST['member_id'] ) : 0, get_current_user_id(), $reason );
-		Admin::back( Admin::SLUG, $done, __( 'Reserve declined and taken off the team. The captain has been told why.', 'cgc' ) );
+		$done   = TeamRepository::decline_reserve( $member, get_current_user_id(), $reason );
+		self::back( $done, __( 'Reserve declined and taken off the team. The captain has been told why.', 'cgc' ) );
 	}
 
 	/**
@@ -267,7 +293,10 @@ final class EntrantsAdmin {
 			wp_die( esc_html__( 'The export could not start.', 'cgc' ) );
 		}
 		fputcsv( $out, array( 'Team', 'Captain', 'Country', 'City', 'Region', 'Status', 'Payment', 'Verified core players', 'Route' ) );
-		foreach ( TeamRepository::list_for_admin( $tournament ) as $team ) {
+		$teams = TeamRepository::list_for_admin( $tournament );
+		// Every team's route in a few queries, not several per team (2,500 teams would be about 10,000 queries).
+		$routes = RouteStatus::for_teams( $teams );
+		foreach ( $teams as $team ) {
 			// A leading = + - or @ would run as a formula in a spreadsheet: prefix a quote.
 			$safe = static fn( string $v ): string => 1 === preg_match( '/^[=+\-@\t\r]/', $v ) ? "'" . $v : $v;
 			fputcsv(
@@ -281,7 +310,7 @@ final class EntrantsAdmin {
 					(string) $team['status'],
 					(string) ( $team['payment_status'] ?? '' ),
 					(int) $team['verified_core'],
-					RouteStatus::for_team( (int) $team['id'] )['label'],
+					$routes[ (int) $team['id'] ]['label'],
 				)
 			);
 		}

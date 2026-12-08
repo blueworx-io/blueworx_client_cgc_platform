@@ -76,6 +76,16 @@ final class SettingsTest extends TestCase {
 		$this->assertFalse( Settings::set( 'nope', 1 ) );
 		$this->assertSame( 'fallback', Settings::get( 'nope', 'fallback' ) );
 	}
+
+	public function test_a_value_can_be_checked_without_saving_it(): void {
+		// A form checks every value first and saves only when all are allowed.
+		$this->assertTrue( Settings::valid( 'second_chance_penalty', 3 ) );
+		$this->assertFalse( Settings::valid( 'second_chance_penalty', 9 ) );
+		$this->assertTrue( Settings::valid( 'email_mode', 'log' ) );
+		$this->assertFalse( Settings::valid( 'email_mode', 'smtp' ) );
+		$this->assertFalse( Settings::valid( 'nope', 1 ) );
+		$this->assertSame( array(), $GLOBALS['cgc_test_options'] );
+	}
 	public function test_cgc_s_answers_are_the_defaults(): void {
 		$this->assertSame( 1, Settings::get( 'second_chance_penalty' ), 'One stroke per 2nd Chance player.' );
 		$this->assertSame( -2, Settings::get( 'pro_playing_handicap' ), 'Pros play off +2, held as -2.' );

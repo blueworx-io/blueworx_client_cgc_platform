@@ -77,6 +77,8 @@ final class Installer {
 
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 
+		$from = (string) get_option( self::DB_VERSION_OPTION, '' );
+
 		// Fix what dbDelta cannot: the table engine, and duplicate rows that block a unique key.
 		if ( ! Migrations::run() ) {
 			return false;
@@ -89,6 +91,11 @@ final class Installer {
 		Roles::sync();
 
 		if ( ! self::schema_is_complete() || ! self::ensure_default_tenant() || 0 === TournamentRepository::ensure_default() ) {
+			return false;
+		}
+
+		// Data steps that need the new columns. The version is saved only after them, so a failed step runs again.
+		if ( ! Migrations::after_schema( $from ) ) {
 			return false;
 		}
 

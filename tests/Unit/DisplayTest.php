@@ -64,4 +64,16 @@ final class DisplayTest extends TestCase {
 
 		$this->assertSame( 1, Display::page_window( 10, -4, 0 )['page'] );
 	}
+
+	public function test_a_date_must_be_a_real_day(): void {
+		$this->assertTrue( Display::is_date( '2027-06-14' ) );
+		$this->assertTrue( Display::is_date( '2028-02-29' ) );
+		// strtotime() would roll these over to another day; they are not dates.
+		$this->assertFalse( Display::is_date( '2027-02-30' ) );
+		$this->assertFalse( Display::is_date( '2027-13-01' ) );
+		$this->assertFalse( Display::is_date( '2027-02-29' ) );
+		$this->assertFalse( Display::is_date( '2027-6-14' ) );
+		$this->assertFalse( Display::is_date( '14/06/2027' ) );
+		$this->assertFalse( Display::is_date( '' ) );
+	}
 }

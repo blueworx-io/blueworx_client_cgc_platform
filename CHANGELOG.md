@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.6
+
+- Review fixes. Suspending a tournament now stops sign-ups, payments and match changes, and Open puts back the status it had. No admin can be invited while demo mode is on or from a demo account, and a demo account cannot switch demo mode. The region or tournament an admin looks after is now enforced on approvals, refunds, regions, reserves, groups and the draw. Platform settings save all or nothing. Money totals no longer count payments the provider refunded. The CSV export reads routes in a few queries, so it stays quick at 2,500 teams. Reserves already on entered teams before this version count as approved. Entrants and teams keeps your search, filters and page after a save. Venue dates must be real days, and Venues lists only the chosen tournament. Email set to "Log only" now shows the Email outbox outside demo mode.
+
 ## 0.11.5
 
 - In wp-admin the demo role switcher now uses the design system's buttons. The Overview's avatars are the standard size.

@@ -368,6 +368,24 @@ add_action(
 			$player = (int) $wpdb->insert_id;
 			$wpdb->insert( $p . 'team_members', $base + array( 'tournament_id' => $tid, 'team_id' => $team, 'player_id' => $player, 'active_player_id' => $player, 'role' => 'reserve', 'invite_status' => 'accepted', 'joined_at' => $now ) );
 			$out = array( 'member' => (int) $wpdb->insert_id, 'team' => $team );
+		} elseif ( 'scoped_admin' === $mode ) {
+			// M9: a Group manager who looks after one region only (the scope an invite saves), with a known password.
+			require_once ABSPATH . 'wp-admin/includes/user.php';
+			$old = get_user_by( 'login', 'cgc-m9-region' );
+			if ( $old ) {
+				wp_delete_user( $old->ID );
+			}
+			$region = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$p}regions WHERE tournament_id = %d AND name = %s", $tid, $get( 'region', '' ) ) );
+			$user   = wp_insert_user( array( 'user_login' => 'cgc-m9-region', 'user_email' => 'cgc-m9-region@example.org', 'user_pass' => 'm9-region-pass', 'role' => 'cgc_group_manager', 'display_name' => 'Region Manager' ) );
+			update_user_meta( (int) $user, 'cgc_scope', 'region:' . $region );
+			$out = array( 'user' => (int) $user, 'region' => $region );
+		} elseif ( 'tournament_status' === $mode ) {
+			// M9: put the default tournament in a status, with nothing kept from an earlier suspension.
+			$wpdb->update( $p . 'tournaments', array( 'status' => $get( 'status', 'registering' ) ), array( 'id' => $tid ) );
+			delete_option( 'cgc_tournament_resume_' . $tid );
+			// The Tournaments screen lists 20 a page, newest first: the page this one is on.
+			$newer = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$p}tournaments WHERE id > %d", $tid ) );
+			$out   = array( 'id' => $tid, 'status' => $get( 'status', 'registering' ), 'page' => intdiv( $newer, 20 ) + 1 );
 		} elseif ( 'member' === $mode ) {
 			$member = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$p}team_members WHERE id = %d", (int) $get( 'id' ) ), ARRAY_A );
 			$cap    = (int) $wpdb->get_var( $wpdb->prepare( "SELECT p.user_id FROM {$p}team_members m JOIN {$p}players p ON p.id = m.player_id WHERE m.team_id = %d AND m.role = 'captain'", (int) $member['team_id'] ) );

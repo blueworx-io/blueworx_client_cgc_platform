@@ -111,9 +111,29 @@ final class Settings {
 	 *
 	 * @param string $key   Setting key.
 	 * @param mixed  $value New value.
-	 * @return bool False for an unknown key.
+	 * @return bool False for an unknown key, a value that is not allowed, or a failed save.
 	 */
 	public static function set( string $key, mixed $value ): bool {
+		if ( ! self::valid( $key, $value ) ) {
+			return false;
+		}
+		$all = self::all();
+		if ( $all[ $key ] === $value ) {
+			return true;
+		}
+		$all[ $key ] = $value;
+		// False when WordPress could not save it (update_option() also says false when nothing changed, handled above).
+		return update_option( self::OPTION, $all );
+	}
+
+	/**
+	 * Whether a value is allowed for a setting, without saving it. A form checks every value with this first, so it
+	 * saves all of them or none.
+	 *
+	 * @param string $key   Setting key.
+	 * @param mixed  $value Value.
+	 */
+	public static function valid( string $key, mixed $value ): bool {
 		if ( ! array_key_exists( $key, self::defaults() ) ) {
 			return false;
 		}
@@ -144,15 +164,6 @@ final class Settings {
 			'email_mode'        => array( 'log', 'wp_mail' ),
 			'wedge_mode'        => array( 'simulator', 'webhook' ),
 		);
-		if ( isset( $modes[ $key ] ) && ! in_array( $value, $modes[ $key ], true ) ) {
-			return false;
-		}
-		$all = self::all();
-		if ( $all[ $key ] === $value ) {
-			return true;
-		}
-		$all[ $key ] = $value;
-		// False when WordPress could not save it (update_option() also says false when nothing changed, handled above).
-		return update_option( self::OPTION, $all );
+		return ! isset( $modes[ $key ] ) || in_array( $value, $modes[ $key ], true );
 	}
 }

@@ -192,22 +192,31 @@ test( 'entrants and teams: search, region picker, CSV and paging', async () => {
 	await noPhpProblems( S.admin );
 	expect( await S.admin.locator( '[data-cgc-entrants] tbody tr' ).count() ).toBeGreaterThan( 0 );
 	expect( await S.admin.locator( '[data-cgc-entrants] tbody tr' ).count() ).toBeLessThanOrEqual( 50 );
+
+	// Saving a region on page 2 comes back to page 2.
+	await S.admin.locator( '[data-cgc-entrants] tbody tr' ).first().getByRole( 'button', { name: 'Save' } ).click();
+	await expect( S.admin.locator( '.bw-notice--success' ) ).toBeVisible();
+	await expect( S.admin ).toHaveURL( /[?&]paged=2/ );
+	await expect( S.admin.locator( '[data-cgc-pager] a[aria-current="page"]' ) ).toHaveText( '2' );
 } );
 
 test( 'reserves: an organiser approves one and declines another with a reason, and the captain is told', async () => {
 	const keep = await probe( 'reserve', { team: 'M7 z T03', name: 'Keep reserve' } );
 	const drop = await probe( 'reserve', { team: 'M7 z T03', name: 'Drop reserve' } );
-	await adminPage( 'cgc-registrations' );
+	// Work from a searched list: approving and declining come back to the same search.
+	await adminPage( 'cgc-registrations&s=M7+z+T03' );
 	const card = S.admin.locator( '[data-cgc-reserves]' );
 	await expect( card.locator( `tr[data-reserve="${ keep.member }"]` ) ).toContainText( 'Keep reserve' );
 	await card.locator( `tr[data-reserve="${ keep.member }"]` ).getByRole( 'button', { name: 'Approve reserve' } ).click();
 	await expect( S.admin.locator( '.bw-notice--success' ) ).toContainText( 'Reserve approved' );
+	await expect( S.admin ).toHaveURL( /[?&]s=M7.{1,3}z.{1,3}T03/ );
 
 	// A decline needs a reason; the browser asks for it, and the server refuses an empty one too.
 	const row = S.admin.locator( `[data-cgc-reserves] tr[data-reserve="${ drop.member }"]` );
 	await row.locator( 'input[name="reason"]' ).fill( 'Already plays for another club team this season.' );
 	await row.getByRole( 'button', { name: 'Decline' } ).click();
 	await expect( S.admin.locator( '.bw-notice--success' ) ).toContainText( 'Reserve declined' );
+	await expect( S.admin ).toHaveURL( /[?&]s=M7.{1,3}z.{1,3}T03/ );
 	await expect( S.admin.locator( `tr[data-reserve="${ keep.member }"], tr[data-reserve="${ drop.member }"]` ) ).toHaveCount( 0 );
 
 	const kept = await probe( 'member', { id: String( keep.member ) } );
@@ -219,6 +228,29 @@ test( 'reserves: an organiser approves one and declines another with a reason, a
 	const told = dropped.captain.filter( ( row ) => row.type === 'reserve.decided' ).map( ( row ) => JSON.parse( row.payload_json ) );
 	expect( told ).toHaveLength( 2 );
 	expect( told[ 1 ].message ).toContain( 'Already plays for another club team' );
+} );
+
+test( 'an admin who looks after one region can only change teams in that region', async ( { browser, baseURL } ) => {
+	const made = await probe( 'scoped_admin', { region: 'South West' } );
+	expect( made.region ).toBeGreaterThan( 0 );
+	const page = await ( await browser.newContext( { baseURL } ) ).newPage();
+	await login( page, 'cgc-m9-region', 'm9-region-pass' );
+
+	// A South West team: allowed.
+	await page.goto( '/wp-admin/admin.php?page=cgc-registrations&s=M7+z+T02' );
+	await page.locator( '[data-cgc-entrants] tbody tr' ).first().getByRole( 'button', { name: 'Save' } ).click();
+	await expect( page.locator( '.bw-notice--success' ) ).toContainText( 'Region saved' );
+
+	// A Midlands team: refused, and its region stays as it was.
+	await page.goto( '/wp-admin/admin.php?page=cgc-registrations&s=M7+y+T01' );
+	const row = page.locator( '[data-cgc-entrants] tbody tr' ).first();
+	await row.locator( 'select[name="region_id"]' ).selectOption( { label: 'South West' } );
+	const [ response ] = await Promise.all( [ page.waitForResponse( ( r ) => r.url().includes( 'admin-post.php' ) ), row.getByRole( 'button', { name: 'Save' } ).click() ] );
+	expect( response.status() ).toBe( 403 );
+	await expect( page.locator( 'body' ) ).toContainText( 'outside the region or tournament you look after' );
+	await adminPage( 'cgc-registrations&s=M7+y+T01' );
+	await expect( S.admin.locator( '[data-cgc-entrants] tbody tr select[name="region_id"] option:checked' ).first() ).toHaveText( 'Midlands' );
+	await page.close();
 } );
 
 test( 'platform settings: the entry fee reaches the landing page, and a bad value saves nothing', async ( { baseURL } ) => {
@@ -244,6 +276,17 @@ test( 'platform settings: the entry fee reaches the landing page, and a bad valu
 	await S.admin.fill( '#cgc-ps-pen', '1' );
 	await S.admin.getByRole( 'button', { name: 'Save settings' } ).click();
 	await expect( S.admin.locator( '.bw-notice--success' ) ).toBeVisible();
+	await visitor.goto( S.pages.landing.link );
+	await expect( visitor.locator( '[data-cgc-enter]' ) ).toHaveText( 'Enter your team — £150' );
+
+	// A bad Grand Final place is found before anything is saved: the new fee is not kept either.
+	await adminPage( 'cgc-platform' );
+	await S.admin.fill( '#cgc-ps-fee', '160' );
+	await S.admin.locator( 'input[name^="places["]' ).first().fill( '0' );
+	await S.admin.locator( 'form[action$="admin-post.php"]:has(#cgc-ps-pen)' ).evaluate( ( form ) => { form.noValidate = true; } );
+	await S.admin.getByRole( 'button', { name: 'Save settings' } ).click();
+	await expect( S.admin.locator( '.bw-notice--danger' ) ).toContainText( 'Nothing was saved' );
+	await expect( S.admin.locator( '#cgc-ps-fee' ) ).toHaveValue( '150.00' );
 	await visitor.goto( S.pages.landing.link );
 	await expect( visitor.locator( '[data-cgc-enter]' ) ).toHaveText( 'Enter your team — £150' );
 } );
@@ -272,6 +315,17 @@ test( 'venues: a date and capacity are saved', async () => {
 	await row.getByRole( 'button', { name: 'Save' } ).click();
 	await expect( S.admin.locator( '.bw-notice--success' ) ).toBeVisible();
 	await expect( S.admin.locator( '[data-cgc-venues] tbody tr' ).first().locator( 'input[name="capacity"]' ) ).toHaveValue( '48' );
+
+	// A day that does not exist is refused, not rolled over to 2 March.
+	const date = S.admin.locator( '[data-cgc-venues] tbody tr' ).first().locator( 'input[name="event_date"]' );
+	const before = await date.inputValue();
+	await date.evaluate( ( input ) => {
+		input.type = 'text';
+		input.value = '2027-02-30';
+	} );
+	await S.admin.locator( '[data-cgc-venues] tbody tr' ).first().getByRole( 'button', { name: 'Save' } ).click();
+	await expect( S.admin.locator( '.bw-notice--danger' ) ).toContainText( 'real date' );
+	await expect( S.admin.locator( '[data-cgc-venues] tbody tr' ).first().locator( 'input[name="event_date"]' ) ).toHaveValue( before );
 } );
 
 test( 'a tournament can be suspended and opened again from the Super Admin screen', async () => {
@@ -303,6 +357,20 @@ test( 'the role switcher signs in as each seeded user and back to the public', a
 	await expect( page ).toHaveURL( /page=cgc-tournaments/ );
 	await expect( page.locator( 'h1.bw-pagehead__h1' ) ).toHaveText( 'Tournaments' );
 
+	// The demo Super Admin cannot invite a real admin: the invite link would sit in the outbox for anyone to read.
+	await page.goto( '/wp-admin/admin.php?page=cgc-users' );
+	await expect( page.locator( '[data-cgc-invite] .bw-notice' ) ).toContainText( 'cannot be invited while demo mode is on' );
+	await page.fill( '#cgc-iu-n', 'Real Person' );
+	await page.fill( '#cgc-iu-e', 'real.person.m9@example.org' );
+	const send = page.getByRole( 'button', { name: 'Send invite' } );
+	await expect( send ).toBeDisabled();
+	await send.evaluate( ( button ) => { button.disabled = false; } );
+	await send.click();
+	await expect( page.locator( '.bw-notice--danger' ) ).toContainText( 'cannot be invited while demo mode is on' );
+	const nonce = await ( await S.admin.request.get( '/wp-admin/admin-ajax.php?action=rest-nonce' ) ).text();
+	const found = await S.admin.request.get( '/index.php?rest_route=/wp/v2/users&search=real.person.m9&context=edit', { headers: { 'X-WP-Nonce': nonce } } );
+	expect( await found.json() ).toHaveLength( 0 );
+
 	await page.locator( '[data-cgc-switcher] button[data-as="player"]' ).click();
 	await noPhpProblems( page );
 	await expect( page.locator( '[data-cgc-dashboard]' ) ).toBeVisible();
@@ -321,6 +389,33 @@ test( 'the player screens open: next match, team, draws, leaderboards, messages,
 	}
 	await S.player.goto( withArgs( S.pages.portal.link, { cgc_tab: 'alerts' } ) );
 	await expect( S.player.locator( '[data-cgc-empty]' ) ).toBeVisible();
+} );
+
+test( 'while a tournament is suspended a captain cannot pay, and opening it puts back the status it had', async () => {
+	const tournament = await probe( 'tournament_status', { status: 'live' } );
+	const row = () => S.admin.locator( `[data-cgc-tournaments] tr[data-tournament="${ tournament.id }"]` );
+	// A reused test site can hold many tournaments: open the page this one is on.
+	const listed = 'cgc-tournaments&paged=' + tournament.page;
+	await adminPage( listed );
+	await row().getByRole( 'button', { name: 'Suspend' } ).click();
+	await expect( S.admin.locator( '.bw-notice--success' ) ).toContainText( 'Tournament suspended' );
+	await adminPage( listed );
+	await expect( row() ).toContainText( 'Suspended' );
+
+	// The demo captain's team is a draft: the Pay button is off until it has a second player, so switch it on to
+	// prove the server refuses because of the suspension.
+	await S.player.goto( withArgs( S.pages.portal.link, { cgc_tab: 'team' } ) );
+	const pay = S.player.locator( 'form:has(input[name="action"][value="cgc_team_pay"]) button[type="submit"]' );
+	await pay.evaluate( ( button ) => { button.disabled = false; } );
+	await pay.click();
+	await expect( S.player.locator( '.cgc-portal__notice--error' ).first() ).toContainText( 'suspended' );
+
+	await adminPage( listed );
+	await row().getByRole( 'button', { name: 'Open' } ).click();
+	await expect( S.admin.locator( '.bw-notice--success' ) ).toContainText( 'Tournament opened again' );
+	await adminPage( listed );
+	await expect( row() ).toContainText( 'Live' );
+	await probe( 'tournament_status', { status: 'registering' } );
 } );
 
 test( 'the player dashboard fits a phone and has the landmarks a screen reader needs', async () => {

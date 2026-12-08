@@ -13,12 +13,15 @@ namespace CGC\Championship\Http;
 // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery
 
 use CGC\Championship\Clock;
+use CGC\Championship\DemoMode;
 use CGC\Championship\Domain\Payment\Money;
 use CGC\Championship\Domain\Presentation\Display;
+use CGC\Championship\Infrastructure\AdminScope;
 use CGC\Championship\Infrastructure\AuditLogger;
 use CGC\Championship\Infrastructure\FinalsService;
 use CGC\Championship\Infrastructure\GroupService;
 use CGC\Championship\Infrastructure\Notifier;
+use CGC\Championship\Infrastructure\PaymentService;
 use CGC\Championship\Infrastructure\Roles;
 use CGC\Championship\Infrastructure\Schema;
 use CGC\Championship\Infrastructure\TournamentRepository;
@@ -97,7 +100,8 @@ final class PlatformAdmin {
 		$players = Schema::table( 'players' );
 		$pay     = Schema::table( 'payments' );
 		$window  = Display::page_window( count( $all ), isset( $_GET['paged'] ) ? absint( $_GET['paged'] ) : 1, 20 ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only paging.
-		$gmv     = (int) $wpdb->get_var( "SELECT COALESCE( SUM( amount_pence ), 0 ) FROM {$pay} WHERE status = 'paid'" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name from Schema, no input.
+		$holds   = PaymentService::holds_money_sql( 'p' );
+		$gmv     = (int) $wpdb->get_var( "SELECT COALESCE( SUM( p.amount_pence ), 0 ) FROM {$pay} p WHERE {$holds}" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name and SQL fragment from the plugin, no input.
 		$n_pl    = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$players}" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name from Schema, no input.
 		$by      = static fn( string $status ): int => count( array_filter( $all, static fn( array $t ): bool => $status === (string) $t['status'] ) );
 
@@ -119,7 +123,7 @@ final class PlatformAdmin {
 			$suspended = 'suspended' === (string) $row['status'];
 			echo '<tr data-tournament="' . esc_attr( (string) $row['id'] ) . '"><td><span class="bw-table__primary">' . esc_html( (string) $row['name'] ) . '</span><span class="bw-table__sub">' . esc_html( __( 'Organiser', 'cgc' ) . ': Creator Golf Club' ) . '</span></td><td>' . esc_html__( 'Knockout, regionals and a Grand Final', 'cgc' ) . '</td><td class="bw-table__num">' . esc_html( (string) $count ) . '</td><td><span class="bw-badge ' . ( $suspended ? 'bw-badge--warning' : 'bw-badge--success' ) . '">' . esc_html( ucfirst( (string) $row['status'] ) ) . '</span></td><td class="bw-table__actions">';
 			self::form_open( 'cgc_tournament_status' );
-			echo '<input type="hidden" name="tournament" value="' . esc_attr( (string) $row['id'] ) . '"><input type="hidden" name="status" value="' . ( $suspended ? 'registering' : 'suspended' ) . '"><button type="submit" class="bw-btn bw-btn--secondary bw-btn--sm">' . esc_html( $suspended ? __( 'Open', 'cgc' ) : __( 'Suspend', 'cgc' ) ) . '</button></form></td></tr>';
+			echo '<input type="hidden" name="tournament" value="' . esc_attr( (string) $row['id'] ) . '"><input type="hidden" name="status" value="' . ( $suspended ? 'open' : 'suspended' ) . '"><button type="submit" class="bw-btn bw-btn--secondary bw-btn--sm">' . esc_html( $suspended ? __( 'Open', 'cgc' ) : __( 'Suspend', 'cgc' ) ) . '</button></form></td></tr>';
 		}
 		echo '</tbody></table></div>';
 		ControlRoom::pager( $window, array( 'page' => self::TOURNAMENTS ) );
@@ -153,37 +157,35 @@ final class PlatformAdmin {
 	}
 
 	/**
-	 * Opens or suspends a tournament.
+	 * Suspends a tournament, or opens it again with the status it had before.
 	 */
 	public static function handle_tournament_status(): void {
 		check_admin_referer( 'cgc_tournament_status', '_cgc_nonce' );
 		self::check();
 		$id     = isset( $_POST['tournament'] ) ? absint( $_POST['tournament'] ) : 0;
-		$status = isset( $_POST['status'] ) ? sanitize_key( wp_unslash( (string) $_POST['status'] ) ) : '';
+		$want   = isset( $_POST['status'] ) ? sanitize_key( wp_unslash( (string) $_POST['status'] ) ) : '';
 		$before = TournamentRepository::get( $id );
-		if ( null === $before || ! TournamentRepository::set_status( $id, $status ) ) {
-			Admin::back( self::TOURNAMENTS, new WP_Error( 'cgc_t', __( 'That tournament could not be changed.', 'cgc' ) ), '' );
+		$after  = false;
+		if ( null !== $before && TournamentRepository::SUSPENDED === $want ) {
+			$after = TournamentRepository::suspend( $id ) ? TournamentRepository::SUSPENDED : false;
+		} elseif ( null !== $before && 'open' === $want ) {
+			$after = TournamentRepository::reopen( $id );
 		}
-		AuditLogger::log( 'tournament.status', 'tournament', $id, 'suspended' === $status ? __( 'Suspended', 'cgc' ) : __( 'Opened', 'cgc' ), array( 'status' => $before['status'] ), array( 'status' => $status ) );
-		Admin::back( self::TOURNAMENTS, true, __( 'Tournament updated.', 'cgc' ) );
+		if ( null === $before || false === $after ) {
+			Admin::back( self::TOURNAMENTS, new WP_Error( 'cgc_t', __( 'That tournament could not be changed. Reload the page: it may have been changed already.', 'cgc' ) ), '' );
+		}
+		AuditLogger::log( 'tournament.status', 'tournament', $id, TournamentRepository::SUSPENDED === $after ? __( 'Suspended', 'cgc' ) : __( 'Opened', 'cgc' ), array( 'status' => $before['status'] ), array( 'status' => $after ) );
+		Admin::back( self::TOURNAMENTS, true, TournamentRepository::SUSPENDED === $after ? __( 'Tournament suspended. Registrations, payments and match changes are refused until it is opened.', 'cgc' ) : __( 'Tournament opened again.', 'cgc' ) );
 	}
 
 	/**
-	 * Scope choices for an admin: key => label.
+	 * Scope choices for an admin: key => label. The scope is enforced on the region-specific actions (AdminScope).
 	 *
 	 * @return array<string, string>
 	 */
 	private static function scopes(): array {
 		$tournament = TournamentRepository::default_id();
-		$out        = array(
-			'platform'   => __( 'Whole platform', 'cgc' ),
-			'tournament' => __( 'This tournament', 'cgc' ),
-		);
-		foreach ( array_flip( GroupService::region_ids( $tournament ) ) as $id => $name ) {
-			/* translators: %s: region name. */
-			$out[ 'region:' . $id ] = sprintf( __( 'Region: %s', 'cgc' ), $name );
-		}
-		return $out;
+		return AdminScope::choices( $tournament, GroupService::region_ids( $tournament ) );
 	}
 
 	/**
@@ -221,15 +223,19 @@ final class PlatformAdmin {
 					continue;
 				}
 				$role  = (string) ( array_values( array_intersect( array_keys( $names ), $user->roles ) )[0] ?? '' );
-				$scope = (string) get_user_meta( $user->ID, 'cgc_scope', true );
-				echo '<tr><td>' . ControlRoom::avatar( $user->display_name ) . ' <span class="bw-table__primary">' . esc_html( $user->display_name ) . '</span></td><td>' . esc_html( $user->user_email ) . '</td><td>' . esc_html( $names[ $role ] ?? $role ) . '</td><td>' . esc_html( $scopes[ $scope ] ?? ( '' === $scope ? __( 'Whole platform', 'cgc' ) : $scope ) ) . '</td></tr>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped in avatar().
+				$scope = (string) get_user_meta( $user->ID, AdminScope::META, true );
+				echo '<tr><td>' . ControlRoom::avatar( $user->display_name ) . ' <span class="bw-table__primary">' . esc_html( $user->display_name ) . '</span></td><td>' . esc_html( $user->user_email ) . '</td><td>' . esc_html( $names[ $role ] ?? $role ) . '</td><td>' . esc_html( $scopes[ $scope ] ?? ( '' === $scope ? __( 'Whole platform', 'cgc' ) : ( 'tournament' === $scope ? __( 'This tournament', 'cgc' ) : $scope ) ) ) . '</td></tr>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped in avatar().
 			}
 			echo '</tbody></table></div>';
 			ControlRoom::pager( $window, array( 'page' => self::USERS ) );
 		}
 		echo '</div></section>';
 
-		echo '<section class="bw-card"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Invite an admin', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
+		echo '<section class="bw-card" data-cgc-invite><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Invite an admin', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
+		$refusal = self::invite_refusal();
+		if ( null !== $refusal ) {
+			echo '<div class="bw-notice bw-notice--info" role="status"><i class="bw-icon bw-notice__icon" data-lucide="info"></i><div class="bw-notice__body"><p class="bw-notice__text">' . esc_html( $refusal ) . '</p></div></div>';
+		}
 		self::form_open( 'cgc_admin_invite' );
 		echo '<div class="bw-fields"><div class="bw-field"><label class="bw-field__label" for="cgc-iu-n">' . esc_html__( 'Name', 'cgc' ) . '</label><input id="cgc-iu-n" class="bw-input" type="text" name="name" required maxlength="100"></div>';
 		echo '<div class="bw-field"><label class="bw-field__label" for="cgc-iu-e">' . esc_html__( 'Email', 'cgc' ) . '</label><input id="cgc-iu-e" class="bw-input" type="email" name="email" required maxlength="150"></div>';
@@ -241,8 +247,25 @@ final class PlatformAdmin {
 		foreach ( $scopes as $key => $label ) {
 			echo '<option value="' . esc_attr( $key ) . '">' . esc_html( $label ) . '</option>';
 		}
-		echo '</select></span></div><div class="bw-field"><button type="submit" class="bw-btn bw-btn--primary">' . esc_html__( 'Send invite', 'cgc' ) . '</button></div></div></form></div></section>';
+		echo '</select></span></div><div class="bw-field"><button type="submit" class="bw-btn bw-btn--primary"' . disabled( null !== $refusal, true, false ) . '>' . esc_html__( 'Send invite', 'cgc' ) . '</button></div></div></form></div></section>';
 		Admin::close();
+	}
+
+	/**
+	 * Why an admin cannot be invited now, or null when one can.
+	 *
+	 * The rule: no admin invites while demo mode is on, and never from a demo account. On a demo site anyone can
+	 * become the demo Super Admin with the role switcher and open the Email outbox, where the invite's set-password
+	 * link is kept, so an invite there would hand a real admin account to whoever looks.
+	 */
+	private static function invite_refusal(): ?string {
+		if ( DemoMode::enabled() ) {
+			return __( 'Admins cannot be invited while demo mode is on: anyone can switch to the demo Super Admin and read the invite link in the Email outbox. Invite admins on the live site.', 'cgc' );
+		}
+		if ( RoleSwitcher::is_demo_account( get_current_user_id() ) ) {
+			return __( 'A demo account cannot invite admins. Sign in with your own account.', 'cgc' );
+		}
+		return null;
 	}
 
 	/**
@@ -251,6 +274,10 @@ final class PlatformAdmin {
 	public static function handle_invite(): void {
 		check_admin_referer( 'cgc_admin_invite', '_cgc_nonce' );
 		self::check();
+		$refusal = self::invite_refusal();
+		if ( null !== $refusal ) {
+			Admin::back( self::USERS, new WP_Error( 'cgc_u_demo', $refusal ), '' );
+		}
 		$name  = isset( $_POST['name'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['name'] ) ) : '';
 		$email = isset( $_POST['email'] ) ? sanitize_email( wp_unslash( (string) $_POST['email'] ) ) : '';
 		$role  = isset( $_POST['role'] ) ? sanitize_key( wp_unslash( (string) $_POST['role'] ) ) : '';
@@ -274,7 +301,7 @@ final class PlatformAdmin {
 		if ( is_wp_error( $id ) ) {
 			Admin::back( self::USERS, $id, '' );
 		}
-		update_user_meta( $id, 'cgc_scope', $scope );
+		update_user_meta( $id, AdminScope::META, $scope );
 		$user = get_userdata( $id );
 		$key  = $user instanceof WP_User ? get_password_reset_key( $user ) : new WP_Error( 'cgc_u', 'No user' );
 		if ( $user instanceof WP_User && is_string( $key ) ) {
@@ -298,7 +325,7 @@ final class PlatformAdmin {
 				'scope' => $scope,
 			)
 		);
-		Admin::back( self::USERS, true, __( 'Invite sent. In demo mode the email is in the outbox.', 'cgc' ) );
+		Admin::back( self::USERS, true, __( 'Invite sent.', 'cgc' ) );
 	}
 
 	/**
@@ -311,7 +338,8 @@ final class PlatformAdmin {
 		$pay   = Schema::table( 'payments' );
 		$now   = Clock::now();
 		$from  = $now->modify( '-30 days' )->format( 'Y-m-d H:i:s' );
-		$total = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COALESCE( SUM( amount_pence ), 0 ) FROM {$pay} WHERE status = 'paid' AND created_at >= %s", $from ) );
+		$holds = PaymentService::holds_money_sql( 'p' );
+		$total = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COALESCE( SUM( p.amount_pence ), 0 ) FROM {$pay} p WHERE {$holds} AND p.created_at >= %s", $from ) );
 		$fee   = (int) round( $total * 0.05 );
 
 		Admin::open( __( 'Billing', 'cgc' ), __( 'A mock of the platform billing screen. The figures come from the demo payments; no money moves and nothing is invoiced.', 'cgc' ) );
@@ -323,7 +351,7 @@ final class PlatformAdmin {
 		for ( $week = 0; $week < 4; $week++ ) {
 			$end   = $now->modify( '-' . ( 7 * $week ) . ' days' );
 			$begin = $end->modify( '-7 days' );
-			$sum   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COALESCE( SUM( amount_pence ), 0 ) FROM {$pay} WHERE status = 'paid' AND created_at > %s AND created_at <= %s", $begin->format( 'Y-m-d H:i:s' ), $end->format( 'Y-m-d H:i:s' ) ) );
+			$sum   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COALESCE( SUM( p.amount_pence ), 0 ) FROM {$pay} p WHERE {$holds} AND p.created_at > %s AND p.created_at <= %s", $begin->format( 'Y-m-d H:i:s' ), $end->format( 'Y-m-d H:i:s' ) ) );
 			$cut   = (int) round( $sum * 0.05 );
 			echo '<tr><td>' . esc_html( wp_date( 'j M Y', $end->getTimestamp() ) ) . '</td><td class="bw-table__num">' . esc_html( Money::format( $sum ) ) . '</td><td class="bw-table__num">' . esc_html( Money::format( $cut ) ) . '</td><td class="bw-table__num">' . esc_html( Money::format( $sum - $cut ) ) . '</td></tr>';
 		}
@@ -427,25 +455,60 @@ final class PlatformAdmin {
 		foreach ( array( 'payments_mode', 'handicap_provider', 'email_mode', 'wedge_mode' ) as $key ) {
 			$values[ $key ] = isset( $_POST[ $key ] ) ? sanitize_key( wp_unslash( (string) $_POST[ $key ] ) ) : (string) $before[ $key ];
 		}
+		$places = isset( $_POST['places'] ) && is_array( $_POST['places'] ) ? array_map( 'absint', wp_unslash( $_POST['places'] ) ) : array();
+
+		// Check every value first, then save: a refused value leaves everything as it was.
 		foreach ( $values as $key => $value ) {
-			if ( ! Settings::set( $key, $value ) ) {
-				// Put back what was saved before this form, so a half-saved screen is not left behind.
-				foreach ( $before as $old_key => $old_value ) {
-					if ( array_key_exists( $old_key, $values ) ) {
-						Settings::set( $old_key, $old_value );
-					}
-				}
+			if ( ! Settings::valid( $key, $value ) ) {
 				Admin::back( self::PLATFORM, new WP_Error( 'cgc_ps', __( 'One of the values is not allowed, so nothing was saved. Check the penalty (0 to 5) and the switches.', 'cgc' ) ), '' );
 			}
 		}
-		$places = isset( $_POST['places'] ) && is_array( $_POST['places'] ) ? array_map( 'absint', wp_unslash( $_POST['places'] ) ) : array();
+		$places_before = array();
 		foreach ( $places as $region_id => $count ) {
+			$region = FinalsService::check_places( (int) $region_id, $count );
+			if ( is_wp_error( $region ) ) {
+				/* translators: %s: why the Grand Final places were refused. */
+				Admin::back( self::PLATFORM, new WP_Error( 'cgc_ps', sprintf( __( '%s Nothing was saved.', 'cgc' ), $region->get_error_message() ) ), '' );
+			}
+			$places_before[ (int) $region_id ] = (int) $region['grand_final_places'];
+		}
+
+		foreach ( $values as $key => $value ) {
+			if ( ! Settings::set( $key, $value ) ) {
+				self::restore_settings( $before, $values );
+				Admin::back( self::PLATFORM, new WP_Error( 'cgc_ps', __( 'The settings could not be saved, so nothing was changed. Try again.', 'cgc' ) ), '' );
+			}
+		}
+		foreach ( $places as $region_id => $count ) {
+			if ( $places_before[ (int) $region_id ] === $count ) {
+				continue; // Unchanged: no save and no audit row.
+			}
 			$done = FinalsService::set_places( (int) $region_id, $count, get_current_user_id() );
 			if ( is_wp_error( $done ) ) {
+				self::restore_settings( $before, $values );
 				Admin::back( self::PLATFORM, $done, '' );
 			}
 		}
-		AuditLogger::log( 'settings.updated', 'settings', 0, __( 'Platform settings saved', 'cgc' ), array_intersect_key( $before, $values ), $values );
+		AuditLogger::log(
+			'settings.updated',
+			'settings',
+			0,
+			__( 'Platform settings saved', 'cgc' ),
+			array_intersect_key( $before, $values ) + array( 'grand_final_places' => $places_before ),
+			$values + array( 'grand_final_places' => $places )
+		);
 		Admin::back( self::PLATFORM, true, __( 'Settings saved.', 'cgc' ) );
+	}
+
+	/**
+	 * Puts back the settings this form had saved, so a failed save does not leave the screen half-saved.
+	 *
+	 * @param array<string, mixed> $before Every setting before the save.
+	 * @param array<string, mixed> $values The keys the form saves.
+	 */
+	private static function restore_settings( array $before, array $values ): void {
+		foreach ( array_intersect_key( $before, $values ) as $key => $value ) {
+			Settings::set( $key, $value );
+		}
 	}
 }

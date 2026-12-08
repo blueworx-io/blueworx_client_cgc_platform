@@ -159,4 +159,30 @@ final class MigrationsTest extends TestCase {
 		$this->assertMatchesRegularExpression( '/wp_cgc_audit_log` WHERE id = 1 AND/', $deletes[0] );
 		$this->assertMatchesRegularExpression( '/wp_cgc_audit_log` WHERE id = 2 AND/', $deletes[1] );
 	}
+
+	public function test_reserves_accepted_before_version_14_count_as_approved_on_entered_teams(): void {
+		// Before database version 14 there was no approval step: a reserve on an entered team was simply on it.
+		$this->assertTrue( Migrations::after_schema( '13' ) );
+
+		$updates = $this->db->matching( '/^UPDATE wp_cgc_team_members SET reserve_approved_at/' );
+		$this->assertCount( 1, $updates );
+		$this->assertStringContainsString( "role = 'reserve'", $updates[0] );
+		$this->assertStringContainsString( "invite_status = 'accepted'", $updates[0] );
+		$this->assertStringContainsString( 'left_at IS NULL', $updates[0] );
+		$this->assertStringContainsString( 'reserve_approved_at IS NULL', $updates[0] );
+		$this->assertStringContainsString( "SELECT id FROM wp_cgc_teams WHERE status <> 'draft'", $updates[0] );
+	}
+
+	public function test_the_reserve_step_runs_only_on_an_upgrade_from_before_version_14(): void {
+		// A fresh install has no reserves, and from version 14 on an empty approval means the reserve is waiting.
+		foreach ( array( '', '14', '15' ) as $from ) {
+			$this->assertTrue( Migrations::after_schema( $from ) );
+		}
+		$this->assertSame( array(), $this->db->matching( '/reserve_approved_at/' ) );
+	}
+
+	public function test_a_failed_reserve_step_fails_the_upgrade_so_it_runs_again(): void {
+		$this->db->when( '/reserve_approved_at/', false, true );
+		$this->assertFalse( Migrations::after_schema( '9' ) );
+	}
 }

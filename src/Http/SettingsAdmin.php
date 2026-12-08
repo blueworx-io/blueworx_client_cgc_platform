@@ -171,6 +171,12 @@ final class SettingsAdmin {
 			self::$failure = __( 'You do not have permission to do that.', 'cgc' );
 			return false;
 		}
+		// Anyone can be the demo Super Admin: turning demo mode off from there would leave them a Super Admin of a real site.
+		if ( RoleSwitcher::is_demo_account( get_current_user_id() ) ) {
+			self::$asked   = null;
+			self::$failure = __( 'A demo account cannot change demo mode. Sign in with your own account.', 'cgc' );
+			return false;
+		}
 		$asked       = self::$asked;
 		self::$asked = null;
 		if ( null === $asked ) {

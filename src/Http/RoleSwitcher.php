@@ -169,6 +169,16 @@ final class RoleSwitcher {
 	}
 
 	/**
+	 * Whether an account is one of the demo accounts the switcher made. Anyone can sign in to those while demo mode is
+	 * on, so they must not make lasting account changes (see PlatformAdmin::invite_refusal()).
+	 *
+	 * @param int $user_id User.
+	 */
+	public static function is_demo_account( int $user_id ): bool {
+		return $user_id > 0 && '1' === (string) get_user_meta( $user_id, self::SEEDED_META, true );
+	}
+
+	/**
 	 * The seeded user of a role, made the first time it is needed.
 	 *
 	 * @param string $key super, admin or player.

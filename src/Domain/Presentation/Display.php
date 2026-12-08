@@ -75,6 +75,17 @@ final class Display {
 	}
 
 	/**
+	 * Whether the text is a real calendar day written as YYYY-MM-DD.
+	 *
+	 * @param string $text Text to check.
+	 */
+	public static function is_date( string $text ): bool {
+		$date = \DateTimeImmutable::createFromFormat( '!Y-m-d', $text );
+		// Written back the same way, so a day that does not exist (31 June, 29 February 2027) is refused, not rolled over.
+		return false !== $date && $date->format( 'Y-m-d' ) === $text;
+	}
+
+	/**
 	 * Which slice of a long list to show.
 	 *
 	 * @param int $total    Items in the whole list.

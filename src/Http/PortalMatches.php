@@ -16,6 +16,7 @@ use CGC\Championship\Infrastructure\MatchRepository;
 use CGC\Championship\Infrastructure\ProposalService;
 use CGC\Championship\Infrastructure\ScheduleService;
 use CGC\Championship\Infrastructure\TeamRepository;
+use CGC\Championship\Infrastructure\TournamentRepository;
 use WP_Error;
 
 /**
@@ -64,7 +65,14 @@ final class PortalMatches {
 		}
 		$match_id = self::int( 'match_id' );
 		$user_id  = get_current_user_id();
-		$text     = fn( string $key ): string => isset( $_POST[ $key ] ) ? mb_substr( sanitize_textarea_field( wp_unslash( (string) $_POST[ $key ] ) ), 0, 500 ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Checked above.
+		// While the tournament is suspended nothing about a match changes. Chat stays open so the teams can still talk.
+		if ( ! in_array( $action, array( 'cgc_chat_post', 'cgc_chat_flag' ), true ) ) {
+			$closed = TournamentRepository::refuse_if_suspended_match( $match_id );
+			if ( null !== $closed ) {
+				self::finish( $closed, '', $match_id );
+			}
+		}
+		$text = fn( string $key ): string => isset( $_POST[ $key ] ) ? mb_substr( sanitize_textarea_field( wp_unslash( (string) $_POST[ $key ] ) ), 0, 500 ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Checked above.
 
 		switch ( $action ) {
 			case 'cgc_match_propose':

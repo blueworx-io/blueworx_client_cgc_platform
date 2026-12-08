@@ -38,6 +38,46 @@ if ( ! function_exists( 'update_option' ) ) {
 	}
 }
 
+if ( ! function_exists( 'user_can' ) ) {
+	/**
+	 * Stub of user_can(): reads $GLOBALS['cgc_test_user_caps'][ user ][ capability ].
+	 *
+	 * @param mixed  $user       User id or object.
+	 * @param string $capability Capability.
+	 */
+	function user_can( mixed $user, string $capability ): bool {
+		$id = is_object( $user ) ? (int) $user->ID : (int) $user;
+		return (bool) ( $GLOBALS['cgc_test_user_caps'][ $id ][ $capability ] ?? false );
+	}
+}
+
+if ( ! function_exists( 'get_user_meta' ) ) {
+	/**
+	 * Stub of get_user_meta(): reads $GLOBALS['cgc_test_user_meta'][ user ][ key ].
+	 *
+	 * @param int    $user_id User.
+	 * @param string $key     Meta key.
+	 * @param bool   $single  Whether one value is wanted.
+	 */
+	function get_user_meta( int $user_id, string $key = '', bool $single = false ): mixed {
+		$value = $GLOBALS['cgc_test_user_meta'][ $user_id ][ $key ] ?? '';
+		return $single ? $value : ( '' === $value ? array() : array( $value ) );
+	}
+}
+
+if ( ! function_exists( 'delete_option' ) ) {
+	/**
+	 * Stub of delete_option().
+	 *
+	 * @param string $name Option name.
+	 */
+	function delete_option( string $name ): bool {
+		$had = array_key_exists( $name, $GLOBALS['cgc_test_options'] );
+		unset( $GLOBALS['cgc_test_options'][ $name ] );
+		return $had;
+	}
+}
+
 if ( ! function_exists( '__' ) ) {
 	/**
 	 * Stub of __(): returns the text unchanged.
