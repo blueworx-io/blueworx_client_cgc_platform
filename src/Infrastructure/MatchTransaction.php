@@ -25,6 +25,20 @@ final class MatchTransaction {
 	public const TABLES = array( 'matches', 'teams', 'match_proposals', 'match_events', 'match_results', 'disputes', 'notifications', 'audit_log', 'match_lineups' );
 
 	/**
+	 * How many changes are being saved right now (they nest when one change starts another).
+	 *
+	 * @var int
+	 */
+	private static int $depth = 0;
+
+	/**
+	 * Whether a match change is being saved. Emails queued meanwhile are sent after its commit, not before.
+	 */
+	public static function active(): bool {
+		return self::$depth > 0;
+	}
+
+	/**
 	 * Runs the work.
 	 *
 	 * @template T
@@ -40,6 +54,7 @@ final class MatchTransaction {
 			}
 			return new WP_Error( 'cgc_busy', __( 'Another change to the matches or the draw is in progress. Try again in a moment.', 'cgc' ) );
 		}
+		++self::$depth;
 		try {
 			if ( ! Db::begin( self::TABLES ) ) {
 				return self::db_error();
@@ -55,6 +70,7 @@ final class MatchTransaction {
 				return self::db_error();
 			}
 		} finally {
+			--self::$depth;
 			Db::unlock( $lock );
 		}
 		NotificationService::flush();

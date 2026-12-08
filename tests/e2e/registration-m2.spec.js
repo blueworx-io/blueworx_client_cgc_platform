@@ -546,7 +546,8 @@ test( 'a sign-in link works once, and a sign-up without a password emails one', 
 	const body = await page.locator( 'tr', { hasText: mail( 'a' ) } ).first().locator( '[data-email-body]' ).innerText();
 	const link = body.match( /https?:\/\/\S+cgc_magic=[a-f0-9]{64}\S*/ )[ 0 ];
 	await expect( page.locator( 'tr', { hasText: mail( 'nobody' ) } ) ).toHaveCount( 0 );
-	await expect( page.locator( 'tr', { hasText: adminEmail } ) ).toHaveCount( 0 );
+	// Organisers are emailed about reserve requests (M8), so only a sign-in link to the admin would be wrong.
+	await expect( page.locator( 'tr', { hasText: adminEmail } ).filter( { hasText: 'cgc_magic=' } ) ).toHaveCount( 0 );
 
 	const first = await playerPage( browser, baseURL, 'magic1' );
 	await first.goto( link );

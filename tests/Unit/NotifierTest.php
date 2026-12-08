@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace CGC\Championship\Tests\Unit;
 
 use CGC\Championship\DemoMode;
+use CGC\Championship\Domain\Notification\NotificationTypes;
 use CGC\Championship\Infrastructure\Notifier;
 use CGC\Championship\Tests\Support\FakeWpdb;
 use PHPUnit\Framework\TestCase;
@@ -155,5 +156,28 @@ final class NotifierTest extends TestCase {
 		$made = Notifier::demo_while_making( static fn(): string => 'token' );
 		$this->assertSame( array( false, 'token' ), $made );
 		$this->assertNull( $this->db->position( '/RELEASE_LOCK/' ), 'No lock was held, so none is released.' );
+	}
+
+	public function test_in_demo_mode_no_notification_template_sends_a_real_email(): void {
+		foreach ( NotificationTypes::templates() as $template ) {
+			$this->switch_is( '1' );
+			$GLOBALS['cgc_test_mail'] = array();
+			$this->assertTrue(
+				Notifier::send(
+					'player@example.com',
+					$template,
+					array(
+						'subject' => 'S',
+						'message' => 'M',
+						'link'    => 'https://example.com/',
+					)
+				),
+				$template
+			);
+			$this->assertSame( array(), $GLOBALS['cgc_test_mail'], $template . ' sent a real email in demo mode.' );
+			$this->assertSame( 'logged', $this->logged()['status'], $template );
+			$this->assertSame( $template, $this->logged()['template'] );
+			$this->assertNotSame( '', $this->logged()['body_html'], 'The outbox shows the message.' );
+		}
 	}
 }

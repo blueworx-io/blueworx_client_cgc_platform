@@ -192,9 +192,12 @@ final class PortalView {
 		echo '<p class="cgc-portal__who">' . esc_html(
 			/* translators: %s: player name. */
 			sprintf( __( 'Signed in as %s.', 'cgc' ), (string) $player['display_name'] )
-		) . ' <a href="' . esc_url( wp_logout_url( Portal::url() ) ) . '">' . esc_html__( 'Sign out', 'cgc' ) . '</a></p>';
+		) . ' <a href="' . esc_url( wp_logout_url( Portal::url() ) ) . '">' . esc_html__( 'Sign out', 'cgc' ) . '</a> ';
+		PortalNotifications::bell( get_current_user_id() );
+		echo '</p>';
 
 		self::invite_banner();
+		PortalNotifications::list( get_current_user_id() );
 
 		PortalScreens::render( $team, $player, $tournament_id );
 	}

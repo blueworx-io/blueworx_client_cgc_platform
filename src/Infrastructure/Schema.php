@@ -480,13 +480,14 @@ final class Schema {
 			),
 			'notifications'          => array(
 				'cols' => array(
-					'user_id'      => 'fk',
-					'type'         => 'str',
-					'payload_json' => 'json',
-					'read_at'      => 'dt',
-					'emailed_at'   => 'dt',
+					'user_id'         => 'fk',
+					'type'            => 'str',
+					'payload_json'    => 'json',
+					'read_at'         => 'dt',
+					'emailed_at'      => 'dt',
+					'announcement_id' => 'fkn', // Set on the copy of an announcement a person got: its read receipt.
 				),
-				'keys' => array( 'KEY user_read (user_id, read_at)' ),
+				'keys' => array( 'KEY user_read (user_id, read_at)', 'KEY announcement_id (announcement_id)' ),
 			),
 			'email_log'              => array(
 				'cols' => array(
