@@ -206,6 +206,7 @@ final class Schema {
 					'invite_status'         => 'status',
 					'joined_at'             => 'dt',
 					'left_at'               => 'dt',
+					'reserve_approved_at'   => 'dt', // An organiser has approved this reserve (checked: not on another team, eligible).
 				),
 				'keys' => array(
 					'UNIQUE KEY one_active_team (tournament_id, active_player_id)',

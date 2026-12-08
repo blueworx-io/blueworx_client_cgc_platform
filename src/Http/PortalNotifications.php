@@ -44,7 +44,7 @@ final class PortalNotifications {
 			_n( 'Notifications, %d unread', 'Notifications, %d unread', $unread, 'cgc' ),
 			$unread
 		);
-		echo '<a class="cgc-portal__bell" href="#cgc-notifications" data-cgc-bell data-unread="' . esc_attr( (string) $unread ) . '" aria-label="' . esc_attr( $label ) . '">';
+		echo '<a class="cgc-portal__bell" href="' . esc_url( Portal::url( array( 'cgc_tab' => 'alerts' ) ) . '#cgc-notifications' ) . '" data-cgc-bell data-unread="' . esc_attr( (string) $unread ) . '" aria-label="' . esc_attr( $label ) . '">';
 		echo '<svg class="cgc-portal__bell-icon" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></svg>';
 		if ( $unread > 0 ) {
 			echo '<span class="cgc-portal__bell-count" data-cgc-bell-count>' . esc_html( (string) $unread ) . '</span>';
@@ -56,13 +56,14 @@ final class PortalNotifications {
 	 * The list of the latest notifications.
 	 *
 	 * @param int $user_id Signed-in user.
+	 * @param int $limit   How many to show (the Notifications tab shows more than the home tab).
 	 */
-	public static function list( int $user_id ): void {
-		$rows   = NotificationService::for_user( $user_id, self::LIST_SIZE );
+	public static function list( int $user_id, int $limit = self::LIST_SIZE ): void {
+		$rows   = NotificationService::for_user( $user_id, max( 1, $limit ) );
 		$unread = NotificationService::unread_count( $user_id );
 		echo '<div class="cgc-portal__card" id="cgc-notifications" data-cgc-notifications><h3>' . esc_html__( 'Notifications', 'cgc' ) . '</h3>';
 		if ( array() === $rows ) {
-			echo '<p class="cgc-portal__help">' . esc_html__( 'Nothing yet. Match news and messages from the organisers appear here.', 'cgc' ) . '</p></div>';
+			echo '<p class="cgc-portal__help" data-cgc-empty>' . esc_html__( 'Nothing yet. Match news and messages from the organisers appear here.', 'cgc' ) . '</p></div>';
 			return;
 		}
 		if ( $unread > 0 ) {

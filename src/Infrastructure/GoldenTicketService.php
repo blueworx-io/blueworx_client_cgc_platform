@@ -270,6 +270,15 @@ final class GoldenTicketService {
 		) ) {
 			return MatchTransaction::db_error();
 		}
+		// The team is told (M8 template golden-ticket); sent once the transaction is saved.
+		$respond_by = MatchRepository::time( $now->add( new DateInterval( 'P' . max( 1, (int) Settings::get( 'golden_ticket_days', 7 ) ) . 'D' ) )->format( 'Y-m-d H:i:s' ) );
+		NotificationService::golden_ticket(
+			$team_id,
+			null === $event ? __( 'a Regional Final (the organisers will confirm which)', 'cgc' ) : (string) $event['name'],
+			null === $respond_by ? '' : $respond_by->format( 'j M Y' ),
+			null !== $replaces,
+			$tenant_id
+		);
 		return $id;
 	}
 

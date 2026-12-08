@@ -18,9 +18,12 @@ use CGC\Championship\Http\Portal;
 use CGC\Championship\Http\PortalMatches;
 use CGC\Championship\Http\PortalNotifications;
 use CGC\Championship\Http\ProgressionAdmin;
+use CGC\Championship\Http\PublicSite;
 use CGC\Championship\Http\ResultsAdmin;
+use CGC\Championship\Http\RoleSwitcher;
 use CGC\Championship\Http\SettingsAdmin;
 use CGC\Championship\Http\WedgeController;
+use CGC\Championship\Infrastructure\AdminScope;
 use CGC\Championship\Infrastructure\GoldenTicketService;
 use CGC\Championship\Infrastructure\Installer;
 use CGC\Championship\Infrastructure\Notifier;
@@ -38,7 +41,10 @@ final class Plugin {
 	public static function boot(): void {
 		Installer::maybe_upgrade();
 		add_action( 'admin_notices', array( Installer::class, 'failure_notice' ) );
+		AdminScope::register();
 		Portal::register();
+		PublicSite::register();
+		RoleSwitcher::register();
 		Admin::register();
 		DrawAdmin::register();
 		MatchAdmin::register();

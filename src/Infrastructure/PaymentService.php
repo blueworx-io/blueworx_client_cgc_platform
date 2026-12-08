@@ -79,6 +79,10 @@ final class PaymentService {
 		if ( null === $tournament ) {
 			return new WP_Error( 'cgc_no_tournament', __( 'This tournament could not be found.', 'cgc' ) );
 		}
+		$closed = TournamentRepository::refuse_if_suspended( (int) $team['tournament_id'], $tenant_id );
+		if ( null !== $closed ) {
+			return $closed;
+		}
 		$amount   = TournamentRepository::entry_fee_pence();
 		$currency = (string) $tournament['currency'];
 

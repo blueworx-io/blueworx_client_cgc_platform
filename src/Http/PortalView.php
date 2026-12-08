@@ -36,6 +36,7 @@ final class PortalView {
 		$flash = isset( $_GET['cgc_f'] ) ? Portal::take_flash( sanitize_key( wp_unslash( (string) $_GET['cgc_f'] ) ) ) : null; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Only reads a one-time message id.
 
 		ob_start();
+		FrontViews::enqueue();
 		echo '<section class="cgc-portal">';
 		echo '<h2 class="cgc-portal__title">' . esc_html( $heading ) . '</h2>';
 		if ( '' !== $intro ) {
@@ -196,15 +197,7 @@ final class PortalView {
 		echo '</p>';
 
 		self::invite_banner();
-		PortalNotifications::list( get_current_user_id() );
-
-		if ( null === $team ) {
-			self::create_team_card( $tournament_id );
-		} else {
-			self::team_card( $team, $player, $tournament_id );
-			PortalMatches::render( $team, $player );
-		}
-		self::profile_card( $player, $tournament_id );
+		PortalScreens::render( $team, $player, $tournament_id );
 	}
 
 	/**
@@ -252,7 +245,7 @@ final class PortalView {
 	 *
 	 * @param int $tournament_id Tournament.
 	 */
-	private static function create_team_card( int $tournament_id ): void {
+	public static function create_team_card( int $tournament_id ): void {
 		echo '<div class="cgc-portal__card" id="cgc-team"><h3>' . esc_html__( 'Your team', 'cgc' ) . '</h3><p>' . esc_html__( 'Pick where you will play and name your team. You will be the captain.', 'cgc' ) . '</p>';
 		self::form_open( 'cgc_team_create' );
 		$options = array();
@@ -271,7 +264,7 @@ final class PortalView {
 	 * @param array<string, mixed> $player        Signed-in player.
 	 * @param int                  $tournament_id Tournament.
 	 */
-	private static function team_card( array $team, array $player, int $tournament_id ): void {
+	public static function team_card( array $team, array $player, int $tournament_id ): void {
 		$team_id    = (int) $team['id'];
 		$is_captain = (int) $team['captain_player_id'] === (int) $player['id'];
 		$tournament = TournamentRepository::get( $tournament_id );
@@ -407,7 +400,7 @@ final class PortalView {
 	 * @param array<string, mixed> $player        Player row.
 	 * @param int                  $tournament_id Tournament.
 	 */
-	private static function profile_card( array $player, int $tournament_id ): void {
+	public static function profile_card( array $player, int $tournament_id ): void {
 		unset( $tournament_id );
 		$status = (string) $player['verification_status'];
 		$rounds = (int) $player['rounds_12m'];

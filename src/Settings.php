@@ -44,6 +44,13 @@ final class Settings {
 			'pro_playing_handicap'        => -2,
 			// Entry fee per team, in pence. CGC: £150. New tournaments take it; a tournament keeps its own fee once made.
 			'entry_fee_pence'             => 15000,
+			// Integration mode switches (Super Admin > Platform). Payments: mock only (Stripe is not switched on). Handicap: manual
+			// (the mock lookup is not built). Email: "log" keeps every message in the outbox, "wp_mail" sends (never in demo mode).
+			// Wedge: "simulator" shows the demo button, "webhook" leaves only the real signed route.
+			'payments_mode'               => 'mock',
+			'handicap_provider'           => 'manual',
+			'email_mode'                  => 'wp_mail',
+			'wedge_mode'                  => 'simulator',
 			'default_tenant_id'           => 1,
 			// Demo switch: when true the mock payment gateway reports a failed payment.
 			'mock_payment_fail'           => false,
@@ -104,9 +111,29 @@ final class Settings {
 	 *
 	 * @param string $key   Setting key.
 	 * @param mixed  $value New value.
-	 * @return bool False for an unknown key.
+	 * @return bool False for an unknown key, a value that is not allowed, or a failed save.
 	 */
 	public static function set( string $key, mixed $value ): bool {
+		if ( ! self::valid( $key, $value ) ) {
+			return false;
+		}
+		$all = self::all();
+		if ( $all[ $key ] === $value ) {
+			return true;
+		}
+		$all[ $key ] = $value;
+		// False when WordPress could not save it (update_option() also says false when nothing changed, handled above).
+		return update_option( self::OPTION, $all );
+	}
+
+	/**
+	 * Whether a value is allowed for a setting, without saving it. A form checks every value with this first, so it
+	 * saves all of them or none.
+	 *
+	 * @param string $key   Setting key.
+	 * @param mixed  $value Value.
+	 */
+	public static function valid( string $key, mixed $value ): bool {
 		if ( ! array_key_exists( $key, self::defaults() ) ) {
 			return false;
 		}
@@ -131,12 +158,12 @@ final class Settings {
 		if ( 'entry_fee_pence' === $key && ( ! is_int( $value ) || $value < 0 || $value > 1000000 ) ) {
 			return false;
 		}
-		$all = self::all();
-		if ( $all[ $key ] === $value ) {
-			return true;
-		}
-		$all[ $key ] = $value;
-		// False when WordPress could not save it (update_option() also says false when nothing changed, handled above).
-		return update_option( self::OPTION, $all );
+		$modes = array(
+			'payments_mode'     => array( 'mock' ),
+			'handicap_provider' => array( 'manual' ),
+			'email_mode'        => array( 'log', 'wp_mail' ),
+			'wedge_mode'        => array( 'simulator', 'webhook' ),
+		);
+		return ! isset( $modes[ $key ] ) || in_array( $value, $modes[ $key ], true );
 	}
 }

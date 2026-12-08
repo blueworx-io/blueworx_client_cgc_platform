@@ -11,6 +11,13 @@ async function noPhpProblems( page ) {
 	expect( await page.content() ).not.toMatch( PHP_PROBLEM );
 }
 
+// Presses a form's button and waits for the page it leads to. Every form here sends you back to a new address
+// (a fresh notice key), and the old page often shows the same notice, so waiting for the notice alone can read the old page.
+async function submit( button ) {
+	const before = S.page.url();
+	await Promise.all( [ S.page.waitForURL( ( url ) => url.href !== before ), button.click() ] );
+}
+
 async function probe( page, mode, params = {} ) {
 	const query = new URLSearchParams( { cgc_test_m3: mode, ...params } );
 	const response = await page.request.get( '/wp-admin/?' + query.toString() );
@@ -66,7 +73,7 @@ test( 'build groups: 64 UK teams make one South West group, and the others go to
 	await probe( S.page, 'seed', { uk: '64', ireland: '3', australia: '5' } );
 	await S.page.goto( '/wp-admin/admin.php?page=cgc-groups' );
 	await noPhpProblems( S.page );
-	await S.page.click( '[data-cgc-build]' );
+	await submit( S.page.locator( '[data-cgc-build]' ) );
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Built 3 groups from 72 teams' );
 	await noPhpProblems( S.page );
 
@@ -118,7 +125,7 @@ test( 'a 64-team draw makes 63 Main and 31 2nd Chance fixtures, with seeds 1 and
 	await noPhpProblems( S.page );
 	await expect( S.page.locator( '[data-summary=status]' ) ).toHaveText( 'Not drawn' );
 	await S.page.selectOption( '#cgc-method', 'random' );
-	await S.page.click( '[data-cgc-preview]' );
+	await submit( S.page.locator( '[data-cgc-preview]' ) );
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Draft draw made: 94 fixtures' );
 	await noPhpProblems( S.page );
 
@@ -140,7 +147,7 @@ test( 'a 64-team draw makes 63 Main and 31 2nd Chance fixtures, with seeds 1 and
 } );
 
 test( 'the draw can be run again before it is published, and gives a new stored seed', async () => {
-	await S.page.click( '[data-cgc-preview]' );
+	await submit( S.page.locator( '[data-cgc-preview]' ) );
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Draft draw made: 94 fixtures' );
 	const state = await probe( S.page, 'group', { id: S.groups[ 'South West 1' ] } );
 	expect( state.group.draw_seed ).not.toBe( S.firstSeed );
@@ -150,7 +157,7 @@ test( 'the draw can be run again before it is published, and gives a new stored 
 
 test( 'combined index seeding runs too', async () => {
 	await S.page.selectOption( '#cgc-method', 'combined_index' );
-	await S.page.click( '[data-cgc-preview]' );
+	await submit( S.page.locator( '[data-cgc-preview]' ) );
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Draft draw made' );
 	const state = await probe( S.page, 'group', { id: S.groups[ 'South West 1' ] } );
 	expect( state.group.seeding_method ).toBe( 'combined_index' );
@@ -167,7 +174,7 @@ test( 'a swap needs a reason, and writes an audit entry', async () => {
 	await S.page.selectOption( '#cgc-team_a', first );
 	await S.page.selectOption( '#cgc-team_b', last );
 	await S.page.fill( '#cgc-swap-reason', 'Two friends should not meet in round 1' );
-	await S.page.click( '[data-cgc-swap]' );
+	await submit( S.page.locator( '[data-cgc-swap]' ) );
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Teams swapped' );
 	await noPhpProblems( S.page );
 
@@ -187,7 +194,7 @@ test( 'a draw changed after it was opened is not published by the old button', a
 	const nonce = await form.locator( 'input[name=_cgc_nonce]' ).getAttribute( 'value' );
 
 	// Another window runs the draw again.
-	await S.page.click( '[data-cgc-preview]' );
+	await submit( S.page.locator( '[data-cgc-preview]' ) );
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Draft draw made' );
 	const response = await S.page.request.post( '/wp-admin/admin-post.php', {
 		form: { action: 'cgc_draw_publish', _cgc_nonce: nonce, group: S.groups[ 'South West 1' ], tournament: '', revision },
@@ -197,7 +204,7 @@ test( 'a draw changed after it was opened is not published by the old button', a
 } );
 
 test( 'publishing opens round 1, and re-running the draw is then disabled and refused', async () => {
-	await S.page.click( '[data-cgc-publish]' );
+	await submit( S.page.locator( '[data-cgc-publish]' ) );
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Draw published' );
 	await noPhpProblems( S.page );
 	await expect( S.page.locator( '[data-summary=status]' ) ).toHaveText( 'Published' );
@@ -232,7 +239,7 @@ test( 'a swap still works after publishing, and is audited', async () => {
 	await S.page.selectOption( '#cgc-team_a', await options[ 1 ].getAttribute( 'value' ) );
 	await S.page.selectOption( '#cgc-team_b', await options[ 2 ].getAttribute( 'value' ) );
 	await S.page.fill( '#cgc-swap-reason', 'Captain asked for a different draw' );
-	await S.page.click( '[data-cgc-swap]' );
+	await submit( S.page.locator( '[data-cgc-swap]' ) );
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Teams swapped' );
 	const state = await probe( S.page, 'group', { id: S.groups[ 'South West 1' ] } );
 	expect( state.swaps ).toBe( 2 );
@@ -244,7 +251,7 @@ test( 'teams that are in no group can form a new group after a draw is published
 	await S.page.goto( '/wp-admin/admin.php?page=cgc-groups' );
 	await expect( S.page.locator( '[data-summary=unassigned]' ) ).toHaveText( '2' );
 	await expect( S.page.locator( '[data-cgc-build]' ) ).toBeDisabled(); // The whole build stays closed.
-	await S.page.click( '[data-cgc-group-unassigned]' );
+	await submit( S.page.locator( '[data-cgc-group-unassigned]' ) );
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Formed 1 new groups from 2 teams' );
 	await noPhpProblems( S.page );
 
@@ -282,14 +289,14 @@ test( 'byes go to seeds 1 to b, and a group smaller than 64 is published as it i
 	await S.page.goto( `/wp-admin/admin.php?page=cgc-draw&group=${ S.groups[ 'Europe 1' ] }` );
 	await expect( S.page.locator( '[data-cgc-warning=not_exact]' ) ).toHaveCount( 0 );
 	await S.page.selectOption( '#cgc-method', 'combined_index' );
-	await S.page.click( '[data-cgc-preview]' );
+	await submit( S.page.locator( '[data-cgc-preview]' ) );
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Draft draw made: 4 fixtures' );
 	const state = await probe( S.page, 'group', { id: S.groups[ 'Europe 1' ] } );
 	expect( state.bye_seeds ).toEqual( [ 1 ] );
 	expect( state.counts ).toEqual( { main: '3', second_chance: '1' } );
 
 	await expect( S.page.locator( '[data-cgc-warning=guarantee]' ) ).toContainText( 'Two-match guarantee not met' );
-	await S.page.click( '[data-cgc-publish]' );
+	await submit( S.page.locator( '[data-cgc-publish]' ) );
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Draw published' );
 	const done = await probe( S.page, 'group', { id: S.groups[ 'Europe 1' ] } );
 	expect( done.statuses ).toEqual( { bye: '1', open: '1', pending_opponent: '2' } );
@@ -305,7 +312,7 @@ test( 'manual seeding keeps the organiser order', async () => {
 	for ( let i = 0; i < total; i++ ) {
 		await inputs.nth( i ).fill( String( total - i ) ); // The last team listed is seed 1.
 	}
-	await S.page.click( '[data-cgc-preview]' );
+	await submit( S.page.locator( '[data-cgc-preview]' ) );
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Draft draw made' );
 	const state = await probe( S.page, 'group', { id: S.groups[ 'Rest of World 1' ] } );
 	expect( state.group.seeding_method ).toBe( 'manual' );
@@ -325,13 +332,13 @@ test( 'the bye warnings describe the draw that will be published, and a changed 
 	await expect( S.page.locator( '[data-cgc-stale]' ) ).toContainText( 'made for 5 teams' );
 
 	// Publishing it is refused until the draw is run again.
-	await S.page.click( '[data-cgc-publish]' );
+	await submit( S.page.locator( '[data-cgc-publish]' ) );
 	await expect( S.page.locator( '.bw-notice--danger' ) ).toContainText( 'Draw it again before publishing' );
 	expect( ( await probe( S.page, 'group', { id: S.groups[ 'Rest of World 1' ] } ) ).group.draw_published_at ).toBeNull();
 
 	// The team that left is still in the draft: one button settles it without any payment (the draft is removed).
 	await expect( S.page.locator( '[data-cgc-left]' ) ).toContainText( 'still in the draw' );
-	await S.page.click( '[data-cgc-resolve]' );
+	await submit( S.page.locator( '[data-cgc-resolve]' ) );
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'The draw was updated' );
 	await expect( S.page.locator( '[data-summary=status]' ) ).toHaveText( 'Not drawn' );
 	await expect( S.page.locator( '[data-cgc-left]' ) ).toHaveCount( 0 );
@@ -347,18 +354,18 @@ test( 'a team with no region is left out until an organiser sets its region by h
 	const southWest = S.page.locator( `[data-group-card="${ S.groups[ 'South West 1' ] }"] [data-cgc-team]` );
 	const before = await southWest.count();
 	// With no region they cannot form a group.
-	await S.page.click( '[data-cgc-group-unassigned]' );
+	await submit( S.page.locator( '[data-cgc-group-unassigned]' ) );
 	await expect( S.page.locator( '.bw-notice--danger' ) ).toContainText( 'and have a region' );
 
 	// An organiser chooses the region for each team: nothing is worked out from a postcode.
 	for ( let i = 0; i < 2; i++ ) {
 		const row = S.page.locator( '[data-cgc-team-region]:has(option[value="0"][selected])' ).first();
 		await row.locator( 'select[name=region_id]' ).selectOption( { label: 'North West' } );
-		await row.getByRole( 'button', { name: 'Save region' } ).click();
+		await submit( row.getByRole( 'button', { name: 'Save region' } ) );
 		await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Region saved' );
 	}
 	await expect( S.page.locator( '[data-cgc-team-regions]' ) ).toContainText( 'Every team has a region' );
-	await S.page.click( '[data-cgc-group-unassigned]' );
+	await submit( S.page.locator( '[data-cgc-group-unassigned]' ) );
 	await expect( S.page.locator( '.bw-notice--success' ) ).toContainText( 'Formed 1 new groups from 2 teams' );
 	await expect( S.page.locator( '[data-group-card] .bw-card__title', { hasText: 'North West 1' } ) ).toBeVisible();
 	const groups = await groupIds( S.page );

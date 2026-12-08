@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace CGC\Championship\Http;
 
 use CGC\Championship\Domain\Notification\Audience;
+use CGC\Championship\Domain\Presentation\Display;
 use CGC\Championship\Infrastructure\AnnouncementService;
 use CGC\Championship\Infrastructure\GroupService;
 use CGC\Championship\Infrastructure\Schema;
@@ -23,6 +24,10 @@ final class AnnouncementsAdmin {
 	public const PAGE = 'cgc-announcements';
 
 	private const ROUNDS = 7;
+
+	private const PER_PAGE = 25;
+
+	private const RECEIPTS_PER_PAGE = 50;
 
 	/**
 	 * Hooks the form handler.
@@ -150,7 +155,8 @@ final class AnnouncementsAdmin {
 	 * Announcements already sent.
 	 */
 	private static function sent_card(): void {
-		$rows = AnnouncementService::recent();
+		$window = Display::page_window( AnnouncementService::count_sent(), isset( $_GET['paged'] ) ? absint( $_GET['paged'] ) : 1, self::PER_PAGE ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only paging.
+		$rows   = AnnouncementService::recent( self::PER_PAGE, 1, $window['offset'] );
 		echo '<section class="bw-card bw-card--flush"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Sent announcements', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
 		if ( array() === $rows ) {
 			Admin::empty_state( __( 'Nothing sent yet', 'cgc' ), __( 'Announcements you send appear here with their read receipts.', 'cgc' ) );
@@ -178,6 +184,7 @@ final class AnnouncementsAdmin {
 				) . '</td><td><a class="bw-btn bw-btn--link bw-btn--sm" href="' . esc_url( $url ) . '">' . esc_html__( 'Read receipts', 'cgc' ) . '</a></td></tr>';
 			}
 			echo '</tbody></table></div>';
+			ControlRoom::pager( $window, array( 'page' => self::PAGE ) );
 		}
 		echo '</div></section>';
 	}
@@ -212,10 +219,18 @@ final class AnnouncementsAdmin {
 			echo '<th>' . esc_html( $heading ) . '</th>';
 		}
 		echo '</tr></thead><tbody>';
-		foreach ( $receipts as $receipt ) {
+		$window = Display::page_window( count( $receipts ), isset( $_GET['paged'] ) ? absint( $_GET['paged'] ) : 1, self::RECEIPTS_PER_PAGE ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only paging.
+		foreach ( array_slice( $receipts, $window['offset'], $window['per_page'] ) as $receipt ) {
 			echo '<tr><td>' . esc_html( '' === $receipt['name'] ? '#' . $receipt['user_id'] : $receipt['name'] ) . '</td><td>' . esc_html( null === $receipt['emailed_at'] ? __( 'No', 'cgc' ) : Admin::date( $receipt['emailed_at'] ) ) . '</td><td>' . ( null === $receipt['read_at'] ? '<span class="bw-badge bw-badge--neutral">' . esc_html__( 'Not read', 'cgc' ) . '</span>' : '<span class="bw-badge bw-badge--success">' . esc_html( Admin::date( $receipt['read_at'] ) ) . '</span>' ) . '</td></tr>';
 		}
 		echo '</tbody></table></div>';
+		ControlRoom::pager(
+			$window,
+			array(
+				'page'         => self::PAGE,
+				'announcement' => (string) $id,
+			)
+		);
 		echo '<p><a class="bw-btn bw-btn--secondary" href="' . esc_url( $back ) . '">' . esc_html__( 'Back to announcements', 'cgc' ) . '</a></p>';
 		echo '</div></section>';
 	}

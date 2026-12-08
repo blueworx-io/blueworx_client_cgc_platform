@@ -133,21 +133,35 @@ final class MatchQueries {
 	 *
 	 * @param int $limit     Rows.
 	 * @param int $tenant_id Tenant.
+	 * @param int $offset    Rows to skip (paging).
 	 * @return list<array<string, mixed>>
 	 */
-	public static function for_admin( int $limit, int $tenant_id = 1 ): array {
+	public static function for_admin( int $limit, int $tenant_id = 1, int $offset = 0 ): array {
 		global $wpdb;
 
 		$matches = Schema::table( 'matches' );
 		$rows    = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT * FROM {$matches} WHERE tenant_id = %d AND team_a_id IS NOT NULL AND team_b_id IS NOT NULL AND status NOT IN ( 'draft', 'bye' ) ORDER BY deadline_at ASC, id ASC LIMIT %d",
+				"SELECT * FROM {$matches} WHERE tenant_id = %d AND team_a_id IS NOT NULL AND team_b_id IS NOT NULL AND status NOT IN ( 'draft', 'bye' ) ORDER BY deadline_at ASC, id ASC LIMIT %d OFFSET %d",
 				$tenant_id,
-				$limit
+				$limit,
+				max( 0, $offset )
 			),
 			ARRAY_A
 		);
 		return is_array( $rows ) ? array_values( $rows ) : array();
+	}
+
+	/**
+	 * How many matches for_admin() can list.
+	 *
+	 * @param int $tenant_id Tenant.
+	 */
+	public static function count_for_admin( int $tenant_id = 1 ): int {
+		global $wpdb;
+
+		$matches = Schema::table( 'matches' );
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$matches} WHERE tenant_id = %d AND team_a_id IS NOT NULL AND team_b_id IS NOT NULL AND status NOT IN ( 'draft', 'bye' )", $tenant_id ) );
 	}
 
 	/**

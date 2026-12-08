@@ -112,6 +112,10 @@ final class Registration {
 		if ( 0 === $tournament_id || ! TournamentRepository::location_belongs( $location_id, $tournament_id ) ) {
 			return new WP_Error( 'cgc_bad_location', __( 'Choose a playing location from the list.', 'cgc' ) );
 		}
+		$closed = TournamentRepository::refuse_if_suspended( $tournament_id );
+		if ( null !== $closed ) {
+			return $closed;
+		}
 		$issues = Eligibility::player_issues( (string) ( $player['dob'] ?? '' ), TournamentRepository::start_date( $tournament_id ) );
 		if ( array() !== $issues ) {
 			return new WP_Error( 'cgc_' . $issues[0]['code'], $issues[0]['message'] );
@@ -244,6 +248,10 @@ final class Registration {
 		if ( ! $accept ) {
 			return TeamRepository::decline( (int) $invite['id'] ) ? true : new WP_Error( 'cgc_invite_gone', __( 'That invite is no longer waiting.', 'cgc' ) );
 		}
+		$closed = TournamentRepository::refuse_if_suspended_team( (int) $invite['team_id'] );
+		if ( null !== $closed ) {
+			return $closed;
+		}
 		return TeamRepository::accept( (int) $invite['id'], (int) $player['id'] );
 	}
 
@@ -345,6 +353,7 @@ final class Registration {
 		if ( null === $player || null === $team || (int) $team['captain_player_id'] !== (int) $player['id'] ) {
 			return new WP_Error( 'cgc_not_captain', __( 'Only the captain can do that.', 'cgc' ) );
 		}
-		return $player;
+		// Every change a captain makes (invites, the roster, paying) waits while the tournament is suspended.
+		return TournamentRepository::refuse_if_suspended( (int) $team['tournament_id'] ) ?? $player;
 	}
 }

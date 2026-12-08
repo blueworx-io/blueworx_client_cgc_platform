@@ -402,6 +402,10 @@ final class TeamRepository {
 			PlayerRepository::update( $player_id, array( 'guardian_player_id' => $chosen ), $tenant_id );
 		}
 		self::recheck_approval( (int) $member['team_id'], $tenant_id );
+		// A reserve joining an entered team needs an organiser's approval (Entrants and teams): tell the organisers.
+		if ( Eligibility::ROLE_RESERVE === (string) $member['role'] && self::DRAFT !== (string) $team['status'] ) {
+			NotificationService::reserve_requested( (int) $member['team_id'], $player_id, $tenant_id );
+		}
 		return true;
 	}
 
@@ -781,7 +785,7 @@ final class TeamRepository {
 		$holds    = PaymentService::holds_money_sql( 'p' );
 		$rows     = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT t.id, t.name, t.status, t.group_id, t.paid_at, cp.display_name AS captain_name, l.country, l.city,
+				"SELECT t.id, t.name, t.status, t.group_id, t.region_id, t.route, t.paid_at, cp.display_name AS captain_name, l.country, l.city,
 					( SELECT CASE WHEN p.status = 'paid' AND NOT {$holds} THEN 'refunded' WHEN p.status = 'pending' AND {$holds} THEN 'paid' ELSE p.status END FROM {$payments} p WHERE p.team_id = t.id AND p.tenant_id = t.tenant_id ORDER BY {$holds} DESC, CASE WHEN {$holds} THEN p.id END ASC, p.id DESC LIMIT 1 ) AS payment_status,
 					( SELECT COUNT(*) FROM {$members} m INNER JOIN {$players} pl ON pl.id = m.player_id
 						WHERE m.team_id = t.id AND m.role IN ( 'captain', 'player2' ) AND m.invite_status = 'accepted' AND m.left_at IS NULL
@@ -797,6 +801,147 @@ final class TeamRepository {
 			ARRAY_A
 		);
 		return is_array( $rows ) ? array_values( $rows ) : array();
+	}
+
+	/**
+	 * Reserves who have joined a team and are not approved yet, for the admin queue.
+	 *
+	 * @param int $tournament_id Tournament.
+	 * @param int $tenant_id     Tenant.
+	 * @return list<array<string, mixed>> Rows with member id, team id and name, player id and name, joined_at.
+	 */
+	public static function pending_reserves( int $tournament_id, int $tenant_id = 1 ): array {
+		global $wpdb;
+
+		$members = Schema::table( 'team_members' );
+		$players = Schema::table( 'players' );
+		$teams   = Schema::table( 'teams' );
+		$rows    = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT m.id AS member_id, m.team_id, m.player_id, m.joined_at, t.name AS team_name, p.display_name FROM {$members} m
+				JOIN {$teams} t ON t.id = m.team_id JOIN {$players} p ON p.id = m.player_id
+				WHERE m.tournament_id = %d AND m.tenant_id = %d AND m.role = %s AND m.invite_status = %s AND m.left_at IS NULL AND m.reserve_approved_at IS NULL
+				AND t.status NOT IN ( 'withdrawn', 'dq', 'draft' ) ORDER BY m.id ASC",
+				$tournament_id,
+				$tenant_id,
+				Eligibility::ROLE_RESERVE,
+				self::ACCEPTED
+			),
+			ARRAY_A
+		);
+		return is_array( $rows ) ? array_values( $rows ) : array();
+	}
+
+	/**
+	 * An organiser approves a reserve. Checks first that the player is not on another team and that the roster, with this
+	 * player on it, breaks no entry rule. The approval is audited.
+	 *
+	 * @param int $member_id Team member row of the reserve.
+	 * @param int $user_id   Organiser.
+	 * @param int $tenant_id Tenant.
+	 * @return true|WP_Error
+	 */
+	public static function approve_reserve( int $member_id, int $user_id, int $tenant_id = 1 ): bool|WP_Error {
+		global $wpdb;
+
+		$table  = Schema::table( 'team_members' );
+		$member = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d AND tenant_id = %d", $member_id, $tenant_id ), ARRAY_A );
+		if ( ! is_array( $member ) || Eligibility::ROLE_RESERVE !== (string) $member['role'] || self::ACCEPTED !== (string) $member['invite_status'] || null !== $member['left_at'] ) {
+			return new WP_Error( 'cgc_not_reserve', __( 'That is not a reserve waiting for approval.', 'cgc' ) );
+		}
+		if ( null !== $member['reserve_approved_at'] ) {
+			return new WP_Error( 'cgc_reserve_done', __( 'That reserve is already approved.', 'cgc' ) );
+		}
+		$other = (int) $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT COUNT(*) FROM {$table} WHERE player_id = %d AND tenant_id = %d AND team_id <> %d AND invite_status = %s AND left_at IS NULL AND tournament_id = %d",
+				(int) $member['player_id'],
+				$tenant_id,
+				(int) $member['team_id'],
+				self::ACCEPTED,
+				(int) $member['tournament_id']
+			)
+		);
+		if ( $other > 0 ) {
+			return new WP_Error( 'cgc_reserve_other_team', __( 'That player is already on another team.', 'cgc' ) );
+		}
+		foreach ( self::roster_issues( (int) $member['team_id'], $tenant_id ) as $issue ) {
+			if ( (int) $issue['player_id'] === (int) $member['player_id'] ) {
+				return new WP_Error( 'cgc_reserve_ineligible', $issue['message'] );
+			}
+		}
+		$now  = Clock::mysql();
+		$done = $wpdb->update(
+			$table,
+			array(
+				'reserve_approved_at' => $now,
+				'updated_at'          => $now,
+			),
+			array(
+				'id'        => $member_id,
+				'tenant_id' => $tenant_id,
+			)
+		);
+		if ( false === $done ) {
+			return new WP_Error( 'cgc_reserve_save', __( 'The approval could not be saved. Try again.', 'cgc' ) );
+		}
+		AuditLogger::log(
+			'reserve.approved',
+			'team_member',
+			$member_id,
+			__( 'Reserve approved by an organiser', 'cgc' ),
+			null,
+			array(
+				'team_id'   => (int) $member['team_id'],
+				'player_id' => (int) $member['player_id'],
+				'by'        => $user_id,
+			),
+			$tenant_id
+		);
+		NotificationService::reserve_decided( (int) $member['team_id'], (int) $member['player_id'], true, '', $tenant_id );
+		return true;
+	}
+
+	/**
+	 * An organiser declines a reserve: the player leaves the team, the decision is audited and the captain is told why.
+	 *
+	 * @param int    $member_id Team member row of the reserve.
+	 * @param int    $user_id   Organiser.
+	 * @param string $reason    Why (required, shown to the captain).
+	 * @param int    $tenant_id Tenant.
+	 * @return true|WP_Error
+	 */
+	public static function decline_reserve( int $member_id, int $user_id, string $reason, int $tenant_id = 1 ): bool|WP_Error {
+		global $wpdb;
+
+		$reason = trim( $reason );
+		if ( '' === $reason ) {
+			return new WP_Error( 'cgc_reason_needed', __( 'Give a reason: the captain is told it.', 'cgc' ) );
+		}
+		$table  = Schema::table( 'team_members' );
+		$member = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d AND tenant_id = %d", $member_id, $tenant_id ), ARRAY_A );
+		if ( ! is_array( $member ) || Eligibility::ROLE_RESERVE !== (string) $member['role'] || self::ACCEPTED !== (string) $member['invite_status'] || null !== $member['left_at'] || null !== $member['reserve_approved_at'] ) {
+			return new WP_Error( 'cgc_not_reserve', __( 'That is not a reserve waiting for approval.', 'cgc' ) );
+		}
+		$removed = self::remove( $member_id, $tenant_id );
+		if ( is_wp_error( $removed ) ) {
+			return $removed;
+		}
+		AuditLogger::log(
+			'reserve.declined',
+			'team_member',
+			$member_id,
+			$reason,
+			null,
+			array(
+				'team_id'   => (int) $member['team_id'],
+				'player_id' => (int) $member['player_id'],
+				'by'        => $user_id,
+			),
+			$tenant_id
+		);
+		NotificationService::reserve_decided( (int) $member['team_id'], (int) $member['player_id'], false, $reason, $tenant_id );
+		return true;
 	}
 
 	/**

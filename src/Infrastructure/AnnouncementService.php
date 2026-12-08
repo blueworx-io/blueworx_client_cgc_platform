@@ -209,9 +209,10 @@ final class AnnouncementService {
 	 *
 	 * @param int $limit     Rows.
 	 * @param int $tenant_id Tenant.
+	 * @param int $offset    Rows to skip (paging).
 	 * @return list<array<string, mixed>> Rows plus read_count.
 	 */
-	public static function recent( int $limit = 25, int $tenant_id = 1 ): array {
+	public static function recent( int $limit = 25, int $tenant_id = 1, int $offset = 0 ): array {
 		global $wpdb;
 
 		$table = Schema::table( 'announcements' );
@@ -219,13 +220,26 @@ final class AnnouncementService {
 		$rows  = $wpdb->get_results(
 			$wpdb->prepare(
 				"SELECT a.*, ( SELECT COUNT(*) FROM {$notes} n WHERE n.announcement_id = a.id AND n.read_at IS NOT NULL ) AS read_count
-				FROM {$table} a WHERE a.tenant_id = %d ORDER BY a.id DESC LIMIT %d",
+				FROM {$table} a WHERE a.tenant_id = %d ORDER BY a.id DESC LIMIT %d OFFSET %d",
 				$tenant_id,
-				$limit
+				$limit,
+				max( 0, $offset )
 			),
 			ARRAY_A
 		);
 		return is_array( $rows ) ? array_values( $rows ) : array();
+	}
+
+	/**
+	 * How many announcements were sent.
+	 *
+	 * @param int $tenant_id Tenant.
+	 */
+	public static function count_sent( int $tenant_id = 1 ): int {
+		global $wpdb;
+
+		$table = Schema::table( 'announcements' );
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE tenant_id = %d", $tenant_id ) );
 	}
 
 	/**

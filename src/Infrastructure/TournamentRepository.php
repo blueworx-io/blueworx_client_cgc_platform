@@ -14,6 +14,7 @@ use CGC\Championship\DemoMode;
 use CGC\Championship\Settings;
 use DateTimeImmutable;
 use DateTimeZone;
+use WP_Error;
 
 // Table names come from Schema::table(), never from input.
 // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
@@ -24,6 +25,8 @@ use DateTimeZone;
 final class TournamentRepository {
 
 	public const DEFAULT_TEMPLATE = 'cgc_championship_2027';
+
+	public const SUSPENDED = 'suspended';
 
 	/**
 	 * Start of the 2027 season: the 2026 grid moved on a year, keeping a Monday start. A placeholder
@@ -138,6 +141,169 @@ final class TournamentRepository {
 			)
 		);
 		return $id;
+	}
+
+	/**
+	 * Makes a tournament from the "CGC Championship" template: its stage, locations, the four stages, regions and venues.
+	 *
+	 * @param string $name      Name.
+	 * @param int    $year      Season year.
+	 * @param int    $tenant_id Tenant.
+	 * @return int Tournament id, or 0 when it could not be saved.
+	 */
+	public static function create_from_template( string $name, int $year, int $tenant_id = 1 ): int {
+		$id = self::create(
+			array(
+				'name'         => $name,
+				'season_year'  => $year,
+				'status'       => 'registering',
+				'fee_pence'    => self::entry_fee_pence(),
+				'template_key' => self::DEFAULT_TEMPLATE,
+				'start'        => $year . substr( self::DEFAULT_START, 4 ),
+			),
+			$tenant_id
+		);
+		if ( 0 === $id ) {
+			return 0;
+		}
+		foreach ( self::default_locations() as $country => $cities ) {
+			foreach ( $cities as $city ) {
+				if ( ! self::ensure_location( $id, $country, $city, $tenant_id ) ) {
+					return 0;
+				}
+			}
+		}
+		return ChampionshipSetup::ensure( $id, $tenant_id ) ? $id : 0;
+	}
+
+	/**
+	 * Suspends a tournament: registrations, payments and match changes are refused until it is opened again. The
+	 * status it had is kept (option cgc_tournament_resume_<id>), so opening puts that back.
+	 *
+	 * @param int $id        Tournament.
+	 * @param int $tenant_id Tenant.
+	 * @return bool False when it is missing, already suspended or could not be saved.
+	 */
+	public static function suspend( int $id, int $tenant_id = 1 ): bool {
+		$tournament = self::get( $id, $tenant_id );
+		if ( null === $tournament || self::SUSPENDED === (string) $tournament['status'] ) {
+			return false;
+		}
+		$before = (string) $tournament['status'];
+		// Kept first: a status saved as suspended can always be opened to what it was.
+		update_option( self::resume_option( $id ), $before, false );
+		if ( ! self::change_status( $id, $before, self::SUSPENDED, $tenant_id ) ) {
+			delete_option( self::resume_option( $id ) );
+			return false;
+		}
+		return true;
+	}
+
+	/**
+	 * Opens a suspended tournament again, with the status it had before (registering when that was not kept).
+	 *
+	 * @param int $id        Tournament.
+	 * @param int $tenant_id Tenant.
+	 * @return string|false The status it has now, or false when it was not suspended or could not be saved.
+	 */
+	public static function reopen( int $id, int $tenant_id = 1 ): string|false {
+		$tournament = self::get( $id, $tenant_id );
+		if ( null === $tournament || self::SUSPENDED !== (string) $tournament['status'] ) {
+			return false;
+		}
+		$kept   = get_option( self::resume_option( $id ), '' );
+		$status = is_string( $kept ) && '' !== $kept && self::SUSPENDED !== $kept ? $kept : 'registering';
+		if ( ! self::change_status( $id, self::SUSPENDED, $status, $tenant_id ) ) {
+			return false;
+		}
+		delete_option( self::resume_option( $id ) );
+		return $status;
+	}
+
+	/**
+	 * Refuses a change while the tournament is suspended.
+	 *
+	 * @param int $id        Tournament.
+	 * @param int $tenant_id Tenant.
+	 * @return WP_Error|null The refusal, or null when the tournament is not suspended.
+	 */
+	public static function refuse_if_suspended( int $id, int $tenant_id = 1 ): ?WP_Error {
+		$tournament = self::get( $id, $tenant_id );
+		return null !== $tournament && self::SUSPENDED === (string) $tournament['status'] ? self::suspended_error() : null;
+	}
+
+	/**
+	 * Refuses a change to a team while its tournament is suspended.
+	 *
+	 * @param int $team_id   Team.
+	 * @param int $tenant_id Tenant.
+	 * @return WP_Error|null The refusal, or null.
+	 */
+	public static function refuse_if_suspended_team( int $team_id, int $tenant_id = 1 ): ?WP_Error {
+		global $wpdb;
+
+		$teams  = Schema::table( 'teams' );
+		$table  = Schema::table( 'tournaments' );
+		$status = $wpdb->get_var( $wpdb->prepare( "SELECT t.status FROM {$teams} tm JOIN {$table} t ON t.id = tm.tournament_id WHERE tm.id = %d AND tm.tenant_id = %d", $team_id, $tenant_id ) );
+		return self::SUSPENDED === $status ? self::suspended_error() : null;
+	}
+
+	/**
+	 * Refuses a change to a match while its tournament is suspended.
+	 *
+	 * @param int $match_id  Match.
+	 * @param int $tenant_id Tenant.
+	 * @return WP_Error|null The refusal, or null.
+	 */
+	public static function refuse_if_suspended_match( int $match_id, int $tenant_id = 1 ): ?WP_Error {
+		global $wpdb;
+
+		$matches = Schema::table( 'matches' );
+		$stages  = Schema::table( 'stages' );
+		$table   = Schema::table( 'tournaments' );
+		$status  = $wpdb->get_var( $wpdb->prepare( "SELECT t.status FROM {$matches} m JOIN {$stages} s ON s.id = m.stage_id JOIN {$table} t ON t.id = s.tournament_id WHERE m.id = %d AND m.tenant_id = %d", $match_id, $tenant_id ) );
+		return self::SUSPENDED === $status ? self::suspended_error() : null;
+	}
+
+	/**
+	 * The "tournament is suspended" error.
+	 */
+	private static function suspended_error(): WP_Error {
+		return new WP_Error( 'cgc_tournament_suspended', __( 'This tournament is suspended by the organisers, so nothing can be changed for now. Try again when it opens.', 'cgc' ) );
+	}
+
+	/**
+	 * Name of the option that keeps a suspended tournament's earlier status.
+	 *
+	 * @param int $id Tournament.
+	 */
+	private static function resume_option( int $id ): string {
+		return 'cgc_tournament_resume_' . $id;
+	}
+
+	/**
+	 * Changes the status only if it is still the one read.
+	 *
+	 * @param int    $id        Tournament.
+	 * @param string $from      Status it must have.
+	 * @param string $to        New status.
+	 * @param int    $tenant_id Tenant.
+	 */
+	private static function change_status( int $id, string $from, string $to, int $tenant_id ): bool {
+		global $wpdb;
+
+		return 1 === $wpdb->update(
+			Schema::table( 'tournaments' ),
+			array(
+				'status'     => $to,
+				'updated_at' => Clock::mysql(),
+			),
+			array(
+				'id'        => $id,
+				'tenant_id' => $tenant_id,
+				'status'    => $from,
+			)
+		);
 	}
 
 	/**

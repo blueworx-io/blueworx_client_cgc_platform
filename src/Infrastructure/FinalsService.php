@@ -405,6 +405,28 @@ final class FinalsService {
 	}
 
 	/**
+	 * Checks a change of Grand Final places without saving it.
+	 *
+	 * @param int $region_id Region.
+	 * @param int $places    1 to 16.
+	 * @param int $tenant_id Tenant.
+	 * @return array<string, mixed>|WP_Error The region row (id, name, grand_final_places), or why the change is refused.
+	 */
+	public static function check_places( int $region_id, int $places, int $tenant_id = 1 ): array|WP_Error {
+		global $wpdb;
+
+		if ( $places < 1 || $places > 16 ) {
+			return new WP_Error( 'cgc_bad_places', __( 'Choose between 1 and 16 Grand Final places.', 'cgc' ) );
+		}
+		$table  = Schema::table( 'regions' );
+		$region = $wpdb->get_row( $wpdb->prepare( "SELECT id, name, grand_final_places FROM {$table} WHERE id = %d AND tenant_id = %d", $region_id, $tenant_id ), ARRAY_A );
+		if ( ! is_array( $region ) ) {
+			return new WP_Error( 'cgc_no_region', __( 'That region does not exist.', 'cgc' ) );
+		}
+		return $region;
+	}
+
+	/**
 	 * Changes how many teams a region's Regional Final sends to the Grand Final.
 	 *
 	 * @param int $region_id Region.
@@ -417,14 +439,11 @@ final class FinalsService {
 		global $wpdb;
 
 		unset( $user_id ); // The audit log records the signed-in user itself.
-		if ( $places < 1 || $places > 16 ) {
-			return new WP_Error( 'cgc_bad_places', __( 'Choose between 1 and 16 Grand Final places.', 'cgc' ) );
+		$region = self::check_places( $region_id, $places, $tenant_id );
+		if ( is_wp_error( $region ) ) {
+			return $region;
 		}
-		$table  = Schema::table( 'regions' );
-		$region = $wpdb->get_row( $wpdb->prepare( "SELECT id, name, grand_final_places FROM {$table} WHERE id = %d AND tenant_id = %d", $region_id, $tenant_id ), ARRAY_A );
-		if ( ! is_array( $region ) ) {
-			return new WP_Error( 'cgc_no_region', __( 'That region does not exist.', 'cgc' ) );
-		}
+		$table = Schema::table( 'regions' );
 		return MatchTransaction::run(
 			$tenant_id,
 			static function () use ( $wpdb, $table, $region, $places, $region_id, $tenant_id ): bool|WP_Error {
@@ -1151,11 +1170,15 @@ final class FinalsService {
 				return $grand;
 			}
 			foreach ( $qualified as $team => $route ) {
+				$had  = null !== self::entry_of( (int) $grand['id'], $team, $tenant_id );
 				$made = self::add_entry( (int) $grand['id'], $team, $route, null, null, $tenant_id );
 				if ( is_wp_error( $made ) ) {
 					return $made;
 				}
 				TeamRepository::set_status( $team, 'qualified', $tenant_id );
+				if ( ! $had ) {
+					NotificationService::qualified( $team, (string) $grand['name'], $tenant_id );
+				}
 			}
 		}
 		$closed = $wpdb->update(
