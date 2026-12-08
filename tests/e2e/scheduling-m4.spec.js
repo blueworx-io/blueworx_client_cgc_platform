@@ -384,7 +384,7 @@ test( 'the organiser tosses a coin from the queue; the toss decides the winner (
 	await expect( S.admin.locator( '#cgc-coin-toss-mode' ) ).toHaveValue( 'winner' );
 	const row = S.admin.locator( '[data-cgc-queue] tr[data-match="' + S.m.m4 + '"]' );
 	await expect( row ).toContainText( 'toss a coin' );
-	await row.locator( 'form[data-decision="coin_toss"] button[type=submit]' ).click();
+	await row.locator( 'form[data-decision="coin_toss"] button[type=submit]', { hasText: 'Toss the coin' } ).click();
 	await expect( S.admin.locator( '.bw-notice--success' ) ).toContainText( 'Coin tossed' );
 
 	const m4 = await state( S.m.m4 );
@@ -411,6 +411,10 @@ test( 'coin_toss_mode date makes the toss decide the date instead of the winner'
 	await S.admin.locator( '[data-cgc-setting] button[type=submit]' ).click();
 	await expect( S.admin.locator( '.bw-notice--success' ) ).toContainText( 'Saved' );
 	expect( ( await probe( 'setting', { value: 'date' } ) ).now ).toBe( 'date' );
+
+	// A Committee ruling on timing (Seb) tosses nothing and always needs the date from the organiser.
+	expect( ( await probe( 'toss', { id: String( S.m.m7 ), toss_mode: 'ruling' } ) ).code ).toBe( 'cgc_ruling_date' );
+	expect( ( await state( S.m.m7 ) ).match.status ).toBe( 'awaiting_admin' );
 
 	// None of t10's dates is ahead any more, so the organiser has to say when to play.
 	const none = await probe( 'toss', { id: String( S.m.m7 ), roll: '1' } );

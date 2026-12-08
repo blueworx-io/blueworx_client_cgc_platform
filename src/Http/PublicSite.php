@@ -168,7 +168,7 @@ final class PublicSite {
 	private static function heading( array $attributes, string $fallback ): string {
 		$heading = isset( $attributes['heading'] ) && '' !== trim( (string) $attributes['heading'] ) ? (string) $attributes['heading'] : $fallback;
 		// The page's own title is the page's h1 (the theme prints it), so the block starts at h2.
-		$html    = '<h2 class="cgc-public__title">' . esc_html( $heading ) . '</h2>';
+		$html = '<h2 class="cgc-public__title">' . esc_html( $heading ) . '</h2>';
 		if ( ! empty( $attributes['intro'] ) ) {
 			$html .= '<p>' . esc_html( (string) $attributes['intro'] ) . '</p>';
 		}

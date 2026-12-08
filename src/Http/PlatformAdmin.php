@@ -335,6 +335,8 @@ final class PlatformAdmin {
 	 * Platform settings: the numbers Seb can change, and the four mode switches.
 	 */
 	public static function page_platform(): void {
+		global $wpdb;
+
 		self::check();
 		$tournament = TournamentRepository::default_id();
 		$all        = Settings::all();
@@ -348,11 +350,17 @@ final class PlatformAdmin {
 		echo '</div></div></section>';
 
 		echo '<section class="bw-card"><div class="bw-card__head"><div class="bw-card__titles"><p class="bw-card__eyebrow">' . esc_html__( 'Grand Final', 'cgc' ) . '</p><h2 class="bw-card__title">' . esc_html__( 'Qualifiers per region', 'cgc' ) . '</h2></div></div><div class="bw-card__body"><div class="bw-fields">';
-		foreach ( FinalsService::events( $tournament ) as $event ) {
-			if ( 'regional_final' !== (string) $event['kind'] || empty( $event['region_id'] ) ) {
-				continue;
-			}
-			echo '<div class="bw-field"><label class="bw-field__label" for="cgc-ps-p' . esc_attr( (string) $event['region_id'] ) . '">' . esc_html( (string) $event['region_name'] ) . '</label><input id="cgc-ps-p' . esc_attr( (string) $event['region_id'] ) . '" class="bw-input" type="number" name="places[' . esc_attr( (string) $event['region_id'] ) . ']" min="1" max="16" value="' . esc_attr( (string) FinalsService::places( $event ) ) . '"></div>';
+		// Every region that plays a Regional Final (UK and Europe), whether or not its event exists yet.
+		$table   = Schema::table( 'regions' );
+		$regions = $wpdb->get_results( $wpdb->prepare( "SELECT id, name FROM {$table} WHERE tournament_id = %d AND tenant_id = 1 AND kind IN ( 'uk_region', 'europe' ) ORDER BY id ASC", $tournament ), ARRAY_A );
+		foreach ( is_array( $regions ) ? $regions : array() as $region ) {
+			$places = FinalsService::places(
+				array(
+					'region_id'     => (int) $region['id'],
+					'tournament_id' => $tournament,
+				)
+			);
+			echo '<div class="bw-field"><label class="bw-field__label" for="cgc-ps-p' . esc_attr( (string) $region['id'] ) . '">' . esc_html( (string) $region['name'] ) . '</label><input id="cgc-ps-p' . esc_attr( (string) $region['id'] ) . '" class="bw-input" type="number" name="places[' . esc_attr( (string) $region['id'] ) . ']" min="1" max="16" value="' . esc_attr( (string) $places ) . '"></div>';
 		}
 		echo '</div></div></section>';
 

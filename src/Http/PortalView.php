@@ -197,8 +197,6 @@ final class PortalView {
 		echo '</p>';
 
 		self::invite_banner();
-		PortalNotifications::list( get_current_user_id() );
-
 		PortalScreens::render( $team, $player, $tournament_id );
 	}
 

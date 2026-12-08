@@ -1151,11 +1151,15 @@ final class FinalsService {
 				return $grand;
 			}
 			foreach ( $qualified as $team => $route ) {
+				$had  = null !== self::entry_of( (int) $grand['id'], $team, $tenant_id );
 				$made = self::add_entry( (int) $grand['id'], $team, $route, null, null, $tenant_id );
 				if ( is_wp_error( $made ) ) {
 					return $made;
 				}
 				TeamRepository::set_status( $team, 'qualified', $tenant_id );
+				if ( ! $had ) {
+					NotificationService::qualified( $team, (string) $grand['name'], $tenant_id );
+				}
 			}
 		}
 		$closed = $wpdb->update(

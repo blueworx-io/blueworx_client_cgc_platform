@@ -16,7 +16,6 @@ use CGC\Championship\Http\FinalsAdmin;
 use CGC\Championship\Http\MatchAdmin;
 use CGC\Championship\Http\Portal;
 use CGC\Championship\Http\PortalMatches;
-use CGC\Championship\Http\PortalScreens;
 use CGC\Championship\Http\PortalNotifications;
 use CGC\Championship\Http\ProgressionAdmin;
 use CGC\Championship\Http\PublicSite;
@@ -42,7 +41,6 @@ final class Plugin {
 		Installer::maybe_upgrade();
 		add_action( 'admin_notices', array( Installer::class, 'failure_notice' ) );
 		Portal::register();
-		PortalScreens::register();
 		PublicSite::register();
 		RoleSwitcher::register();
 		Admin::register();

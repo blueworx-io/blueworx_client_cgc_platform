@@ -141,7 +141,7 @@ test( 'the public leaderboards page lists the Regional Final and the Grand Final
 } );
 
 test( 'the admin screens of the control room and the Super Admin all open with live data', async () => {
-	for ( const slug of [ 'cgc-overview', 'cgc-registrations', 'cgc-payments', 'cgc-comms', 'cgc-venues', 'cgc-tournaments', 'cgc-users', 'cgc-billing', 'cgc-platform' ] ) {
+	for ( const slug of [ 'cgc-overview', 'cgc-registrations', 'cgc-payments', 'cgc-announcements', 'cgc-venues', 'cgc-tournaments', 'cgc-users', 'cgc-billing', 'cgc-platform' ] ) {
 		await adminPage( slug );
 		await expect( S.admin.locator( 'h1.bw-pagehead__h1' ) ).toBeVisible();
 	}
@@ -221,14 +221,21 @@ test( 'platform settings: the entry fee reaches the landing page, and a bad valu
 	await expect( visitor.locator( '[data-cgc-enter]' ) ).toHaveText( 'Enter your team — £150' );
 } );
 
-test( 'communications: an announcement is sent, audited and listed', async () => {
-	await adminPage( 'cgc-comms' );
-	await S.admin.selectOption( '#cgc-aud', 'all' );
-	await S.admin.fill( '#cgc-subj', 'Round one is open' );
-	await S.admin.fill( '#cgc-body', 'Please arrange your first match.' );
+test( 'communications on the control room opens the Announcements screen, which sends and lists', async () => {
+	await adminPage( 'cgc-overview' );
+	await S.admin.locator( '[data-cgc-shortcuts] a[data-cgc-shortcut="cgc-announcements"]' ).click();
+	await expect( S.admin ).toHaveURL( /page=cgc-announcements/ );
+	await noPhpProblems( S.admin );
+	await S.admin.fill( '#cgc-ann-subject', 'Round one is open' );
+	await S.admin.fill( '#cgc-ann-body', 'Please arrange your first match.' );
 	await S.admin.getByRole( 'button', { name: 'Send announcement' } ).click();
-	await expect( S.admin.locator( '.bw-notice--success' ) ).toContainText( 'Sent to' );
-	await expect( S.admin.locator( '[data-cgc-sent]' ) ).toContainText( 'Round one is open' );
+	await expect( S.admin.locator( '.bw-notice--success' ) ).toContainText( 'Announcement sent to' );
+	await expect( S.admin.locator( '[data-cgc-announcements]' ) ).toContainText( 'Round one is open' );
+	// The old M9 copy of this screen is gone.
+	const old = await S.admin.goto( '/wp-admin/admin.php?page=cgc-comms' );
+	expect( old.status() ).toBeGreaterThanOrEqual( 400 );
+	await adminPage( 'cgc-overview' );
+	await expect( S.admin.locator( '[data-cgc-shortcuts]' ) ).toContainText( 'Last sent: Round one is open' );
 } );
 
 test( 'venues: a date and capacity are saved', async () => {

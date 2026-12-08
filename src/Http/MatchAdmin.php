@@ -149,10 +149,13 @@ final class MatchAdmin {
 	public static function handle_coin_toss(): void {
 		self::guard( 'cgc_match_coin_toss', 'cgc_override_results' );
 		$play_on = self::post_text( 'play_on' );
-		$result  = DeadlineService::coin_toss( self::post_int( 'match_id' ), '', null, '' === $play_on ? '' : str_replace( 'T', ' ', $play_on ) . ':00', self::post_int( 'course_id' ) );
+		$mode    = 'ruling' === self::post_text( 'decision' ) ? 'ruling' : '';
+		$result  = DeadlineService::coin_toss( self::post_int( 'match_id' ), $mode, null, '' === $play_on ? '' : str_replace( 'T', ' ', $play_on ) . ':00', self::post_int( 'course_id' ) );
 		$text    = '';
 		if ( ! is_wp_error( $result ) ) {
-			if ( 'double_forfeit' === $result['mode'] ) {
+			if ( 'ruling' === $result['mode'] ) {
+				$text = __( 'Committee ruling saved: the match date is set and both teams are told.', 'cgc' );
+			} elseif ( 'double_forfeit' === $result['mode'] ) {
 				$text = __( 'No toss was needed: both teams have left, so the match is a double forfeit.', 'cgc' );
 			} elseif ( 'walkover' === $result['mode'] ) {
 				$text = sprintf(
@@ -220,7 +223,14 @@ final class MatchAdmin {
 	 */
 	private static function decision_form( int $match_id, string $code, int $event_id = 0 ): void {
 		$buttons = array(
-			'coin_toss'   => array( 'cgc_match_coin_toss', array( '' => __( 'Toss the coin', 'cgc' ) ), false ),
+			'coin_toss'   => array(
+				'cgc_match_coin_toss',
+				array(
+					''       => __( 'Toss the coin', 'cgc' ),
+					'ruling' => __( 'Committee ruling: play on this date', 'cgc' ),
+				),
+				false,
+			),
 			'late_cancel' => array(
 				'cgc_match_late_decide',
 				array(
@@ -246,7 +256,7 @@ final class MatchAdmin {
 		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" class="bw-toolbar" data-decision="' . esc_attr( $code ) . '"><input type="hidden" name="action" value="' . esc_attr( $action ) . '"><input type="hidden" name="match_id" value="' . esc_attr( (string) $match_id ) . '">';
 		wp_nonce_field( $action, '_cgc_nonce', false );
 		if ( 'coin_toss' === $code ) {
-			echo '<label class="screen-reader-text" for="cgc-play-on-' . esc_attr( (string) $match_id ) . '">' . esc_html__( 'Play on (only if no proposed date is still ahead)', 'cgc' ) . '</label><input type="datetime-local" class="bw-input bw-input--sm" id="cgc-play-on-' . esc_attr( (string) $match_id ) . '" name="play_on" title="' . esc_attr__( 'Play on (only used when the toss decides the date and no proposed date is still ahead)', 'cgc' ) . '"> ';
+			echo '<label class="screen-reader-text" for="cgc-play-on-' . esc_attr( (string) $match_id ) . '">' . esc_html__( 'Play on (for a Committee ruling, or a date toss with no proposed date still ahead)', 'cgc' ) . '</label><input type="datetime-local" class="bw-input bw-input--sm" id="cgc-play-on-' . esc_attr( (string) $match_id ) . '" name="play_on" title="' . esc_attr__( 'Play on: needed for a Committee ruling; for a toss only when it decides the date and no proposed date is still ahead', 'cgc' ) . '"> ';
 		}
 		if ( 'coin_toss' === $code ) {
 			// Only used when the toss decides the date. A course chosen here replaces the one the teams proposed.

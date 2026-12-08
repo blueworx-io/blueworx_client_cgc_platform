@@ -163,6 +163,9 @@ final class QualificationService {
 				}
 				$aside   = self::set_aside_ticket( $q['team_id'], (int) $event['id'], $tournament, $tenant_id );
 				$changed = ( ! $had || $aside ) || $changed;
+				if ( ! $had ) {
+					NotificationService::qualified( $q['team_id'], (string) $event['name'], $tenant_id );
+				}
 			}
 			$changed = self::withdraw_stale( $group_id, FinalsService::REGIONAL, $wanted, $tenant_id ) || $changed;
 		}
@@ -476,6 +479,7 @@ final class QualificationService {
 		TeamRepository::set_status( $winner, 'qualified', $tenant_id );
 		if ( ! $had ) {
 			AuditLogger::log( 'qualification.group_final', 'group', (int) $fixture['group_id'], __( 'Group Final winner sent to the Grand Final', 'cgc' ), null, array( 'team_id' => $winner ), $tenant_id );
+			NotificationService::qualified( $winner, (string) $grand['name'], $tenant_id );
 		}
 		return ! $had || $changed;
 	}

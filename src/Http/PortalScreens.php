@@ -11,9 +11,6 @@ declare(strict_types=1);
 
 namespace CGC\Championship\Http;
 
-// Table names come from Schema::table(), never from input.
-// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery
-
 use CGC\Championship\Clock;
 use CGC\Championship\Domain\Presentation\Display;
 use CGC\Championship\Infrastructure\BracketQueries;
@@ -21,7 +18,6 @@ use CGC\Championship\Infrastructure\ChatService;
 use CGC\Championship\Infrastructure\MatchRepository;
 use CGC\Championship\Infrastructure\NotificationService;
 use CGC\Championship\Infrastructure\RouteStatus;
-use CGC\Championship\Infrastructure\Schema;
 use CGC\Championship\Infrastructure\TeamRepository;
 use CGC\Championship\Infrastructure\TournamentRepository;
 
@@ -44,13 +40,6 @@ final class PortalScreens {
 	);
 
 	/**
-	 * Hooks the notification actions.
-	 */
-	public static function register(): void {
-		add_action( 'admin_post_cgc_notifications_read', array( self::class, 'handle_read' ) );
-	}
-
-	/**
 	 * The tab asked for in the address.
 	 */
 	public static function current_tab(): string {
@@ -67,7 +56,7 @@ final class PortalScreens {
 	 */
 	public static function render( ?array $team, array $player, int $tournament_id ): void {
 		$tab    = self::current_tab();
-		$unread = self::unread_count();
+		$unread = NotificationService::unread_count( get_current_user_id() );
 		$labels = array(
 			'home'     => __( 'Home', 'cgc' ),
 			'match'    => __( 'Next match', 'cgc' ),
@@ -93,6 +82,7 @@ final class PortalScreens {
 
 		if ( 'home' === $tab ) {
 			self::dashboard( $team, $player, $unread );
+			PortalNotifications::list( get_current_user_id() );
 			if ( null === $team ) {
 				PortalView::create_team_card( $tournament_id );
 			} else {
@@ -111,7 +101,7 @@ final class PortalScreens {
 			return;
 		}
 		if ( 'alerts' === $tab ) {
-			self::notifications_screen();
+			PortalNotifications::list( get_current_user_id(), 50 );
 			return;
 		}
 		if ( 'boards' === $tab ) {
@@ -283,52 +273,5 @@ final class PortalScreens {
 			echo '<li>' . FrontViews::avatar( $opponent ) . '<span><a href="' . esc_url( $url ) . '">' . esc_html( $opponent ) . '</a><br><span class="cgc-note">' . esc_html( is_array( $last ) ? mb_substr( (string) $last['author'] . ': ' . (string) $last['body'], 0, 120 ) : __( 'No messages yet', 'cgc' ) ) . '</span></span></li>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped in FrontViews::avatar().
 		}
 		echo '</ul></section>';
-	}
-
-	/**
-	 * The notifications list with a "mark all read" button.
-	 */
-	private static function notifications_screen(): void {
-		$rows = NotificationService::for_user( get_current_user_id(), 50 );
-		echo '<section class="cgc-card"><h2>' . esc_html__( 'Notifications', 'cgc' ) . '</h2>';
-		if ( array() === $rows ) {
-			echo '<p class="cgc-note" data-cgc-empty>' . esc_html__( 'Nothing yet. Match news and announcements appear here.', 'cgc' ) . '</p></section>';
-			return;
-		}
-		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="cgc_notifications_read">';
-		wp_nonce_field( 'cgc_notifications_read', '_cgc_nonce' );
-		echo '<button type="submit" class="cgc-btn cgc-btn--ghost">' . esc_html__( 'Mark all as read', 'cgc' ) . '</button></form>';
-		echo '<ul class="cgc-list cgc-list--unread" data-cgc-notifications>';
-		foreach ( $rows as $row ) {
-			$payload = json_decode( (string) $row['payload_json'], true );
-			$payload = is_array( $payload ) ? $payload : array();
-			echo '<li data-unread="' . ( empty( $row['read_at'] ) ? '1' : '0' ) . '"><span><strong>' . esc_html( (string) ( $payload['subject'] ?? $row['type'] ) ) . '</strong><br><span class="cgc-note">' . esc_html( (string) ( $payload['message'] ?? '' ) ) . '</span></span></li>';
-		}
-		echo '</ul></section>';
-	}
-
-	/**
-	 * Number of notifications the signed-in person has not read.
-	 */
-	public static function unread_count(): int {
-		global $wpdb;
-
-		$table = Schema::table( 'notifications' );
-		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE user_id = %d AND read_at IS NULL", get_current_user_id() ) );
-	}
-
-	/**
-	 * Marks the signed-in person's notifications as read.
-	 */
-	public static function handle_read(): void {
-		global $wpdb;
-
-		check_admin_referer( 'cgc_notifications_read', '_cgc_nonce' );
-		if ( ! is_user_logged_in() ) {
-			wp_die( esc_html__( 'Sign in first.', 'cgc' ), '', array( 'response' => 403 ) );
-		}
-		$wpdb->query( $wpdb->prepare( 'UPDATE ' . Schema::table( 'notifications' ) . ' SET read_at = %s, updated_at = %s WHERE user_id = %d AND read_at IS NULL', Clock::mysql(), Clock::mysql(), get_current_user_id() ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Table name from Schema, values prepared.
-		wp_safe_redirect( Portal::url( array( 'cgc_tab' => 'alerts' ) ) );
-		exit;
 	}
 }

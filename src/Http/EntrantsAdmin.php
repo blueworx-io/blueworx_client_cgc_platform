@@ -27,6 +27,7 @@ final class EntrantsAdmin {
 	public static function register(): void {
 		add_action( 'admin_post_cgc_entrant_region', array( self::class, 'handle_region' ) );
 		add_action( 'admin_post_cgc_reserve_approve', array( self::class, 'handle_reserve' ) );
+		add_action( 'admin_post_cgc_reserve_decline', array( self::class, 'handle_reserve_decline' ) );
 		add_action( 'admin_post_cgc_export_teams', array( self::class, 'handle_export' ) );
 	}
 
@@ -79,10 +80,10 @@ final class EntrantsAdmin {
 		$tournament = Admin::tournament_id();
 		$filters    = self::filters();
 		// Newest entrants first: the teams an organiser is looking for are usually the latest ones.
-		$teams      = array_reverse( self::filtered( TeamRepository::list_for_admin( $tournament ), $filters ) );
-		$regions    = array_flip( GroupService::region_ids( $tournament ) );
-		$window     = Display::page_window( count( $teams ), isset( $_GET['paged'] ) ? absint( $_GET['paged'] ) : 1, self::PER_PAGE ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only paging.
-		$keep       = array_filter(
+		$teams   = array_reverse( self::filtered( TeamRepository::list_for_admin( $tournament ), $filters ) );
+		$regions = array_flip( GroupService::region_ids( $tournament ) );
+		$window  = Display::page_window( count( $teams ), isset( $_GET['paged'] ) ? absint( $_GET['paged'] ) : 1, self::PER_PAGE ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only paging.
+		$keep    = array_filter(
 			array(
 				'page'       => Admin::SLUG,
 				'tournament' => (string) $tournament,
@@ -179,7 +180,11 @@ final class EntrantsAdmin {
 			echo '<tr data-reserve="' . esc_attr( (string) $row['member_id'] ) . '"><td>' . ControlRoom::avatar( (string) $row['display_name'] ) . ' ' . esc_html( (string) $row['display_name'] ) . '</td><td>' . esc_html( (string) $row['team_name'] ) . '</td><td class="bw-table__actions">'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped in avatar().
 			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="cgc_reserve_approve"><input type="hidden" name="member_id" value="' . esc_attr( (string) $row['member_id'] ) . '"><input type="hidden" name="tournament" value="' . esc_attr( (string) $tournament ) . '">';
 			wp_nonce_field( 'cgc_reserve_approve', '_cgc_nonce' );
-			echo '<button type="submit" class="bw-btn bw-btn--primary bw-btn--sm">' . esc_html__( 'Approve reserve', 'cgc' ) . '</button></form></td></tr>';
+			echo '<button type="submit" class="bw-btn bw-btn--primary bw-btn--sm">' . esc_html__( 'Approve reserve', 'cgc' ) . '</button></form>';
+			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" class="bw-toolbar"><input type="hidden" name="action" value="cgc_reserve_decline"><input type="hidden" name="member_id" value="' . esc_attr( (string) $row['member_id'] ) . '"><input type="hidden" name="tournament" value="' . esc_attr( (string) $tournament ) . '">';
+			wp_nonce_field( 'cgc_reserve_decline', '_cgc_nonce' );
+			echo '<label class="screen-reader-text" for="cgc-rsv-' . esc_attr( (string) $row['member_id'] ) . '">' . esc_html__( 'Reason', 'cgc' ) . '</label><input type="text" class="bw-input bw-input--sm" id="cgc-rsv-' . esc_attr( (string) $row['member_id'] ) . '" name="reason" placeholder="' . esc_attr__( 'Reason (shown to the captain)', 'cgc' ) . '" required maxlength="500"> ';
+			echo '<button type="submit" class="bw-btn bw-btn--secondary bw-btn--sm">' . esc_html__( 'Decline', 'cgc' ) . '</button></form></td></tr>';
 		}
 		echo '</tbody></table></div>';
 		if ( count( $pending ) > 50 ) {
@@ -220,7 +225,20 @@ final class EntrantsAdmin {
 			wp_die( esc_html__( 'You do not have permission to do that.', 'cgc' ), '', array( 'response' => 403 ) );
 		}
 		$done = TeamRepository::approve_reserve( isset( $_POST['member_id'] ) ? absint( $_POST['member_id'] ) : 0, get_current_user_id() );
-		Admin::back( Admin::SLUG, $done, __( 'Reserve approved.', 'cgc' ) );
+		Admin::back( Admin::SLUG, $done, __( 'Reserve approved. The captain has been told.', 'cgc' ) );
+	}
+
+	/**
+	 * Declines a reserve with a reason.
+	 */
+	public static function handle_reserve_decline(): void {
+		check_admin_referer( 'cgc_reserve_decline', '_cgc_nonce' );
+		if ( ! current_user_can( 'cgc_manage_tournament' ) ) {
+			wp_die( esc_html__( 'You do not have permission to do that.', 'cgc' ), '', array( 'response' => 403 ) );
+		}
+		$reason = isset( $_POST['reason'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['reason'] ) ) : '';
+		$done   = TeamRepository::decline_reserve( isset( $_POST['member_id'] ) ? absint( $_POST['member_id'] ) : 0, get_current_user_id(), $reason );
+		Admin::back( Admin::SLUG, $done, __( 'Reserve declined and taken off the team. The captain has been told why.', 'cgc' ) );
 	}
 
 	/**

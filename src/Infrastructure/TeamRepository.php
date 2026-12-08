@@ -402,6 +402,10 @@ final class TeamRepository {
 			PlayerRepository::update( $player_id, array( 'guardian_player_id' => $chosen ), $tenant_id );
 		}
 		self::recheck_approval( (int) $member['team_id'], $tenant_id );
+		// A reserve joining an entered team needs an organiser's approval (Entrants and teams): tell the organisers.
+		if ( Eligibility::ROLE_RESERVE === (string) $member['role'] && self::DRAFT !== (string) $team['status'] ) {
+			NotificationService::reserve_requested( (int) $member['team_id'], $player_id, $tenant_id );
+		}
 		return true;
 	}
 
@@ -894,6 +898,49 @@ final class TeamRepository {
 			),
 			$tenant_id
 		);
+		NotificationService::reserve_decided( (int) $member['team_id'], (int) $member['player_id'], true, '', $tenant_id );
+		return true;
+	}
+
+	/**
+	 * An organiser declines a reserve: the player leaves the team, the decision is audited and the captain is told why.
+	 *
+	 * @param int    $member_id Team member row of the reserve.
+	 * @param int    $user_id   Organiser.
+	 * @param string $reason    Why (required, shown to the captain).
+	 * @param int    $tenant_id Tenant.
+	 * @return true|WP_Error
+	 */
+	public static function decline_reserve( int $member_id, int $user_id, string $reason, int $tenant_id = 1 ): bool|WP_Error {
+		global $wpdb;
+
+		$reason = trim( $reason );
+		if ( '' === $reason ) {
+			return new WP_Error( 'cgc_reason_needed', __( 'Give a reason: the captain is told it.', 'cgc' ) );
+		}
+		$table  = Schema::table( 'team_members' );
+		$member = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d AND tenant_id = %d", $member_id, $tenant_id ), ARRAY_A );
+		if ( ! is_array( $member ) || Eligibility::ROLE_RESERVE !== (string) $member['role'] || self::ACCEPTED !== (string) $member['invite_status'] || null !== $member['left_at'] || null !== $member['reserve_approved_at'] ) {
+			return new WP_Error( 'cgc_not_reserve', __( 'That is not a reserve waiting for approval.', 'cgc' ) );
+		}
+		$removed = self::remove( $member_id, $tenant_id );
+		if ( is_wp_error( $removed ) ) {
+			return $removed;
+		}
+		AuditLogger::log(
+			'reserve.declined',
+			'team_member',
+			$member_id,
+			$reason,
+			null,
+			array(
+				'team_id'   => (int) $member['team_id'],
+				'player_id' => (int) $member['player_id'],
+				'by'        => $user_id,
+			),
+			$tenant_id
+		);
+		NotificationService::reserve_decided( (int) $member['team_id'], (int) $member['player_id'], false, $reason, $tenant_id );
 		return true;
 	}
 

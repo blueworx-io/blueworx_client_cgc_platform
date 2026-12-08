@@ -1,6 +1,6 @@
 <?php
 /**
- * Tournament Admin control room: Overview, Communications and Venues.
+ * Tournament Admin control room: Overview and Venues. Communications is the Announcements screen (AnnouncementsAdmin, M8).
  *
  * @package CGC\Championship
  */
@@ -15,30 +15,26 @@ namespace CGC\Championship\Http;
 use CGC\Championship\Clock;
 use CGC\Championship\Domain\Payment\Money;
 use CGC\Championship\Domain\Presentation\Display;
+use CGC\Championship\Infrastructure\AnnouncementService;
 use CGC\Championship\Infrastructure\AuditLogger;
 use CGC\Championship\Infrastructure\FunnelReport;
 use CGC\Championship\Infrastructure\GroupService;
 use CGC\Championship\Infrastructure\HandicapService;
-use CGC\Championship\Infrastructure\NotificationService;
 use CGC\Championship\Infrastructure\Schema;
 use WP_Error;
 
 /**
- * Three screens built from the shared admin design system. Every action posts to admin-post.php with a nonce and a capability check.
+ * Two screens built from the shared admin design system. Every action posts to admin-post.php with a nonce and a capability check.
  */
 final class ControlRoom {
 
 	public const OVERVIEW = 'cgc-overview';
-	public const COMMS    = 'cgc-comms';
 	public const VENUES   = 'cgc-venues';
-
-	private const OPTION = 'cgc_announcements';
 
 	/**
 	 * Hooks the form handlers.
 	 */
 	public static function register(): void {
-		add_action( 'admin_post_cgc_announce', array( self::class, 'handle_announce' ) );
 		add_action( 'admin_post_cgc_venue_save', array( self::class, 'handle_venue' ) );
 	}
 
@@ -49,7 +45,6 @@ final class ControlRoom {
 	 */
 	public static function add_menu( string $menu_slug ): void {
 		Admin::register_screen( (string) add_submenu_page( $menu_slug, __( 'Overview', 'cgc' ), __( 'Overview', 'cgc' ), 'cgc_manage_tournament', self::OVERVIEW, array( self::class, 'page_overview' ), 0 ) );
-		Admin::register_screen( (string) add_submenu_page( $menu_slug, __( 'Communications', 'cgc' ), __( 'Communications', 'cgc' ), 'cgc_send_announcements', self::COMMS, array( self::class, 'page_comms' ) ) );
 		Admin::register_screen( (string) add_submenu_page( $menu_slug, __( 'Venues', 'cgc' ), __( 'Venues', 'cgc' ), 'cgc_manage_tournament', self::VENUES, array( self::class, 'page_venues' ) ) );
 	}
 
@@ -146,6 +141,8 @@ final class ControlRoom {
 		}
 		echo '</div>';
 
+		self::shortcuts_card();
+
 		$groups = GroupService::all( $tournament );
 		$window = Display::page_window( count( $groups ), isset( $_GET['gpage'] ) ? absint( $_GET['gpage'] ) : 1, 20 ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only paging.
 		echo '<section class="bw-card bw-card--flush"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Round progress by group', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
@@ -168,6 +165,33 @@ final class ControlRoom {
 
 		self::activity_card();
 		Admin::close();
+	}
+
+	/**
+	 * Links to the screens an organiser works from. Communications is the Announcements screen.
+	 */
+	private static function shortcuts_card(): void {
+		$links  = array(
+			array( 'cgc_send_announcements', AnnouncementsAdmin::PAGE, __( 'Communications', 'cgc' ), __( 'Send an announcement and see who read it', 'cgc' ) ),
+			array( 'cgc_resolve_disputes', 'cgc-results', __( 'Results and disputes', 'cgc' ), __( 'Scorecards to rule on', 'cgc' ) ),
+			array( 'cgc_manage_tournament', 'cgc-matches', __( 'Matches', 'cgc' ), __( 'Deadlocks, late cancellations and suspended matches', 'cgc' ) ),
+			array( 'cgc_approve_handicaps', 'cgc-handicaps', __( 'Handicap queue', 'cgc' ), __( 'Handicaps waiting for a decision', 'cgc' ) ),
+			array( 'cgc_manage_tournament', Admin::SLUG, __( 'Entrants and teams', 'cgc' ), __( 'Regions, reserves and approvals', 'cgc' ) ),
+		);
+		$latest = AnnouncementService::recent( 1 );
+		echo '<section class="bw-card" data-cgc-shortcuts><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Control room', 'cgc' ) . '</h2></div></div><div class="bw-card__body"><ul class="bw-activity">';
+		foreach ( $links as $link ) {
+			if ( ! current_user_can( $link[0] ) ) {
+				continue;
+			}
+			$note = $link[3];
+			if ( AnnouncementsAdmin::PAGE === $link[1] && array() !== $latest ) {
+				/* translators: 1: subject, 2: people who read it, 3: people it went to. */
+				$note = sprintf( __( 'Last sent: %1$s (%2$d of %3$d read)', 'cgc' ), (string) $latest[0]['subject'], (int) $latest[0]['read_count'], (int) $latest[0]['recipient_count'] );
+			}
+			echo '<li class="bw-activity__item"><span class="bw-activity__body"><p class="bw-activity__text"><a href="' . esc_url( add_query_arg( 'page', $link[1], admin_url( 'admin.php' ) ) ) . '" data-cgc-shortcut="' . esc_attr( $link[1] ) . '">' . esc_html( $link[2] ) . '</a></p><p class="bw-activity__meta">' . esc_html( $note ) . '</p></span></li>';
+		}
+		echo '</ul></div></section>';
 	}
 
 	/**
@@ -204,156 +228,6 @@ final class ControlRoom {
 			echo '<div class="bw-summary__cell"><span class="bw-summary__label">' . esc_html( $label ) . '</span><span class="bw-summary__value" data-funnel="' . esc_attr( $key ) . '">' . esc_html( (string) $counts[ $key ] ) . '</span></div>';
 		}
 		echo '</div>';
-	}
-
-	/**
-	 * Audiences an announcement can go to: key => label.
-	 *
-	 * @param int $tournament Tournament.
-	 * @return array<string, string>
-	 */
-	public static function audiences( int $tournament ): array {
-		$out = array(
-			'all'        => __( 'Every team', 'cgc' ),
-			'unplayed72' => __( 'Teams with an unplayed match due in less than 72 hours', 'cgc' ),
-		);
-		foreach ( array_flip( GroupService::region_ids( $tournament ) ) as $id => $name ) {
-			/* translators: %s: region name. */
-			$out[ 'region:' . $id ] = sprintf( __( 'Region: %s', 'cgc' ), $name );
-		}
-		foreach ( GroupService::all( $tournament ) as $group ) {
-			/* translators: %s: group name. */
-			$out[ 'group:' . $group['id'] ] = sprintf( __( 'Group: %s', 'cgc' ), (string) $group['name'] );
-		}
-		return $out;
-	}
-
-	/**
-	 * Ids of the teams an audience covers (teams that are out, withdrawn or still drafts are left out).
-	 *
-	 * @param string $audience   Key from audiences().
-	 * @param int    $tournament Tournament.
-	 * @return list<int>
-	 */
-	public static function audience_teams( string $audience, int $tournament ): array {
-		global $wpdb;
-
-		$teams = Schema::table( 'teams' );
-		$where = "t.tournament_id = %d AND t.status IN ( 'paid', 'approved', 'active', 'qualified' )";
-		$args  = array( $tournament );
-		if ( str_starts_with( $audience, 'region:' ) ) {
-			$where .= ' AND t.region_id = %d';
-			$args[] = (int) substr( $audience, 7 );
-		} elseif ( str_starts_with( $audience, 'group:' ) ) {
-			$where .= ' AND t.group_id = %d';
-			$args[] = (int) substr( $audience, 6 );
-		} elseif ( 'unplayed72' === $audience ) {
-			$matches = Schema::table( 'matches' );
-			$where  .= " AND EXISTS ( SELECT 1 FROM {$matches} m WHERE ( m.team_a_id = t.id OR m.team_b_id = t.id ) AND m.status IN ( 'open', 'proposing', 'agreed', 'suspended' ) AND m.deadline_at IS NOT NULL AND m.deadline_at <= %s )";
-			$args[]  = Clock::now()->modify( '+72 hours' )->format( 'Y-m-d H:i:s' );
-		}
-		$ids = $wpdb->get_col( $wpdb->prepare( "SELECT t.id FROM {$teams} t WHERE {$where} ORDER BY t.id ASC", $args ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- $where holds only fixed fragments and placeholders.
-		return array_map( 'intval', is_array( $ids ) ? $ids : array() );
-	}
-
-	/**
-	 * Communications: write an announcement and see who read earlier ones.
-	 */
-	public static function page_comms(): void {
-		global $wpdb;
-
-		self::check( 'cgc_send_announcements' );
-		$tournament = Admin::tournament_id();
-		Admin::open( __( 'Communications', 'cgc' ), __( 'Send an announcement to a group of teams. It lands in each player\'s notifications and, as an email, in the outbox while demo mode is on.', 'cgc' ) );
-		echo '<section class="bw-card"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'New announcement', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
-		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" class="bw-fields"><input type="hidden" name="action" value="cgc_announce"><input type="hidden" name="tournament" value="' . esc_attr( (string) $tournament ) . '">';
-		wp_nonce_field( 'cgc_announce', '_cgc_nonce' );
-		echo '<div class="bw-field"><label class="bw-field__label" for="cgc-aud">' . esc_html__( 'Send to', 'cgc' ) . '</label><span class="bw-select"><select id="cgc-aud" class="bw-select__el" name="audience">';
-		foreach ( self::audiences( $tournament ) as $key => $label ) {
-			echo '<option value="' . esc_attr( $key ) . '">' . esc_html( $label ) . '</option>';
-		}
-		echo '</select></span></div>';
-		echo '<div class="bw-field"><label class="bw-switch bw-switch--bare"><input type="checkbox" name="captains_only" value="1"> <span class="bw-switch__label">' . esc_html__( 'Captains only', 'cgc' ) . '</span></label></div>';
-		echo '<div class="bw-field"><label class="bw-field__label" for="cgc-subj">' . esc_html__( 'Subject', 'cgc' ) . '</label><input id="cgc-subj" class="bw-input" type="text" name="subject" maxlength="120" required></div>';
-		echo '<div class="bw-field bw-field--wide"><label class="bw-field__label" for="cgc-body">' . esc_html__( 'Message', 'cgc' ) . '</label><textarea id="cgc-body" class="bw-textarea" name="message" rows="5" maxlength="2000" required></textarea></div>';
-		echo '<div class="bw-field"><button type="submit" class="bw-btn bw-btn--primary">' . esc_html__( 'Send announcement', 'cgc' ) . '</button></div></form></div></section>';
-
-		$sent   = get_option( self::OPTION, array() );
-		$sent   = is_array( $sent ) ? $sent : array();
-		$window = Display::page_window( count( $sent ), isset( $_GET['paged'] ) ? absint( $_GET['paged'] ) : 1, 10 ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only paging.
-		echo '<section class="bw-card bw-card--flush"><div class="bw-card__head"><div class="bw-card__titles"><h2 class="bw-card__title">' . esc_html__( 'Sent', 'cgc' ) . '</h2></div></div><div class="bw-card__body">';
-		if ( array() === $sent ) {
-			Admin::empty_state( __( 'Nothing sent yet', 'cgc' ), __( 'Announcements you send appear here with how many people have read them.', 'cgc' ) );
-		} else {
-			$notes = Schema::table( 'notifications' );
-			echo '<div class="bw-tablescroll"><table class="bw-table" data-cgc-sent><thead><tr><th>' . esc_html__( 'Subject', 'cgc' ) . '</th><th>' . esc_html__( 'Sent to', 'cgc' ) . '</th><th>' . esc_html__( 'Sent', 'cgc' ) . '</th><th>' . esc_html__( 'Read', 'cgc' ) . '</th></tr></thead><tbody>';
-			foreach ( array_slice( $sent, $window['offset'], $window['per_page'] ) as $item ) {
-				$id   = (int) $item['id'];
-				$read = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$notes} WHERE type = 'announcement' AND read_at IS NOT NULL AND ( payload_json LIKE %s OR payload_json LIKE %s )", '%"announcement_id":' . $id . ',%', '%"announcement_id":' . $id . '}%' ) );
-				echo '<tr><td><span class="bw-table__primary">' . esc_html( (string) $item['subject'] ) . '</span></td><td>' . esc_html( (string) $item['audience'] ) . '</td><td>' . esc_html( Admin::date( (string) $item['at'] ) ) . '</td><td class="bw-table__num">' . esc_html( $read . ' / ' . (int) $item['people'] ) . '</td></tr>';
-			}
-			echo '</tbody></table></div>';
-			self::pager( $window, array( 'page' => self::COMMS ) );
-		}
-		echo '</div></section>';
-		Admin::close();
-	}
-
-	/**
-	 * Sends an announcement.
-	 */
-	public static function handle_announce(): void {
-		check_admin_referer( 'cgc_announce', '_cgc_nonce' );
-		self::check( 'cgc_send_announcements' );
-		$tournament = isset( $_POST['tournament'] ) ? absint( $_POST['tournament'] ) : 0;
-		$audience   = isset( $_POST['audience'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['audience'] ) ) : '';
-		$subject    = isset( $_POST['subject'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['subject'] ) ) : '';
-		$message    = isset( $_POST['message'] ) ? sanitize_textarea_field( wp_unslash( (string) $_POST['message'] ) ) : '';
-		$captains   = ! empty( $_POST['captains_only'] );
-		$audiences  = self::audiences( $tournament );
-		if ( '' === $subject || '' === $message || ! isset( $audiences[ $audience ] ) ) {
-			Admin::back( self::COMMS, new WP_Error( 'cgc_announce', __( 'Choose who to send to, and write a subject and a message.', 'cgc' ) ), '' );
-		}
-		$teams = self::audience_teams( $audience, $tournament );
-		$sent  = get_option( self::OPTION, array() );
-		$sent  = is_array( $sent ) ? $sent : array();
-		$id    = 1;
-		foreach ( $sent as $item ) {
-			$id = max( $id, 1 + (int) $item['id'] );
-		}
-		$total = 0;
-		foreach ( $teams as $team_id ) {
-			foreach ( NotificationService::recipients( $team_id ) as $person ) {
-				$total += ! $captains || $person['captain'] ? 1 : 0;
-			}
-			NotificationService::team( $team_id, 'announcement', $subject, $message, 0, array( 'announcement_id' => $id ), 1, $captains );
-		}
-		NotificationService::flush();
-		array_unshift(
-			$sent,
-			array(
-				'id'       => $id,
-				'subject'  => $subject,
-				'audience' => $audiences[ $audience ] . ( $captains ? ' (' . __( 'captains only', 'cgc' ) . ')' : '' ),
-				'at'       => Clock::mysql(),
-				'people'   => $total,
-			)
-		);
-		update_option( self::OPTION, array_slice( $sent, 0, 200 ), false );
-		AuditLogger::log(
-			'announcement.sent',
-			'announcement',
-			$id,
-			$subject,
-			null,
-			array(
-				'audience' => $audience,
-				'teams'    => count( $teams ),
-				'people'   => $total,
-			)
-		);
-		/* translators: 1: number of people, 2: number of teams. */
-		Admin::back( self::COMMS, true, sprintf( __( 'Sent to %1$d people on %2$d teams.', 'cgc' ), $total, count( $teams ) ) );
 	}
 
 	/**

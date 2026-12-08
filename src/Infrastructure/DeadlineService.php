@@ -123,10 +123,12 @@ final class DeadlineService {
 
 	/**
 	 * The organiser tosses the coin for a match that both teams engaged in. The setting coin_toss_mode says
-	 * whether the toss decides the winner (Rule 5.7) or the date (the FAQ).
+	 * whether the toss decides the winner (Rule 5.7) or the date (the FAQ). Seb's answer: for a deadlocked match the
+	 * organiser chooses a coin toss for the winner or a Committee ruling on timing; "ruling" is that ruling: no coin,
+	 * the match is set for the date (play_on, required) and course the organiser gives.
 	 *
 	 * @param int      $match_id  Match.
-	 * @param string   $mode      winner or date. Empty uses the setting.
+	 * @param string   $mode      winner, date or ruling. Empty uses the setting.
 	 * @param int|null $roll      0 for team A, 1 for team B. Null (always, from a screen) tosses with random_int().
 	 * @param string   $play_on   Date mode: when to play (UTC, Y-m-d H:i:s) if none of the winning team's dates is still ahead.
 	 * @param int      $course_id Date mode: the course, when the teams have not chosen one.
@@ -178,12 +180,18 @@ final class DeadlineService {
 				if ( null !== self::unresolved_late_cancel( $fixture, $tenant_id ) ) {
 					return new WP_Error( 'cgc_decide_cancellation_first', __( 'A late cancellation on this match has not been decided. Decide it first: the cancelling team may have to forfeit.', 'cgc' ) );
 				}
-				if ( ! in_array( $mode, array( 'winner', 'date' ), true ) ) {
+				$ruling = 'ruling' === $mode && ! $via_suspension;
+				if ( ! $ruling && ! in_array( $mode, array( 'winner', 'date' ), true ) ) {
 					$mode = 'date' === Settings::get( 'coin_toss_mode', 'winner' ) ? 'date' : 'winner';
 				}
-				$roll   = null === $roll ? random_int( 0, 1 ) : ( 0 === $roll ? 0 : 1 );
-				$winner = 0 === $roll ? (int) $fixture['team_a_id'] : (int) $fixture['team_b_id'];
-				MatchRepository::add_event( $match_id, 'coin_toss', $winner, get_current_user_id(), array( 'mode' => $mode ), $tenant_id );
+				if ( $ruling ) {
+					$winner = 0;
+					MatchRepository::add_event( $match_id, 'committee_ruling', 0, get_current_user_id(), array( 'play_on' => $play_on ), $tenant_id );
+				} else {
+					$roll   = null === $roll ? random_int( 0, 1 ) : ( 0 === $roll ? 0 : 1 );
+					$winner = 0 === $roll ? (int) $fixture['team_a_id'] : (int) $fixture['team_b_id'];
+					MatchRepository::add_event( $match_id, 'coin_toss', $winner, get_current_user_id(), array( 'mode' => $mode ), $tenant_id );
+				}
 
 				if ( 'winner' === $mode ) {
 					$done = MatchAdvancer::finish( $fixture, $winner, 'coin_toss', 'Organiser coin toss decided the winner: ' . MatchRepository::team_name( $winner ) . '.', $tenant_id );
@@ -195,7 +203,7 @@ final class DeadlineService {
 
 				// Date mode: the toss picks whose proposed date is played. The deadline moves to the end of that day.
 				$slot = null;
-				foreach ( array_reverse( ProposalService::history( $match_id, $tenant_id ) ) as $proposal ) {
+				foreach ( $ruling ? array() : array_reverse( ProposalService::history( $match_id, $tenant_id ) ) as $proposal ) {
 					if ( (int) $proposal['team_id'] !== $winner ) {
 						continue;
 					}
@@ -210,7 +218,9 @@ final class DeadlineService {
 				if ( null === $slot ) {
 					$slot = '' === $play_on ? null : MatchRepository::time( $play_on );
 					if ( null === $slot || $slot <= Clock::now() ) {
-						return new WP_Error( 'cgc_no_date_left', __( 'None of the winning team\'s dates is still ahead. Enter the date the match will be played on (in the future), or toss for the winner instead.', 'cgc' ) );
+						return $ruling
+							? new WP_Error( 'cgc_ruling_date', __( 'A Committee ruling needs the date and time the match will be played on, in the future.', 'cgc' ) )
+							: new WP_Error( 'cgc_no_date_left', __( 'None of the winning team\'s dates is still ahead. Enter the date the match will be played on (in the future), or toss for the winner instead.', 'cgc' ) );
 					}
 				}
 				// The organiser's choice first, then the teams' (newest proposal first), then the match's own; a course that was deleted is skipped.
@@ -241,10 +251,10 @@ final class DeadlineService {
 					)
 				);
 				$logged = false === $ok ? false : AuditLogger::log(
-					'match.coin_toss',
+					$ruling ? 'match.committee_ruling' : 'match.coin_toss',
 					'match',
 					$match_id,
-					'Organiser coin toss decided the date: ' . MatchRepository::team_name( $winner ) . ' won, so its date is played.',
+					$ruling ? 'Committee ruling on timing: the match is set for ' . $slot->format( 'j M Y H:i' ) . ' UTC.' : 'Organiser coin toss decided the date: ' . MatchRepository::team_name( $winner ) . ' won, so its date is played.',
 					array(
 						'status'      => (string) $fixture['status'],
 						'deadline_at' => (string) $fixture['deadline_at'],
@@ -263,10 +273,10 @@ final class DeadlineService {
 					NotificationService::team(
 						$team,
 						'match.coin_toss',
-						__( 'The coin toss has set your match date', 'cgc' ),
+						$ruling ? __( 'The Committee has set your match date', 'cgc' ) : __( 'The coin toss has set your match date', 'cgc' ),
 						sprintf(
 							/* translators: 1: match code, 2: date and time (UTC). */
-							__( 'The organiser tossed a coin for match %1$s. It will be played on %2$s UTC.', 'cgc' ),
+							$ruling ? __( 'The Committee ruled on the timing of match %1$s. It will be played on %2$s UTC.', 'cgc' ) : __( 'The organiser tossed a coin for match %1$s. It will be played on %2$s UTC.', 'cgc' ),
 							(string) $fixture['code'],
 							$slot->format( 'j M Y H:i' )
 						),
