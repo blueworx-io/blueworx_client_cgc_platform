@@ -153,7 +153,15 @@ final class EntrantsAdmin {
 			echo '<option value="' . esc_attr( (string) $id ) . '"' . selected( $id, (int) $team['region_id'], false ) . '>' . esc_html( $name ) . '</option>';
 		}
 		echo '</select></span> <button type="submit" class="bw-btn bw-btn--secondary bw-btn--sm">' . esc_html__( 'Save', 'cgc' ) . '</button></form></td><td>';
-		echo null === $team['payment_status'] ? esc_html__( 'None', 'cgc' ) : '<span class="bw-badge ' . ( 'paid' === $team['payment_status'] ? 'bw-badge--success' : 'bw-badge--neutral' ) . '">' . esc_html( ucfirst( (string) $team['payment_status'] ) ) . '</span>';
+		// The same badge as the Payments screen, so a demo payment reads "Paid (demo)" here too.
+		echo null === $team['payment_status'] ? esc_html__( 'None', 'cgc' ) : wp_kses_post(
+			Admin::payment_badge(
+				array(
+					'status'   => $team['payment_status'],
+					'provider' => 'mock',
+				)
+			)
+		);
 		/* translators: %d: number of verified players out of 2. */
 		echo '</td><td>' . esc_html( sprintf( __( '%d of 2 verified', 'cgc' ), (int) $team['verified_core'] ) ) . '</td><td>' . esc_html( ucfirst( (string) $team['status'] ) ) . '</td><td>' . esc_html( $route['label'] ) . '</td><td class="bw-table__actions">';
 		if ( TeamRepository::PAID === $team['status'] && (int) $team['verified_core'] >= 2 ) {

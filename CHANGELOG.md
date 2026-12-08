@@ -1,10 +1,10 @@
 # Changelog
 
-## 0.11.2
+## 0.11.3
 
 - M9 Player, admin and public screens, on top of M8. Every screen of the prototype now has a working page with live data, in deep green and cream with condensed uppercase headings and initial circles.
 - Players: a tabbed, phone-first portal with a dashboard (next match with a deadline countdown, team, matches, route status), Next match, Your team, Main draw, 2nd Chance, Leaderboards, Messages, Notifications and Profile.
-- Tournament admins: a new Overview control room (numbers, progress per group, latest activity, and links to Communications, Results, Matches, the Handicap queue and Entrants). Entrants and teams replaces Registrations, with search, filters, CSV export, a region picker per team, and reserve players to approve or decline with a reason (the captain is told either way). New Venues screen (date and capacity). The registration funnel is shown on Payments too.
+- Tournament admins: a new Overview control room (numbers, progress per group, latest activity, and links to Communications, Results, Matches, the Handicap queue and Entrants). Entrants and teams replaces Registrations, with search, filters, CSV export, a region picker per team, and reserve players to approve or decline with a reason (the captain is told either way). New Venues screen (date and capacity). The registration funnel is shown on Payments too, and a demo payment reads "Paid (demo)" on Entrants as it does on Payments.
 - Communications is the M8 Announcements screen; the separate copy built early in M9 is gone.
 - A deadlocked match can now be settled by a coin toss for the winner or by a Committee ruling on timing (the organiser sets the date and course).
 - Super Admin: Tournaments (create, suspend, reopen), Admins and users, Billing (a mock), and Platform settings: entry fee (default £150), pro handicap (default +2), 2nd Chance penalty, Grand Final places for every region, and the Payments, Handicap, Email and Wedge mode switches.
@@ -12,7 +12,7 @@
 - Demo mode only: a bar at the bottom of every page signs in as the demo Super Admin, Tournament Admin or Player, or back to the public view.
 - Teams are now told when they qualify and when they get a Golden Ticket, and organisers when a reserve joins an entered team.
 - Long lists page at full scale: entrants, payments, the handicap queue, matches, overrides, announcements and their read receipts, venues, users and tournaments.
-- New column team_members.reserve_approved_at (CGC_DB_VERSION 14). Plugin version 0.11.2, on top of M8 (0.10.1).
+- New column team_members.reserve_approved_at (CGC_DB_VERSION 14). Plugin version 0.11.3, on top of M8 (0.10.1).
 
 ## 0.10.1
 

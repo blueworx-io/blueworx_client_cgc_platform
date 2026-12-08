@@ -456,7 +456,7 @@ final class Admin {
 	 *
 	 * @param array<string, mixed> $payment Payment row.
 	 */
-	private static function payment_badge( array $payment ): string {
+	public static function payment_badge( array $payment ): string {
 		$classes = array(
 			'paid'     => 'bw-badge bw-badge--success',
 			'pending'  => 'bw-badge bw-badge--warning',
