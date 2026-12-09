@@ -2,7 +2,29 @@
 
 For the production dev team. Updated at the end of every milestone. Spec: `docs/BUILD_BRIEF.md`.
 
-Current state: **M9 Player, admin and public screens, v0.11.x** (see "Screens by role (M9)"; checked on 0.11.3 with PHPUnit, the version tests, PHPCS, PHPStan and the whole Playwright suite, 156 tests, on the Foundation test site under Windows) on top of **M8 Notifications and announcements, v0.10.1** on top of **M7 Finals and Golden Ticket, v0.9.1** and **Rework to Seb's answers (M1, M2, M3, M5), v0.8.x** on top of M6 Bracket progression and overrides (0.7.5: no code change, a release to check the site updates itself; 0.7.4: M6 review fixes, see "Override" and "Auto-advance winners" below). Checked: PHPUnit (`tests/Unit/ProgressionRulesTest.php`: late-entry packing, the home rule and the override methods, plus a settings test) and Playwright (`tests/e2e/progression-m6.spec.js`, see "Bracket progression and overrides (M6)").
+Current state: **M10 Demo console, time travel and handover, v0.12.x** on top of M9 (player, admin and public screens), M8 (notifications), M7 (finals and Golden Tickets), the rework to Seb's answers, M6 (bracket progression) and M0 to M5. Every milestone is built; this file is the handover. Checked on 0.12.0 with PHPUnit, the version tests, PHPCS, PHPStan and the Playwright suite on the Foundation test site (SQLite) under Windows. MySQL/MariaDB has not been run: see "Known shortcuts and limits".
+
+## Quick start (about 15 minutes, nothing else needed)
+
+You need PHP 8.1 or newer, Composer, Node 20 or newer, and a WordPress 6.5+ site. The easiest site is the Foundation test site, which needs no database server.
+
+1. **Install.** In the repo: `composer install`, then `npm install` (the browser tests need it).
+2. **Start a site.** `node ../bluegroup_core_foundation/scripts/wp-test-env.mjs up --plugin . --port 8891` (sign in at `http://127.0.0.1:8891/wp-admin` with `admin` / `admin`). On any other WordPress, put the folder in `wp-content/plugins/cgc-championship` and activate it.
+3. **Turn demo mode on.** Either add `define( 'CGC_DEMO_MODE', true );` to `wp-config.php`, or use the switch on CGC > Settings. The switch only counts on a local or development site (`WP_ENVIRONMENT_TYPE` of `local` or `development`, or `CGC_DEMO_ALLOWED` true), so a demo database restored onto the live site stays in normal mode. The test site is already in demo mode.
+4. **Make the season and play it.** With WP-CLI:
+
+   ```
+   wp cgc seed --season=2027 --seed=42
+   wp cgc simulate --to=2027-07-01
+   wp cgc snapshot save before-round-4
+   ```
+
+   Without WP-CLI (for example on the Windows test site) use the runner in the repo: `php tests/integration/demo-run.php <path-to-wordpress> seed:42 sim:2027-07-01 report`.
+5. **Or use the browser.** CGC > Demo console: Seed the season, then press a preset (Draw published, Main R1 mid-way, and so on) or move the date slider. CGC > Demo console > "Sign in as Jordan" shows the player's view. The demo role switcher (bottom of every screen in demo mode) swaps between Super Admin, Tournament Admin and Player.
+6. **Start again.** `wp cgc reset --yes` (or the Reset button) removes every demo row and the demo users, so no demo data is left.
+7. **Run the tests.** `vendor/bin/phpunit`, `npm run test:version`, then with the test site up `PLAYWRIGHT_BASE_URL=http://127.0.0.1:8891 npx playwright test --workers=1`, then `node ../bluegroup_core_foundation/scripts/wp-test-env.mjs down --port 8891`. Coding standards: `vendor/bin/phpcs`; static analysis: `vendor/bin/phpstan analyse`.
+
+The 20-minute walkthrough for Seb is `docs/DEMO_WALKTHROUGH.md`. How the demo commands work is under "Demo console, commands and time travel (M10)" below.
 
 ## What is real vs mocked
 
@@ -22,6 +44,8 @@ Current state: **M9 Player, admin and public screens, v0.11.x** (see "Screens by
 | Wedge scoring link: signed webhook route, idempotent events, recompute and dispute on a mismatch | Real route (M5). The sender is mocked: the "Simulate Wedge result" button (demo mode) signs a payload and sends it to that same route. Wedge itself, the setup pull route and identity linking are not built |
 | Qualification engine, Regional Finals (four-ball Stableford leaderboard, 2nd Chance penalty, tie-break, places per region), Rest of World Group Final, three-round Grand Final leaderboard, Golden Ticket draw, respond-by, expiry and reassigning | Real (M7). Scores are entered by an organiser; the captain's answer to a ticket is recorded by an organiser (no portal screen yet) |
 | Auto-advance, first-played-match drop to 2nd Chance, the three bye policies with overflow detection, home team by finish time, the override drawer with re-cascade, disqualification as forfeits, the "Auto-advance winners" setting | Real (M6) |
+| Personal data exporter and eraser (Tools > Export / Erase Personal Data) | Real (M10). Erase anonymises; brackets still render |
+| Demo seed, simulator (bots), snapshots, time travel, demo console, hero team script | Demo only (M10). Fenced off in `src/Demo` and `src/Cli`, and only active in demo mode. Strip them out for production (see "Taking the demo code out") |
 
 ## Mocks and the interface a real version must implement
 
@@ -235,9 +259,20 @@ Choices made where the brief was silent (easy to change in `HandicapEngine`; con
 
 ## Data model
 
-All tables are `{prefix}cgc_*`, and each has `id`, `tenant_id`, `created_at`, `updated_at`, `is_demo`. The full list and key columns are in BUILD_BRIEF section 5; the code is `src/Infrastructure/Schema.php`.
+All tables are `{prefix}cgc_*`, and each has `id`, `tenant_id` (default 1), `created_at`, `updated_at` and `is_demo`. Columns and indexes are in `src/Infrastructure/Schema.php` (the single source; `dbDelta` builds them) and BUILD_BRIEF section 5. There are no foreign keys: the services keep integrity.
 
-Main relationships: tournament → stages → groups → rounds/matches; teams belong to a tournament and a group; team_members link players to teams; matches → match_lineups, match_proposals, match_results, disputes; payments → team; golden_ticket_draws → golden_tickets → team.
+| Area | Tables | How they relate |
+|---|---|---|
+| Organiser | `tenants`, `tournaments`, `stages`, `regions`, `locations`, `venues`, `courses`, `tees`, `tee_holes` | A tenant owns tournaments. A tournament has four stages (group knockout, Regional Final, Group Final, Grand Final), regions (UK regions, Europe, Rest of World), locations (country and city, each placed in a region by an organiser) and venues (a course on a date for a stage and region). A course has tees, a tee has 18 holes. |
+| People | `players`, `handicap_verifications`, `teams`, `team_members`, `payments`, `magic_tokens` | A player belongs to a WordPress user. A team has a captain player and members (captain, player2, reserve); `team_members.active_player_id` is NULL once a member leaves, so one active team per player per tournament is a unique key. A payment belongs to a team. A handicap check belongs to a player. |
+| Brackets | `groups`, `rounds`, `matches`, `match_lineups`, `match_proposals`, `match_events`, `match_results`, `disputes`, `webhook_events` | A group (about 64 teams) belongs to a stage and region and holds teams. Its draw makes `matches` for the Main, 2nd Chance and `final` (Group Final) brackets, linked by `next_match_id` and `loser_next_match_id`; `rounds` hold each round's opening and closing time. A match has a lineup snapshot per player, date proposals, a history of events, results (typed or from Wedge) and disputes. `webhook_events` keeps each Wedge delivery once, by event id. |
+| Finals | `golden_ticket_draws`, `golden_tickets`, `final_events`, `final_rounds`, `final_entries`, `final_scores` | A Regional Final, and the Grand Final, is a `final_event` with rounds; teams enter by route (main, second_chance, golden_ticket, group_final), and scores are per round and team. A Golden Ticket draw has tickets that point to a team and a Regional Final. |
+| Messages | `threads`, `thread_participants`, `messages`, `announcements`, `notifications`, `email_log` | One chat thread per match; announcements fan out to notifications (read receipts); every email is kept in `email_log` in demo mode. |
+| Audit | `audit_log` | One immutable row per draw publish, swap, group move, override, decision, refund, coin toss, Golden Ticket draw, erase and disqualification, with before and after. |
+
+Main relationships in one line: tournament → stages → groups → matches; team → group; team_members link players to teams; matches → lineups, proposals, results, disputes; payments → team; golden_ticket_draws → golden_tickets → team; final_events → final_rounds, final_entries, final_scores.
+
+Demo rows: every row the seed or the bots write has `is_demo = 1`, which is how `wp cgc reset` finds them. Rows of the championship template (tournament, stages, regions, locations, venues and their courses) are made again after a reset and are not marked demo.
 
 ## Layout
 
@@ -252,11 +287,106 @@ Domain code takes "now" only from `CGC\Championship\Clock::now()`. Never call `t
 - Coding standards: `vendor/bin/phpcs`. Static analysis: `vendor/bin/phpstan analyse`.
 - Activation check on a real WordPress: `php tests/integration/activation-check.php <path-to-wordpress>`.
 - Turn on the pre-commit version check once per clone: `npm run hooks`. It blocks a commit if the plugin `Version:` header is unchanged from HEAD, or if the header, `CGC_VERSION` and `package.json` disagree. In CI use `node scripts/check-version.mjs --base origin/main`.
-- Demo commands (`wp cgc seed`, `simulate`, `golden-tickets draw`, `reset`): not built yet (M10).
+- Demo commands: `wp cgc seed|simulate|time|golden-tickets|snapshot|reset`, or `php tests/integration/demo-run.php` without WP-CLI. See "Demo console, commands and time travel (M10)".
 
 ## Versioning
 
 Bump `Version:` in `cgc-championship.php`, `CGC_VERSION` and `package.json` together. Change `CGC_DB_VERSION` when the schema changes, or when existing sites need a data step on upgrade (version 8: the championship template; version 9: the `match_events` table and the chat moderation columns).
+
+## Demo console, commands and time travel (M10)
+
+All demo-only code is in `src/Demo` (seed, simulator, snapshots, reset, presets, the console screen) and `src/Cli` (the WP-CLI commands). Nothing in `src/Domain` or the services knows about it, except three small hooks: `Clock` (the demo clock), the filter `cgc_schedule_jobs` in `MatchJobs::schedule_once()` (the simulator turns it off, see below) and `WedgeSimulator`, which the "Simulate Wedge result" button and the simulator share. Every command and button refuses to run unless demo mode is on.
+
+### Commands
+
+| Command | What it does |
+|---|---|
+| `wp cgc seed --season=2027 --seed=42 [--scale=demo\|full]` | Makes the season (below). Refuses if the tournament already has teams. Takes about 20 seconds at `demo`. |
+| `wp cgc time now` / `wp cgc time set 2027-06-10T12:00` | Reads or sets the demo clock (`cgc_demo_now`) without running any job. |
+| `wp cgc simulate --to=<date> [--dispute-rate=0.04 --forfeit-rate=0.03 --late-submit-rate=0.05 --wedge-share=0.7]` | Plays the season on to the date (a date alone means noon UTC). It cannot go backwards: use a snapshot. |
+| `wp cgc golden-tickets draw [--seed=]` | Runs the Golden Ticket draw (the clock must be past the cut-off, 8 April) and assigns each ticket to its team's Regional Final. |
+| `wp cgc snapshot save <name>` / `restore <name>` / `list` / `build-presets` | Snapshots (below). `build-presets` plays the season on from the clock and saves one snapshot per preset. |
+| `wp cgc reset --yes` | Removes all demo data (below). |
+| `wp cgc presets` | Lists the presets. |
+
+Without WP-CLI: `php tests/integration/demo-run.php <path-to-wordpress> <step> ...` with steps `seed:42[:full]`, `sim:2027-07-01`, `snapshot:<name>`, `restore:<name>`, `jump:<date>`, `draw`, `report`, `demo-rows`, `reset`. It prints one line of JSON per step and switches demo mode on for the run. The two commands and the console call exactly the same classes.
+
+### What the seed makes
+
+Groups (BUILD_BRIEF section 7): SW-1, SW-2, NW-1, NW-2, MID-1, SE-1, SE-2, EUR-1 (Ireland, Belgium, Netherlands), AUS-1 (32), USA-NYC (32), UAE (24, bye policy `late_entry`, so it shows byes and the overflow banner) and CAN-TOR (16). Each UK and Europe group has 64 teams, except SW-2, which has 60 teams and the `late_entry` bye policy: four seeds get a first-round bye and the hero team can have one (a 64-team group has no byes), and a bye team that loses in round 2 takes one of four reserved 2nd Chance places. That is 612 teams in groups, plus 12 outside them (4 with payment pending, 4 paid with a handicap check waiting, 4 refunded and withdrawn) so the funnel and payments screens show every state; the brief says "about 680". `--scale=full` makes 38 UK and Europe groups of 64 and the four Rest of World groups: about 2,540 teams.
+
+Players have a seeded index (about 15 plus or minus 7.5, capped at 28, 3% plus handicaps), 2% of teams have a pro captain, 2% a 17 year old with the captain as guardian, 40% have a reserve, and every player is verified with an approved handicap check (the extra teams excepted). Payments are "paid" with references `demo_pi_...`. 22 courses are made (15 demo courses, the four Regional Final venues of the template and three Vilamoura courses), each with Yellow and Red tees, 18 holes, par 72 and a different stroke-index order. User accounts are written straight into `wp_users` with no password (players use sign-in links) and the meta `cgc_demo_user`.
+
+### How the simulator plays
+
+The clock moves to 08:00 and 20:00 UTC each day and stops at the target. At 08:00 it:
+
+1. runs the Golden Ticket draw once the cut-off has passed, and assigns the tickets;
+2. publishes every draw once the first stage has started (26 April), with a seeded random draw (`cgc-draw-<seed>-<group>`); the hero group's draw gets one organiser swap so the hero team has a bye;
+3. runs `MatchJobs::sweep()`, the same sweeper the 15-minute Action Scheduler job runs: it opens rounds, sends escalations and reminders, applies the forfeit policy at deadlines, auto-confirms results and flags late scorecards;
+4. answers Golden Tickets (most accept within three days, some decline or stay silent and expire);
+5. lets teams arrange matches: the home captain proposes three dates on two weekends and the opponent accepts one still in the future, after a seeded delay of 0 to 3 days;
+6. rules for the organiser: coin toss on deadlocked matches (winner mode, seeded roll) and a ruling on every dispute;
+7. has opponents confirm, dispute or stay silent;
+8. configures, scores and closes Regional Finals and the Grand Final on their days.
+
+At 20:00 it plays every agreed match whose tee time was 4 or more hours ago: `--wedge-share` (70%) of them through `WedgeSimulator::simulate()`, which signs a payload and posts it to the real webhook route, the rest as a typed scorecard through `ResultService::submit()`. Scores follow each player's playing handicap, with noise.
+
+Behaviour per match, from the seed and the match code: `forfeit-rate` of matches have an away team that never answers (the home team gets a walkover at the deadline), about 1% are deadlocks (the away team counters, the home team stays silent, the organiser tosses a coin), `dispute-rate` of results are disputed (a Wedge result with a wrong margin, or an opponent's dispute of a typed one), `late-submit-rate` of typed results are left unconfirmed so the 48 hour auto-confirm does it.
+
+Two shortcuts keep the run quick: single Action Scheduler actions are not queued while the simulator runs (the filter `cgc_schedule_jobs` is false), because the sweeper does their work; and the sweeper runs once a day, not every 15 minutes. In real use the scheduler jobs run normally.
+
+### Same seed, same season
+
+Every random choice comes from `Demo/Rng`, a hash of the seed and a text key built from stable names (match code, team name, event name), never from database ids or a running state. Run `reset`, `seed --seed=42`, `simulate --to=2027-11-26` twice and `Report::summary()['fingerprint']` (a hash of every match code, status, method, margin and winner name) is identical. The simulator also runs one extra tick at each stop (the target date), so the same seed gives the same season only when the same stops are used: `sim:2027-11-26` in one go and `sim:2027-05-25` then `sim:2027-11-26` are both valid seasons but not the same one (they differ by a couple of matches). Presets and snapshots built by `snapshot build-presets` always take the same stops, so every rehearsal on the same version sees the same season. Things that would break it: a new `random_int`/`random_bytes` in a service that the simulator calls (the tie draw of a final is fixed by the simulator for this reason), or a bot key built from an id.
+
+### The hero team
+
+"Jordan & Riley" (Jordan Hale, index 9.4, and Riley Quinn, 14.2) are in SW-2. The organiser's swap gives them a first-round bye; they lose their round two match (their opponent is favoured), drop into 2nd Chance as the loser of their first played match (under `late_entry` a bye team that loses round 2 takes a reserved 2nd Chance place; under `exact_size` it would not drop at all, which is why SW-2 uses `late_entry`), win every 2nd Chance round (each of their matches is helped one stroke a hole at a time until they win), qualify through the South West Regional Final carrying the 2nd Chance penalty, and go to Vilamoura without it. Their matches are never forfeited, deadlocked or disputed. The script lives in `Simulator::favourite()` and is shown on the console.
+
+### Snapshots and time travel
+
+`Snapshots::save()` writes every `cgc_*` table, the demo users and their meta, and the demo options to `uploads/cgc-snapshots/<name>.json.gz` (the folder has an `index.php` and a deny `.htaccess`). `restore()` empties every `cgc_*` table, removes the demo users, loads the file and unschedules the `cgc` jobs. A restore takes about 30 seconds on SQLite for 18,000 rows and far less on MySQL. `Presets::jump($date)`: forwards, it restores a snapshot that lies between now and the date if there is one, then simulates on; backwards, it restores the latest snapshot at or before the date and simulates on; with no such snapshot it says so.
+
+### Reset
+
+`Reset::run()` unschedules the `cgc` Action Scheduler group, deletes the rows with `is_demo = 1` from every `cgc_*` table except `tenants`, deletes the demo users and their meta, deletes the clock and seed options, builds the championship template again (`TournamentRepository::ensure_default()`) and marks the template rows `is_demo = 0`. Afterwards `Report::demo_rows()` is all zero. Real WordPress users and snapshot files are left alone.
+
+### Personal data (GDPR)
+
+`Infrastructure/Privacy` adds an exporter (profile, teams, payments, handicap checks, activity counts, and a line saying what is shared with opponents, CGC terms 2.1) and an eraser. The eraser makes the player "Deleted player #<id>", clears date of birth, phone, WHS id and home club, removes handicap screenshots and notes, blanks chat messages, deletes notifications and sign-in tokens, removes kept emails and invites for the address, and writes an audit row. Teams, matches, results and brackets are kept and still draw. The WordPress user is not deleted (core's request screen sends its confirmation to that address): an administrator deletes it after.
+
+### Performance
+
+Measured on the Foundation test site (PHP 8.3 on Windows, SQLite through the WordPress drop-in, one request at a time), which is far slower per query than MySQL: `--scale=full` seeds 42 groups and 2,548 teams (6,109 players) in 80 seconds; the same run's draw publication (every draw, the 15 January to 26 April steps) takes 16 seconds. With the draws published, the main admin screens (`node tests/integration/page-times.mjs <site-url>`, second request, so caches are warm) answer in: Overview 3.4 s, Entrants and teams 5.3 s (192 KB, the largest), Payments 3.9 s, Handicap queue 2.4 s, Groups 3.3 s (2.3 MB: it lists every team's region, an acknowledged limit), Draw 2.6 s, Matches 2.3 s, Results 3.4 s, Progression 7.3 s on the first request, Finals 3.1 s, Golden Tickets 2.6 s, Announcements 3.0 s, Tournaments 2.2 s. The first request after a seed can be three times slower (Overview 11.6 s, Entrants 15 s) while WordPress builds its caches. A whole season at `demo` scale plays to the Grand Final in about 20 minutes (see the simulator timings in "Acceptance checks"); a full-scale season to the Grand Final was not played end to end, only seeded and drawn, because it takes over an hour on this machine. Every long list pages (M9), so the page size, not the team count, limits the work on the admin screens that page.
+
+### Shortcuts and limits added by M10
+
+- Every entry exists from the first day: `paid_at` is spread over 15 January to 8 April, but the teams are all there on the "Entries open" preset.
+- The seed writes users, players, teams, members and payments directly in bulk instead of through the sign-up services. The entry rules still run when a draw is published, and every seeded team passes them.
+- Groups are made by name by the seed, not by the group builder (which names them "South West 1"). Match codes are `CGC27-SW-G2-M-R1-05` as always.
+- SW-2 has 60 teams, not 64, and `late_entry`, so the hero team can have a bye and still drop to 2nd Chance. The totals (612 teams in groups) are a little under the brief's "about 680".
+- Regional Finals for Europe have no venue in the template; the simulator plays them on 12 October on a demo course.
+- The simulator plays Grand Final rounds as better-ball Stableford (the default). Matchplay rounds are handled if an organiser changes a round's format, but the demo does not use them.
+- Snapshots are JSON files of whole tables: fine for a demo, not for production data. They hold personal data of demo users only.
+- The console's long jumps are one browser request (time limit removed). Use `wp cgc` for anything over a few minutes, or build the preset snapshots first.
+- `wp cgc` commands could not be run in the build environment (no WP-CLI binary there): their argument handling is the thin layer in `src/Cli`, and everything it calls was run through `tests/integration/demo-run.php`. Run `wp cgc seed` once on the first real machine.
+
+### Taking the demo code out
+
+Delete `src/Demo`, `src/Cli`, `assets/cgc-demo-console.js`, `tests/integration/demo-run.php`, `tests/e2e/*m10*`; remove `Console::` and `DemoCommand::register()` from `Plugin::boot()` and `Console::add_menu()` from `Admin::add_menu()`; remove `WedgeSimulator` and the Simulate button if Wedge is live. `Infrastructure/Privacy` stays: it is real.
+
+### Acceptance checks (BUILD_BRIEF section 8, M10) and how to run them
+
+| Check | How |
+|---|---|
+| Seed and simulate to the Grand Final without errors, every group produces qualifiers | `php tests/integration/demo-run.php <wp> reset seed:42 sim:2027-11-26 report` prints `errors` (empty) and every group's `qualifiers` |
+| Same seed, identical results | run it twice (with `reset`) and compare `fingerprint` |
+| Reset leaves no demo rows | `... reset demo-rows` prints `{}`; `tests/e2e/zzm10-demo-console.spec.js` checks it too |
+| Walkthrough | `docs/DEMO_WALKTHROUGH.md`; the console spec follows its first screens |
+| A new developer can install, seed and run the demo from this file | "Quick start" at the top |
+
+Results of the last full run are in the "Performance" paragraph above.
 
 ## Seb's answers (Demo Build Brief section 10, 4 and 7 Dec 2026), built in 0.8.0
 
@@ -267,4 +397,27 @@ Bump `Version:` in `cgc-championship.php`, `CGC_VERSION` and `package.json` toge
 
 ## Open questions (BUILD_BRIEF section 10) and the default used
 
-Not yet wired. Unconfirmed rules are settings in `src/Settings.php`; current defaults: handicap method `cgc`, confirm window 48h, escalation 48h, coin toss mode `winner` (Rule 5.7; the FAQ says `date`), 2nd Chance entry rule `first_played_match`, 2nd Chance Regionals penalty 1 shot (every player; per team is a setting). Seb's answers used in M7: Regional Final is better-ball Stableford; Grand Final places per region are a setting; regions are set by hand; a Golden Ticket is not passed down and qualifying by playing overrides it, with a 7-day response window; Grand Final formats are not answered, so each of the 3 rounds has its own format setting (default better-ball Stableford). Roster changes with Committee approval and captain replacement are not part of M7.
+Each unconfirmed rule is a setting in `src/Settings.php` (CGC > Platform settings), so changing an answer needs no code. "Seb" marks an answer he gave on 4 and 7 December 2026 (built in 0.8.0 and M7); the rest are still open for CGC and run on the default shown.
+
+| # | Question | Default used now | Where |
+|---|---|---|---|
+| 1 | Only losers of a team's first played match enter 2nd Chance? | Yes (`second_chance_rule` = `first_played_match`) | M6, `ProgressionService` |
+| 2 | Are all groups 64? Which bye policy? | `exact_size`; the UAE group (24 teams) shows `late_entry` and the overflow banner; the hero group (SW-2) has 60 teams and `late_entry`, so four seeds get a bye and a bye team that loses round 2 still drops to 2nd Chance | M3, `BracketEngine`, `Demo/Layout` |
+| 3 | How is the draw seeded? | Random with a stored seed; combined index and manual are options | M3, `DrawService` |
+| 4 | Coin toss on deadlock: date or winner? | Winner, run in-app and recorded (`coin_toss_mode`); a "ruling" option sets the date (Seb) | M4/M6, `DeadlineService` |
+| 5 | Tier allowance on course handicap or index? Order and rounding? | Seb: WHS index, tier allowance on the index, course handicap, playing handicap, lowest off, .5 rounds up (`HandicapProfile::cgc()`) | M1 |
+| 6 | 2nd Chance one-shot penalty: per player or per team? | One shot per player (`second_chance_penalty`, `second_chance_penalty_scope`), Regional Final only (Seb) | M7 |
+| 7 | Pros: playing handicap 0 or index 0? | Pro playing handicap -2 (shown +2), setting `pro_playing_handicap` (Seb) | M1 |
+| 8 | Fewer than 3 rounds, and the 28 cap | A WHS index and 3 rounds are needed; an index above 28 is capped at 28 automatically (Seb) | M2, `Eligibility` |
+| 9 | Home team after a bye, walkover or forfeit | Home goes to the team that finished first (play-order rule), bye = round open, ruling = ruling time | M6, `HomeRule` |
+| 10 | Result window | Both teams confirm; 48 hours then auto-confirm (`confirm_window_hours`) (Seb) | M5 |
+| 11 | Regional Final format, places, Grand Final formats | Better-ball Stableford; places per region is a setting (`regions.grand_final_places`, default top 2); three Grand Final rounds, each with its own format (default Stableford) (Seb) | M7, `FinalsService` |
+| 12 | Which Regional Final do Ireland, Belgium and the Netherlands attend? | One Europe region with no venue yet (the demo plays it on 12 October on a demo course); regions are set by hand by an organiser, never from a postcode (Seb) | M3/M7 |
+| 13 | Golden Ticket winner who also qualifies: does the spot pass down? Response window? | Not passed down; qualifying by playing overrides the ticket; 7 days (`golden_ticket_days`) (Seb) | M7, `GoldenTicketService` |
+| 14 | Roster changes after qualifying, reserves, captain change | Captain can be switched by the captain or an organiser; reserves need organiser approval; roster edits after qualifying are not built (open) | M2 |
+| 15 | Is Wedge scoring mandatory? Who builds Wedge's side? | Both the CGC scorecard and the Wedge link work; the Wedge sender is mocked (`WedgeSimulator`) | M5 |
+| 16 | 2027 dates, fee, cap, invite-only events | 2026 grid moved on 364 days (26 April to 26 September 2027), £150 a team (`entry_fee_pence`), no cap, no invite-only events | M3, `ChampionshipTemplate` |
+| 17 | Disputes: SLA, evidence, appeal | 24 hour SLA timer; evidence is the two scorecards; no appeal route is built (open) | M5, `DisputeService` |
+| 18 | One install per organiser or shared? | `tenant_id` on every table and every query; a single install in practice | M0 |
+
+Not asked in the brief but decided by the demo and still to confirm: the two-match guarantee when a team with a bye loses its first match (the Progression screen warns about it), and whether a team that gets a walkover in the round it would have dropped counts as having "played".

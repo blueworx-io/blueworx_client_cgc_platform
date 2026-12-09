@@ -1,0 +1,59 @@
+<?php
+/**
+ * Plugin Name: CGC test harness M10
+ * Description: Copied by tests/e2e/global-setup.js into the disposable test site only (never shipped). Reads the demo
+ *              season back for the M10 tests: demo rows left after a reset, the privacy exporter and eraser.
+ */
+
+use CGC\Championship\Demo\Report;
+use CGC\Championship\Demo\Seeder;
+use CGC\Championship\Infrastructure\DrawService;
+use CGC\Championship\Infrastructure\GroupService;
+use CGC\Championship\Infrastructure\Privacy;
+use CGC\Championship\Infrastructure\Schema;
+
+add_action(
+	'init',
+	function () {
+		if ( ! isset( $_GET['cgc_test_m10'] ) || ! current_user_can( 'manage_options' ) || ! class_exists( Report::class ) ) {
+			return;
+		}
+		global $wpdb;
+		$mode = sanitize_key( wp_unslash( $_GET['cgc_test_m10'] ) );
+		$out  = array();
+		if ( 'reset' === $mode ) {
+			$done = \CGC\Championship\Demo\Reset::run();
+			$out  = is_wp_error( $done ) ? array( 'error' => $done->get_error_message() ) : $done;
+		} elseif ( 'demo_rows' === $mode ) {
+			$out = array(
+				'rows'  => array_filter( Report::demo_rows() ),
+				'users' => (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->usermeta} WHERE meta_key IN ( 'cgc_demo_user', 'cgc_demo_seeded' )" ),
+				'clock' => get_option( 'cgc_demo_now', '' ),
+				'seed'  => get_option( Seeder::OPTION, '' ),
+			);
+		} elseif ( 'hero' === $mode ) {
+			$seed   = get_option( Seeder::OPTION, array() );
+			$player = \CGC\Championship\Infrastructure\PlayerRepository::get( (int) ( $seed['hero']['captain'] ?? 0 ) );
+			$user   = $player ? get_userdata( (int) $player['user_id'] ) : null;
+			$out    = array(
+				'player_id' => $player ? (int) $player['id'] : 0,
+				'email'     => $user ? $user->user_email : '',
+				'team_id'   => (int) ( $seed['hero']['team'] ?? 0 ),
+				'group_id'  => (int) ( $seed['hero']['group'] ?? 0 ),
+			);
+		} elseif ( 'export' === $mode ) {
+			$out = Privacy::export( sanitize_email( wp_unslash( $_GET['email'] ?? '' ) ), 1 );
+		} elseif ( 'erase' === $mode ) {
+			$out = Privacy::erase( sanitize_email( wp_unslash( $_GET['email'] ?? '' ) ), 1 );
+		} elseif ( 'player' === $mode ) {
+			$out = (array) $wpdb->get_row( $wpdb->prepare( 'SELECT id, display_name, dob, phone, whs_id FROM ' . Schema::table( 'players' ) . ' WHERE id = %d', (int) ( $_GET['id'] ?? 0 ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+		} elseif ( 'fixtures' === $mode ) {
+			$group = (int) ( $_GET['group'] ?? 0 );
+			$out   = array(
+				'matches' => count( DrawService::fixtures( $group ) ),
+				'teams'   => count( GroupService::teams( $group ) ),
+			);
+		}
+		wp_send_json( $out );
+	}
+);

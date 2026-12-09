@@ -33,9 +33,11 @@ final class WedgeSimulator {
 	 * @param bool        $wrong_margin Claim a margin the scores do not give, so the plugin flags a dispute.
 	 * @param string|null $event_id     Event id to use (a new one when null).
 	 * @param int         $tenant_id    Tenant.
+	 * @param int         $favour_team  Demo script: the team that must win (0 for no one). The scores are nudged until it does.
+	 * @param string      $salt         Demo seed: when given, the scores come from it (and the side and place of each player) instead of from database ids.
 	 * @return array{status: int, body: array<string, mixed>, event_id: string}|WP_Error
 	 */
-	public static function simulate( int $match_id, bool $wrong_margin = false, ?string $event_id = null, int $tenant_id = 1 ): array|WP_Error {
+	public static function simulate( int $match_id, bool $wrong_margin = false, ?string $event_id = null, int $tenant_id = 1, int $favour_team = 0, string $salt = '' ): array|WP_Error {
 		if ( ! DemoMode::enabled() ) {
 			return new WP_Error( 'cgc_not_demo', __( 'The Wedge simulator only runs in demo mode.', 'cgc' ) );
 		}
@@ -53,7 +55,7 @@ final class WedgeSimulator {
 		if ( is_wp_error( $sides ) ) {
 			return $sides;
 		}
-		$played = self::play( $fixture, $sides );
+		$played = self::card( $fixture, $sides, $favour_team, $salt );
 		if ( is_wp_error( $played ) ) {
 			return $played;
 		}
@@ -77,23 +79,47 @@ final class WedgeSimulator {
 	}
 
 	/**
+	 * Plays the holes of a match on paper. With a favoured team (the demo script), the other side's luck is left alone
+	 * and the favoured side is helped one stroke a hole at a time until it wins.
+	 *
+	 * @param array<string, mixed> $fixture      Match row.
+	 * @param array<string, mixed> $sides        From MatchHandicaps::for_match().
+	 * @param int                  $favour_team  Team that must win, or 0.
+	 * @param string               $salt         Demo seed for the scores (see simulate()).
+	 * @return array{gross: array<int, array<int, int>>, computed: array<string, mixed>}|WP_Error
+	 */
+	public static function card( array $fixture, array $sides, int $favour_team = 0, string $salt = '' ): array|WP_Error {
+		$played = self::play( $fixture, $sides, $favour_team, 0, $salt );
+		$bias   = 1;
+		while ( 0 !== $favour_team && $bias <= 4 && ! is_wp_error( $played ) && (int) $played['computed']['winner_team_id'] !== $favour_team ) {
+			$played = self::play( $fixture, $sides, $favour_team, $bias, $salt );
+			++$bias;
+		}
+		return $played;
+	}
+
+	/**
 	 * Plays the holes: each player scores around par plus their strokes, so the nets stay close.
 	 *
 	 * @param array<string, mixed> $fixture Match row.
 	 * @param array<string, mixed> $sides   From MatchHandicaps::for_match().
+	 * @param int                  $favour_team Team that must win, or 0.
+	 * @param int                  $bias    Strokes a hole the favoured side is helped.
+	 * @param string               $salt    Demo seed for the scores (see simulate()).
 	 * @return array{gross: array<int, array<int, int>>, computed: array<string, mixed>}|WP_Error
 	 */
-	private static function play( array $fixture, array $sides ): array|WP_Error {
+	private static function play( array $fixture, array $sides, int $favour_team = 0, int $bias = 0, string $salt = '' ): array|WP_Error {
 		$tee     = $sides['tee'];
 		$gross   = array();
 		$strokes = array();
 		foreach ( array( 'a', 'b' ) as $key ) {
-			foreach ( $sides[ $key ] as $player ) {
+			foreach ( array_values( $sides[ $key ] ) as $p_index => $player ) {
 				$strokes[ $player['player_id'] ] = ScorecardEngine::strokes_by_hole( $tee, $player['strokes'] );
 				for ( $hole = 1; $hole <= 18; $hole++ ) {
 					$par                                    = $tee->hole( $hole )?->par ?? 4;
-					$roll                                   = hexdec( substr( md5( $fixture['id'] . ':' . $player['player_id'] . ':' . $hole ), 0, 4 ) ) % 6;
-					$gross[ $player['player_id'] ][ $hole ] = max( 1, $par + $strokes[ $player['player_id'] ][ $hole ] + array( -1, 0, 0, 1, 1, 2 )[ $roll ] );
+					$roll                                   = hexdec( substr( md5( '' === $salt ? $fixture['id'] . ':' . $player['player_id'] . ':' . $hole : $salt . ':' . $key . $p_index . ':' . $hole ), 0, 4 ) ) % 6;
+					$nudge                                  = 0 !== $favour_team && (int) $fixture[ 'a' === $key ? 'team_a_id' : 'team_b_id' ] === $favour_team ? -$bias : 0;
+					$gross[ $player['player_id'] ][ $hole ] = max( 1, $par + $strokes[ $player['player_id'] ][ $hole ] + array( -1, 0, 0, 1, 1, 2 )[ $roll ] + $nudge );
 				}
 			}
 		}
