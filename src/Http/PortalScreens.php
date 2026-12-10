@@ -372,7 +372,7 @@ final class PortalScreens {
 			$result = self::result_pill( $fixture, $team_id, $id === $next );
 			$rival  = MatchRepository::team_name( MatchRepository::opponent( $fixture, $team_id ) );
 			echo '<li' . ( $id === $next ? ' class="cgc-rows__next"' : '' ) . '><a href="' . esc_url( Portal::url( array( 'cgc_match' => (string) $id ) ) . '#cgc-match' ) . '"><span class="cgc-rows__round">' . esc_html( self::round_of( $fixture ) );
-			echo 'second_chance' === $fixture['bracket'] ? '<br>' . esc_html__( '2nd Chance', 'cgc' ) . '</span>' : '</span>';
+			echo 'second_chance' === $fixture['bracket'] ? '<br><span class="cgc-rows__dot" aria-hidden="true"> &middot; </span>' . esc_html__( '2nd Chance', 'cgc' ) . '</span>' : '</span>';
 			/* translators: %s: name of the other team. */
 			echo '<span class="cgc-rows__name">' . esc_html( sprintf( __( 'vs %s', 'cgc' ), $rival ) ) . '</span><span class="cgc-result cgc-result--' . esc_attr( $result['tone'] ) . '">' . esc_html( $result['text'] ) . '</span></a></li>';
 		}
