@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.13.0
+
+- The player portal and the public pages have a new look that follows the prototype: a top bar, a side menu, a match card, a pre-match checklist, opponents' details, a full draw with lines between the rounds, and chat bubbles.
+- These pages now fill the whole screen, without the theme's header and footer, and fit phones.
+- "Viewing as" (demo mode) sits in the top bar and also opens the public site.
+- Messaging shows the chat itself, not just a list of matches.
+- Your team shows primary players, reserves and the captain's home club in their own cards.
+- Fixed: with the BlueWorx theme, the "Override a result" panel was hidden behind its own dark cover and could not be saved.
+
 ## 0.12.4
 
 - Teams who know their next opponent early are no longer chased for dates before the round opens. The notice and the match page say when they can start proposing.

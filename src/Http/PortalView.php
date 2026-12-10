@@ -25,6 +25,11 @@ use CGC\Championship\Infrastructure\TournamentRepository;
 final class PortalView {
 
 	/**
+	 * Reserve places on a team.
+	 */
+	private const RESERVES = 2;
+
+	/**
 	 * Returns the portal's HTML.
 	 *
 	 * @param array<string, mixed> $attributes Block attributes: heading and intro.
@@ -37,23 +42,40 @@ final class PortalView {
 
 		ob_start();
 		FrontViews::enqueue();
-		echo '<section class="cgc-portal">';
-		echo '<h2 class="cgc-portal__title">' . esc_html( $heading ) . '</h2>';
+		$player = is_user_logged_in() && current_user_can( 'cgc_play' ) ? PlayerRepository::get_by_user( get_current_user_id() ) : null;
+		if ( null !== $player ) {
+			$tournament_id = TournamentRepository::default_id();
+			echo '<section class="cgc-portal">';
+			PortalScreens::render(
+				TeamRepository::for_player( (int) $player['id'], $tournament_id ),
+				$player,
+				$tournament_id,
+				static function () use ( $flash ): void {
+					if ( null !== $flash ) {
+						self::notice( $flash );
+					}
+					self::invite_banner();
+				}
+			);
+			echo '</section>';
+			return (string) ob_get_clean();
+		}
+
+		// Nobody is signed in (or not with a player account): the entry page, with the public site's navigation.
+		echo '<section class="cgc-portal cgc-portal--out">' . AppShell::public_topbar() . AppShell::public_nav( 'enter' ) . AppShell::main( true, 'cgc-enter' ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped in AppShell.
+		echo '<h2 class="cgc-title cgc-portal__title">' . esc_html( $heading ) . '</h2>';
 		if ( '' !== $intro ) {
-			echo '<p class="cgc-portal__intro">' . esc_html( $intro ) . '</p>';
+			echo '<p class="cgc-subtitle">' . esc_html( $intro ) . '</p>';
 		}
 		if ( null !== $flash ) {
 			self::notice( $flash );
 		}
-
-		if ( ! is_user_logged_in() ) {
-			self::signed_out_view();
-		} elseif ( ! current_user_can( 'cgc_play' ) || null === PlayerRepository::get_by_user( get_current_user_id() ) ) {
+		if ( is_user_logged_in() ) {
 			echo '<p class="cgc-portal__note">' . esc_html__( 'You are signed in with an account that is not a player account. Sign out and create a player account to enter.', 'cgc' ) . ' <a href="' . esc_url( wp_logout_url( Portal::url() ) ) . '">' . esc_html__( 'Sign out', 'cgc' ) . '</a></p>';
 		} else {
-			self::player_view( (array) PlayerRepository::get_by_user( get_current_user_id() ) );
+			self::signed_out_view();
 		}
-		echo '</section>';
+		echo AppShell::main( false ) . '</section>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- A fixed tag.
 		return (string) ob_get_clean();
 	}
 
@@ -64,7 +86,7 @@ final class PortalView {
 	 */
 	private static function notice( array $flash ): void {
 		$role = 'error' === $flash['tone'] ? 'alert' : 'status';
-		echo '<div class="cgc-portal__notice cgc-portal__notice--' . esc_attr( $flash['tone'] ) . '" role="' . esc_attr( $role ) . '"><p>' . esc_html( $flash['message'] ) . '</p>';
+		echo '<div class="cgc-flash cgc-portal__notice cgc-portal__notice--' . esc_attr( $flash['tone'] ) . '" role="' . esc_attr( $role ) . '"><p>' . esc_html( $flash['message'] ) . '</p>';
 		if ( ! empty( $flash['extra']['invite_link'] ) ) {
 			echo '<p><label>' . esc_html__( 'Invite link', 'cgc' ) . ' <input type="text" readonly class="cgc-portal__invite-link" value="' . esc_attr( $flash['extra']['invite_link'] ) . '" onfocus="this.select()"></label></p>';
 		}
@@ -115,7 +137,7 @@ final class PortalView {
 	private static function signed_out_view(): void {
 		$magic = self::query_token( 'cgc_magic' );
 		if ( '' !== $magic ) {
-			echo '<div class="cgc-portal__card"><h3>' . esc_html__( 'Sign in', 'cgc' ) . '</h3><p>' . esc_html__( 'Continue to sign in with your link.', 'cgc' ) . '</p>';
+			echo '<div class="cgc-card"><h3 class="cgc-card__title">' . esc_html__( 'Sign in', 'cgc' ) . '</h3><p>' . esc_html__( 'Continue to sign in with your link.', 'cgc' ) . '</p>';
 			self::form_open( 'cgc_magic_login' );
 			echo '<input type="hidden" name="token" value="' . esc_attr( $magic ) . '">';
 			echo '<button type="submit" class="cgc-portal__button">' . esc_html__( 'Continue', 'cgc' ) . '</button></form></div>';
@@ -136,8 +158,9 @@ final class PortalView {
 		$tournament_id = TournamentRepository::default_id();
 		$start         = TournamentRepository::start_date( $tournament_id );
 
-		echo '<div class="cgc-portal__card" id="cgc-signup"><h3>' . esc_html__( 'Create an account', 'cgc' ) . '</h3>';
-		self::form_open( 'cgc_signup' );
+		echo '<ol class="cgc-steps"><li aria-current="step">' . esc_html__( '1 · Your account', 'cgc' ) . '</li><li>' . esc_html__( '2 · Team and payment', 'cgc' ) . '</li></ol><div class="cgc-enter__cards">';
+		echo '<div class="cgc-card" id="cgc-signup"><h3 class="cgc-card__title">' . esc_html__( 'Create an account', 'cgc' ) . '</h3>';
+		self::form_open( 'cgc_signup', 'cgc-portal__form--grid' );
 		self::field( 'cgc-su-name', 'name', __( 'Full name', 'cgc' ), 'text', true, array( 'autocomplete' => 'name' ) );
 		self::field( 'cgc-su-email', 'email', __( 'Email', 'cgc' ), 'email', true, array( 'autocomplete' => 'email' ) );
 		self::field( 'cgc-su-dob', 'dob', __( 'Date of birth', 'cgc' ), 'date', true, array( 'autocomplete' => 'bday' ) );
@@ -165,10 +188,10 @@ final class PortalView {
 				'minlength'    => '10',
 			)
 		);
-		echo '<p><label><input type="checkbox" name="passwordless" value="1"> ' . esc_html__( 'No password: email me a sign-in link instead', 'cgc' ) . '</label></p>';
+		echo '<p class="cgc-tick"><label><input type="checkbox" name="passwordless" value="1"> ' . esc_html__( 'No password: email me a sign-in link instead', 'cgc' ) . '</label></p>';
 		echo '<button type="submit" class="cgc-portal__button">' . esc_html__( 'Create account', 'cgc' ) . '</button></form></div>';
 
-		echo '<div class="cgc-portal__card" id="cgc-signin"><h3>' . esc_html__( 'Sign in', 'cgc' ) . '</h3>';
+		echo '<div class="cgc-card" id="cgc-signin"><h3 class="cgc-card__title">' . esc_html__( 'Sign in', 'cgc' ) . '</h3>';
 		self::form_open( 'cgc_login' );
 		self::field( 'cgc-si-email', 'email', __( 'Email', 'cgc' ), 'email', true, array( 'autocomplete' => 'username' ) );
 		self::field( 'cgc-si-pass', 'password', __( 'Password', 'cgc' ), 'password', true, array( 'autocomplete' => 'current-password' ) );
@@ -177,27 +200,7 @@ final class PortalView {
 		echo '<h4>' . esc_html__( 'Or get a sign-in link', 'cgc' ) . '</h4>';
 		self::form_open( 'cgc_magic_request' );
 		self::field( 'cgc-ml-email', 'email', __( 'Email', 'cgc' ), 'email', true, array( 'autocomplete' => 'email' ) );
-		echo '<button type="submit" class="cgc-portal__button cgc-portal__button--secondary">' . esc_html__( 'Email me a link', 'cgc' ) . '</button></form></div>';
-	}
-
-	/**
-	 * The signed-in player's page.
-	 *
-	 * @param array<string, mixed> $player Player row.
-	 */
-	private static function player_view( array $player ): void {
-		$tournament_id = TournamentRepository::default_id();
-		$team          = TeamRepository::for_player( (int) $player['id'], $tournament_id );
-
-		echo '<p class="cgc-portal__who">' . esc_html(
-			/* translators: %s: player name. */
-			sprintf( __( 'Signed in as %s.', 'cgc' ), (string) $player['display_name'] )
-		) . ' <a href="' . esc_url( wp_logout_url( Portal::url() ) ) . '">' . esc_html__( 'Sign out', 'cgc' ) . '</a> ';
-		PortalNotifications::bell( get_current_user_id() );
-		echo '</p>';
-
-		self::invite_banner();
-		PortalScreens::render( $team, $player, $tournament_id );
+		echo '<button type="submit" class="cgc-portal__button cgc-portal__button--secondary">' . esc_html__( 'Email me a link', 'cgc' ) . '</button></form></div></div>';
 	}
 
 	/**
@@ -214,7 +217,7 @@ final class PortalView {
 			return;
 		}
 		$role = Eligibility::ROLE_PLAYER2 === $invite['role'] ? __( 'second player', 'cgc' ) : __( 'reserve', 'cgc' );
-		echo '<div class="cgc-portal__card"><h3>' . esc_html__( 'Team invite', 'cgc' ) . '</h3><p>' . esc_html(
+		echo '<div class="cgc-card"><h3 class="cgc-card__title">' . esc_html__( 'Team invite', 'cgc' ) . '</h3><p>' . esc_html(
 			/* translators: 1: team name, 2: role. */
 			sprintf( __( 'You are invited to join %1$s as %2$s.', 'cgc' ), (string) $invite['team_name'], $role )
 		) . '</p>';
@@ -246,7 +249,7 @@ final class PortalView {
 	 * @param int $tournament_id Tournament.
 	 */
 	public static function create_team_card( int $tournament_id ): void {
-		echo '<div class="cgc-portal__card" id="cgc-team"><h3>' . esc_html__( 'Your team', 'cgc' ) . '</h3><p>' . esc_html__( 'Pick where you will play and name your team. You will be the captain.', 'cgc' ) . '</p>';
+		echo '<div class="cgc-card" id="cgc-team"><h3 class="cgc-card__title">' . esc_html__( 'Enter a team', 'cgc' ) . '</h3><p>' . esc_html__( 'Pick where you will play and name your team. You will be the captain.', 'cgc' ) . '</p>';
 		self::form_open( 'cgc_team_create' );
 		$options = array();
 		foreach ( TournamentRepository::locations( $tournament_id ) as $location ) {
@@ -269,50 +272,35 @@ final class PortalView {
 		$is_captain = (int) $team['captain_player_id'] === (int) $player['id'];
 		$tournament = TournamentRepository::get( $tournament_id );
 		$fee        = Money::format( TournamentRepository::entry_fee_pence(), (string) ( $tournament['currency'] ?? 'GBP' ) );
-		$payment    = PaymentService::latest_for_team( $team_id );
 		$members    = TeamRepository::members( $team_id );
 		$issues     = TeamRepository::roster_issues( $team_id );
 
-		echo '<div class="cgc-portal__card" id="cgc-team"><h3>' . esc_html( (string) $team['name'] ) . '</h3>';
-		echo '<p class="cgc-portal__meta">' . esc_html( TournamentRepository::location_label( (int) $team['location_id'] ) ) . ' &middot; ' . esc_html( self::team_status_label( (string) $team['status'] ) ) . '</p>';
-
-		if ( TeamRepository::DRAFT === $team['status'] ) {
-			if ( $is_captain ) {
-				if ( array() !== $issues ) {
-					echo '<div class="cgc-portal__notice cgc-portal__notice--error" role="alert"><p>' . esc_html__( 'You cannot pay yet:', 'cgc' ) . '</p><ul>';
-					foreach ( array_unique( array_column( $issues, 'message' ) ) as $message ) {
-						echo '<li>' . esc_html( $message ) . '</li>';
-					}
-					echo '</ul></div>';
-				}
-				self::form_open( 'cgc_team_pay' );
-				echo '<input type="hidden" name="team_id" value="' . esc_attr( (string) $team_id ) . '">';
-				echo '<button type="submit" class="cgc-portal__button"' . ( array() !== $issues ? ' disabled' : '' ) . '>' . esc_html(
-					/* translators: %s: entry fee such as £150. */
-					sprintf( __( 'Pay %s (demo)', 'cgc' ), $fee )
-				) . '</button></form>';
-				echo '<p class="cgc-portal__help">' . esc_html__( 'Demo payment: no card is charged.', 'cgc' ) . '</p>';
-			} else {
-				echo '<p>' . esc_html__( 'The captain pays the entry fee.', 'cgc' ) . '</p>';
-			}
-		} elseif ( null !== $payment && 'paid' === $payment['status'] ) {
-			echo '<div class="cgc-portal__ticket"><h4>' . esc_html__( 'Your ticket', 'cgc' ) . '</h4><p>' . esc_html(
-				/* translators: 1: team name, 2: payment reference. */
-				sprintf( __( '%1$s is entered. Payment reference %2$s.', 'cgc' ), (string) $team['name'], (string) $payment['provider_ref'] )
-			) . '</p><p><span class="cgc-portal__badge">' . esc_html( PaymentService::status_label( $payment ) ) . '</span> ' . esc_html( Money::format( (int) $payment['amount_pence'], (string) $payment['currency'] ) ) . '</p></div>';
+		// While there is still something to pay the entry comes first; after that the players do.
+		$draft = TeamRepository::DRAFT === $team['status'];
+		echo '<div id="cgc-team" class="cgc-col">';
+		if ( $draft ) {
+			self::entry_card( $team, $is_captain, $fee, $issues );
 		}
 
-		echo '<h4>' . esc_html__( 'Players', 'cgc' ) . '</h4><ul class="cgc-portal__members">';
-		$minors = array();
+		echo '<section class="cgc-card"><h3 class="cgc-card__title">' . esc_html__( 'Primary players', 'cgc' ) . '</h3><ul class="cgc-portal__members cgc-members">';
+		$minors   = array();
+		$reserves = 0;
 		foreach ( $members as $member ) {
-			$name = (string) ( $member['display_name'] ?? '' );
-			if ( '' === $name ) {
-				$name = (string) $member['invite_email'];
+			$name    = (string) ( $member['display_name'] ?? '' );
+			$name    = '' === $name ? (string) $member['invite_email'] : $name;
+			$invited = TeamRepository::INVITED === $member['invite_status'];
+			$place   = PortalScreens::place( (string) $member['role'] );
+			if ( Eligibility::ROLE_RESERVE === $member['role'] ) {
+				++$reserves;
+				$place .= ' ' . $reserves;
+				// The list is sorted, so the first reserve ends the primary players.
+				echo 1 === $reserves ? self::reserves_head() : ''; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped in reserves_head().
 			}
-			$state = TeamRepository::INVITED === $member['invite_status'] ? __( 'invited', 'cgc' ) : self::role_label( (string) $member['role'] );
-			echo '<li><span>' . esc_html( $name ) . '</span> <span class="cgc-portal__badge">' . esc_html( $state ) . '</span>';
-			if ( TeamRepository::INVITED === $member['invite_status'] ) {
-				echo ' <span class="cgc-portal__help">' . esc_html( self::role_label( (string) $member['role'] ) ) . '</span>';
+			echo '<li><p class="cgc-label">' . esc_html( (int) $member['player_id'] === (int) $player['id'] ? $place . ' · ' . __( 'you', 'cgc' ) : $place ) . '</p>';
+			if ( $invited ) {
+				echo '<div class="cgc-person cgc-person--big"><span class="cgc-avatar cgc-avatar--lg cgc-avatar--place" aria-hidden="true">+</span><span class="cgc-people__text"><strong>' . esc_html( $name ) . '</strong><span>' . esc_html__( 'Waiting for an answer', 'cgc' ) . '</span></span><span class="cgc-portal__badge">' . esc_html__( 'invited', 'cgc' ) . '</span></div>';
+			} else {
+				echo PortalScreens::person( $member, Eligibility::ROLE_RESERVE === $member['role'] ? 'sand' : ( Eligibility::ROLE_CAPTAIN === $member['role'] ? 'dark' : 'light' ), array( __( 'Email', 'cgc' ) => (string) ( $member['user_email'] ?? '' ) ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped in PortalScreens::person().
 			}
 			// Everyone on the team can see who an under-18 has named as their parent or guardian.
 			if ( TeamRepository::ACCEPTED === $member['invite_status'] && (int) $member['guardian_player_id'] > 0 && ( Eligibility::age_on( (string) $member['dob'], TournamentRepository::start_date( $tournament_id ) ) ?? 99 ) < Eligibility::ADULT_AGE ) {
@@ -341,7 +329,12 @@ final class PortalView {
 				$minors[ (string) $member['player_id'] ] = $name;
 			}
 		}
+		$can_invite = $is_captain && ! in_array( $team['status'], array( TeamRepository::WITHDRAWN, 'dq' ), true );
+		if ( 0 === $reserves ) {
+			echo self::reserves_head(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped in reserves_head().
+		}
 		echo '</ul>';
+		self::empty_places( $reserves, $can_invite );
 
 		// A captain who is 18 or over can say they are the parent or guardian of an under-18 player without one.
 		$start         = TournamentRepository::start_date( $tournament_id );
@@ -359,9 +352,9 @@ final class PortalView {
 			}
 		}
 
-		if ( $is_captain && ! in_array( $team['status'], array( TeamRepository::WITHDRAWN, 'dq' ), true ) ) {
-			echo '<h4>' . esc_html__( 'Invite a player', 'cgc' ) . '</h4>';
-			self::form_open( 'cgc_invite_send' );
+		if ( $can_invite ) {
+			echo '</section><section class="cgc-card" id="cgc-invite"><h3 class="cgc-card__title">' . esc_html__( 'Invite a player', 'cgc' ) . '</h3>';
+			self::form_open( 'cgc_invite_send', 'cgc-portal__form--grid' );
 			echo '<input type="hidden" name="team_id" value="' . esc_attr( (string) $team_id ) . '">';
 			self::field( 'cgc-iv-email', 'email', __( 'Email', 'cgc' ), 'email', true );
 			self::select(
@@ -391,7 +384,101 @@ final class PortalView {
 			echo '<button type="submit" class="cgc-portal__button">' . esc_html__( 'Send invite', 'cgc' ) . '</button></form>';
 			echo '<p class="cgc-portal__help">' . esc_html__( 'Players under 18 need a parent or guardian on the team. A pro needs an amateur partner.', 'cgc' ) . '</p>';
 		}
+		echo '</section>';
+		self::home_club_card( $members, $is_captain );
+		if ( ! $draft ) {
+			self::entry_card( $team, $is_captain, $fee, $issues );
+		}
 		echo '</div>';
+	}
+
+	/**
+	 * Ends the primary players and starts the reserves. Returns safe HTML.
+	 */
+	private static function reserves_head(): string {
+		return '</ul></section><section class="cgc-card"><h3 class="cgc-card__title">' . esc_html__( 'Reserve players', 'cgc' ) . '</h3><ul class="cgc-portal__members cgc-members">';
+	}
+
+	/**
+	 * The reserve places nobody has yet.
+	 *
+	 * @param int  $taken      Reserves on the team, invited ones included.
+	 * @param bool $can_invite Whether this player can fill a place.
+	 */
+	private static function empty_places( int $taken, bool $can_invite ): void {
+		if ( $taken >= self::RESERVES ) {
+			return;
+		}
+		echo '<div class="cgc-members">';
+		for ( $place = $taken + 1; $place <= self::RESERVES; $place++ ) {
+			echo '<div><p class="cgc-label">' . esc_html( PortalScreens::place( Eligibility::ROLE_RESERVE ) . ' ' . $place ) . '</p><div class="cgc-person"><span class="cgc-avatar cgc-avatar--lg cgc-avatar--place" aria-hidden="true">+</span><span class="cgc-people__text cgc-people__none">' . esc_html__( 'Not assigned', 'cgc' ) . '</span>';
+			echo $can_invite && $place === $taken + 1 ? '<a class="cgc-chip" href="#cgc-invite">' . esc_html__( 'Invite player', 'cgc' ) . '</a></div></div>' : '</div></div>';
+		}
+		echo '</div>';
+	}
+
+	/**
+	 * The captain's home club.
+	 *
+	 * @param list<array<string, mixed>> $members    Members.
+	 * @param bool                       $is_captain Whether the captain is looking.
+	 */
+	private static function home_club_card( array $members, bool $is_captain ): void {
+		$club = '';
+		foreach ( $members as $member ) {
+			if ( Eligibility::ROLE_CAPTAIN === $member['role'] ) {
+				$club = (string) ( $member['home_club_name'] ?? '' );
+			}
+		}
+		echo '<section class="cgc-card"><h3 class="cgc-card__title">' . esc_html__( 'Captain’s home club', 'cgc' ) . '</h3><p class="cgc-club">';
+		echo '' === $club ? esc_html__( 'The captain’s club is not set.', 'cgc' ) : '<strong>' . esc_html( $club ) . '</strong>';
+		if ( $is_captain ) {
+			echo ' <a href="' . esc_url( Portal::url( array( 'cgc_tab' => 'profile' ) ) . '#cgc-profile' ) . '">' . esc_html( '' === $club ? __( 'Set home club', 'cgc' ) : __( 'Change', 'cgc' ) ) . '</a>';
+		}
+		echo '</p></section>';
+	}
+
+	/**
+	 * The entry: its state, the payment button while it is a draft, and the ticket after that.
+	 *
+	 * @param array<string, mixed>       $team       Team.
+	 * @param bool                       $is_captain Whether the captain is looking.
+	 * @param string                     $fee        Entry fee, such as £150.
+	 * @param list<array<string, mixed>> $issues     What still stops the team from paying.
+	 */
+	private static function entry_card( array $team, bool $is_captain, string $fee, array $issues ): void {
+		$team_id = (int) $team['id'];
+		$payment = PaymentService::latest_for_team( $team_id );
+
+		echo '<section class="cgc-card"><div class="cgc-card__head"><h3 class="cgc-card__title">' . esc_html( (string) $team['name'] ) . '</h3><span class="cgc-pill">' . esc_html( self::team_status_label( (string) $team['status'] ) ) . '</span></div>';
+		echo '<p class="cgc-portal__meta">' . esc_html( TournamentRepository::location_label( (int) $team['location_id'] ) ) . '</p>';
+
+		if ( TeamRepository::DRAFT === $team['status'] ) {
+			if ( $is_captain ) {
+				if ( array() !== $issues ) {
+					echo '<div class="cgc-portal__notice cgc-portal__notice--error" role="alert"><p>' . esc_html__( 'You cannot pay yet:', 'cgc' ) . '</p><ul>';
+					foreach ( array_unique( array_column( $issues, 'message' ) ) as $message ) {
+						echo '<li>' . esc_html( $message ) . '</li>';
+					}
+					echo '</ul></div>';
+				}
+				self::form_open( 'cgc_team_pay' );
+				echo '<input type="hidden" name="team_id" value="' . esc_attr( (string) $team_id ) . '">';
+				echo '<button type="submit" class="cgc-portal__button"' . ( array() !== $issues ? ' disabled' : '' ) . '>' . esc_html(
+					/* translators: %s: entry fee such as £150. */
+					sprintf( __( 'Pay %s (demo)', 'cgc' ), $fee )
+				) . '</button></form>';
+				echo '<p class="cgc-portal__help">' . esc_html__( 'Demo payment: no card is charged.', 'cgc' ) . '</p>';
+			} else {
+				echo '<p>' . esc_html__( 'The captain pays the entry fee.', 'cgc' ) . '</p>';
+			}
+		} elseif ( null !== $payment && 'paid' === $payment['status'] ) {
+			echo '<div class="cgc-portal__ticket"><h4>' . esc_html__( 'Your ticket', 'cgc' ) . '</h4><p>' . esc_html(
+				/* translators: 1: team name, 2: payment reference. */
+				sprintf( __( '%1$s is entered. Payment reference %2$s.', 'cgc' ), (string) $team['name'], (string) $payment['provider_ref'] )
+			) . '</p><p><span class="cgc-portal__badge">' . esc_html( PaymentService::status_label( $payment ) ) . '</span> ' . esc_html( Money::format( (int) $payment['amount_pence'], (string) $payment['currency'] ) ) . '</p></div>';
+		}
+		echo '</section>';
 	}
 
 	/**
@@ -405,7 +492,7 @@ final class PortalView {
 		$status = (string) $player['verification_status'];
 		$rounds = (int) $player['rounds_12m'];
 
-		echo '<div class="cgc-portal__card" id="cgc-profile"><h3>' . esc_html__( 'Your handicap', 'cgc' ) . '</h3>';
+		echo '<div class="cgc-card" id="cgc-profile"><h3 class="cgc-card__title">' . esc_html__( 'Your handicap', 'cgc' ) . '</h3>';
 		echo '<p class="cgc-portal__meta">' . esc_html__( 'Tier', 'cgc' ) . ': <span class="cgc-portal__badge" data-cgc-tier-badge data-t1="' . esc_attr( (string) TierBadge::min_rounds( 1 ) ) . '" data-t2="' . esc_attr( (string) TierBadge::min_rounds( 2 ) ) . '" data-none="' . esc_attr( __( 'No tier', 'cgc' ) ) . '">' . esc_html( TierBadge::label( $rounds ) ) . '</span> &middot; ' . esc_html( self::verification_label( $status ) ) . '</p>';
 		echo '<p class="cgc-portal__help">' . esc_html__( 'Tier 1 is 12 or more rounds in the last 12 months. Tier 2 is 3 to 11. With fewer than 3 you cannot be verified. An index above 28 plays as 28.', 'cgc' ) . '</p>';
 		$cap_note = Eligibility::cap_note( null === $player['handicap_index'] ? null : (float) $player['handicap_index'] );
@@ -413,7 +500,7 @@ final class PortalView {
 			echo '<p class="cgc-portal__notice" role="status" data-cgc-cap-note>' . esc_html( $cap_note ) . '</p>';
 		}
 
-		self::form_open( 'cgc_profile_save' );
+		self::form_open( 'cgc_profile_save', 'cgc-portal__form--grid' );
 		self::select(
 			'cgc-pf-gender',
 			'gender',
@@ -426,7 +513,7 @@ final class PortalView {
 			true
 		);
 		self::field( 'cgc-pf-dob', 'dob', __( 'Date of birth', 'cgc' ), 'date', true, array(), (string) $player['dob'] );
-		echo '<p><label><input type="checkbox" name="is_pro" value="1"' . checked( ! empty( $player['is_pro'] ), true, false ) . '> ' . esc_html__( 'I am a professional', 'cgc' ) . '</label></p>';
+		echo '<p class="cgc-tick"><label><input type="checkbox" name="is_pro" value="1"' . checked( ! empty( $player['is_pro'] ), true, false ) . '> ' . esc_html__( 'I am a professional', 'cgc' ) . '</label></p>';
 		self::field( 'cgc-pf-club', 'home_club_name', __( 'Home club', 'cgc' ), 'text', false, array( 'maxlength' => '100' ), (string) ( $player['home_club_name'] ?? '' ) );
 		self::select( 'cgc-pf-body', 'governing_body', __( 'Governing body', 'cgc' ), array( '' => __( 'Choose one', 'cgc' ) ) + HandicapService::governing_bodies(), (string) $player['governing_body'], false );
 		self::field( 'cgc-pf-whs', 'whs_id', __( 'WHS ID', 'cgc' ), 'text', false, array( 'maxlength' => '30' ), (string) ( $player['whs_id'] ?? '' ) );
@@ -492,20 +579,6 @@ final class PortalView {
 			echo '<option value="' . esc_attr( (string) $value ) . '"' . selected( $selected, (string) $value, false ) . '>' . esc_html( $text ) . '</option>';
 		}
 		echo '</select></p>';
-	}
-
-	/**
-	 * Words for a role.
-	 *
-	 * @param string $role Role key.
-	 */
-	private static function role_label( string $role ): string {
-		$labels = array(
-			Eligibility::ROLE_CAPTAIN => __( 'Captain', 'cgc' ),
-			Eligibility::ROLE_PLAYER2 => __( 'Second player', 'cgc' ),
-			Eligibility::ROLE_RESERVE => __( 'Reserve', 'cgc' ),
-		);
-		return $labels[ $role ] ?? $role;
 	}
 
 	/**

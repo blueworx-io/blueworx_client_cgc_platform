@@ -145,43 +145,11 @@ final class PortalMatches {
 	}
 
 	/**
-	 * Prints the matches card (and the open match) inside the portal.
-	 *
-	 * @param array<string, mixed> $team   The player's team.
-	 * @param array<string, mixed> $player The player.
-	 */
-	public static function render( array $team, array $player ): void {
-		$wanted  = isset( $_GET['cgc_match'] ) ? absint( $_GET['cgc_match'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only view choice.
-		$matches = MatchRepository::for_team( (int) $team['id'] );
-		if ( array() === $matches && 0 === $wanted ) {
-			return;
-		}
-		echo '<div class="cgc-portal__card" id="cgc-matches"><h3>' . esc_html__( 'Your matches', 'cgc' ) . '</h3>';
-		if ( array() === $matches ) {
-			echo '<p class="cgc-portal__help">' . esc_html__( 'Your matches appear here once the draw is published.', 'cgc' ) . '</p>';
-		}
-		echo '<ul class="cgc-portal__members" data-cgc-matches>';
-		foreach ( $matches as $fixture ) {
-			$url = Portal::url( array( 'cgc_match' => (string) $fixture['id'] ) ) . '#cgc-match';
-			echo '<li><a href="' . esc_url( $url ) . '">' . esc_html( (string) $fixture['code'] ) . '</a> ' . esc_html( (string) $fixture['team_a_name'] . ' v ' . (string) $fixture['team_b_name'] ) . ' <span class="cgc-portal__badge">' . esc_html( MatchAdmin::status_label( $fixture ) ) . '</span> <span class="cgc-portal__help">' . esc_html(
-				/* translators: %s: deadline date. */
-				sprintf( __( 'Play by %s', 'cgc' ), empty( $fixture['deadline_at'] ) ? '-' : Admin::date_long( (string) $fixture['deadline_at'] ) )
-			) . '</span></li>';
-		}
-		echo '</ul>';
-		if ( $wanted > 0 ) {
-			self::detail( $wanted, (int) $player['id'] );
-		}
-		echo '</div>';
-	}
-
-	/**
 	 * One match: its state, the forms that fit it, the proposal history, and the chat.
 	 *
-	 * @param int $match_id  Match.
-	 * @param int $player_id The signed-in player.
+	 * @param int $match_id Match.
 	 */
-	private static function detail( int $match_id, int $player_id ): void {
+	public static function detail( int $match_id ): void {
 		$fixture = MatchRepository::get( $match_id );
 		$user    = get_current_user_id();
 		if ( null === $fixture || ! ChatService::can_use( $fixture, $user ) ) {
@@ -192,8 +160,8 @@ final class PortalMatches {
 		$core    = MatchRepository::team_of_user( $fixture, $user, true );
 		$member  = MatchRepository::team_of_user( $fixture, $user, false );
 		$status  = (string) $fixture['status'];
-		echo '<div id="cgc-match" data-match="' . esc_attr( (string) $match_id ) . '"><h4>' . esc_html( (string) $fixture['code'] ) . '</h4>';
-		echo '<p class="cgc-portal__meta">' . esc_html( (string) $fixture['team_a_name'] . ' v ' . (string) $fixture['team_b_name'] ) . ' &middot; <span data-cgc-status="' . esc_attr( $status ) . '">' . esc_html( MatchAdmin::status_label( $fixture ) ) . '</span></p>';
+		echo '<div id="cgc-match" class="cgc-col" data-match="' . esc_attr( (string) $match_id ) . '"><section class="cgc-card" id="cgc-arrange"><div class="cgc-card__head"><h3 class="cgc-card__title">' . esc_html__( 'Match details', 'cgc' ) . '</h3><span class="cgc-pill" data-cgc-status="' . esc_attr( $status ) . '">' . esc_html( MatchAdmin::status_label( $fixture ) ) . '</span></div>';
+		echo '<p class="cgc-portal__meta">' . esc_html( (string) $fixture['team_a_name'] . ' v ' . (string) $fixture['team_b_name'] . ' · ' . (string) $fixture['code'] ) . '</p>';
 		if ( ! empty( $fixture['scheduled_at'] ) ) {
 			echo '<p>' . esc_html(
 				/* translators: 1: date and time, 2: course. */
@@ -204,27 +172,32 @@ final class PortalMatches {
 			/* translators: %s: deadline date and time. */
 			sprintf( __( 'The match must be played by %s.', 'cgc' ), Admin::date_long( (string) $fixture['deadline_at'] ) )
 		) . '</p>';
-
-		if ( $core > 0 ) {
-			if ( in_array( $status, array( MatchRepository::OPEN, MatchRepository::PROPOSING ), true ) ) {
-				self::proposal_forms( $fixture, $core );
-			}
-			if ( MatchRepository::AGREED === $status ) {
-				self::agreed_forms( $fixture );
-			}
-			if ( MatchRepository::SUSPENDED === $status ) {
-				self::suspended_view( $fixture );
-			}
-			if ( in_array( $status, MatchRepository::ARRANGING, true ) ) {
-				self::lineup_form( $fixture, $core );
-			}
+		if ( $core > 0 && in_array( $status, array( MatchRepository::OPEN, MatchRepository::PROPOSING ), true ) ) {
+			self::proposal_forms( $fixture, $core );
+		} elseif ( $core > 0 && MatchRepository::AGREED === $status ) {
+			self::agreed_forms( $fixture );
+		} elseif ( $core > 0 && MatchRepository::SUSPENDED === $status ) {
+			self::suspended_view( $fixture );
 		}
 		if ( $member > 0 ) {
-			PortalResults::render( $fixture, $core );
 			self::history( $match_id );
-			self::chat( $fixture, $user );
 		}
-		unset( $player_id );
+		echo '</section>';
+
+		if ( $core > 0 && in_array( $status, MatchRepository::ARRANGING, true ) ) {
+			echo '<section class="cgc-card" id="cgc-lineup">';
+			self::lineup_form( $fixture, $core );
+			echo '</section>';
+		}
+		if ( $member > 0 ) {
+			ob_start();
+			PortalResults::render( $fixture, $core );
+			$result = (string) ob_get_clean();
+			if ( '' !== $result ) {
+				echo '<section class="cgc-card" id="cgc-result">' . $result . '</section>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- PortalResults escapes each value it prints.
+			}
+			self::chat( $fixture, $user, __( 'Match chat', 'cgc' ) );
+		}
 		echo '</div>';
 	}
 
@@ -256,7 +229,7 @@ final class PortalMatches {
 			self::form_open( 'cgc_match_accept', (int) $fixture['id'] );
 			echo '<input type="hidden" name="proposal_id" value="' . esc_attr( (string) $proposal['id'] ) . '">';
 			foreach ( $proposal['slots'] as $i => $slot ) {
-				echo '<p><label><input type="radio" name="slot" value="' . esc_attr( (string) $i ) . '"' . ( 0 === $i ? ' checked' : '' ) . '> ' . esc_html( Admin::date_long( (string) $slot ) ) . '</label></p>';
+				echo '<p class="cgc-tick"><label><input type="radio" name="slot" value="' . esc_attr( (string) $i ) . '"' . ( 0 === $i ? ' checked' : '' ) . '> ' . esc_html( Admin::date_long( (string) $slot ) ) . '</label></p>';
 			}
 			if ( empty( $proposal['course_id'] ) ) {
 				if ( $is_home ) {
@@ -274,9 +247,9 @@ final class PortalMatches {
 			echo '<input type="hidden" name="proposal_id" value="' . esc_attr( (string) $proposal['id'] ) . '"><label>' . esc_html__( 'Why do these dates not work?', 'cgc' ) . ' <input type="text" name="reason" required maxlength="500"></label> <button type="submit" class="cgc-portal__button cgc-portal__button--secondary">' . esc_html__( 'Decline', 'cgc' ) . '</button></form></div>';
 		}
 
-		echo '<h5>' . esc_html__( 'Propose dates', 'cgc' ) . '</h5>';
+		echo '<h4>' . esc_html__( 'Propose dates', 'cgc' ) . '</h4>';
 		echo '<p class="cgc-portal__help">' . esc_html__( 'Propose at least 3 dates, 2 of them on separate weekends (a Saturday or Sunday). If the other team has proposed dates, this counters them.', 'cgc' ) . '</p>';
-		self::form_open( 'cgc_match_propose', (int) $fixture['id'] );
+		self::form_open( 'cgc_match_propose', (int) $fixture['id'], 'cgc-portal__form--grid' );
 		for ( $i = 1; $i <= 4; $i++ ) {
 			echo '<p><label>' . esc_html(
 				/* translators: %d: date number. */
@@ -309,10 +282,10 @@ final class PortalMatches {
 	 * @param array<string, mixed> $fixture Match row.
 	 */
 	private static function agreed_forms( array $fixture ): void {
-		echo '<h5>' . esc_html__( 'Cancel or suspend', 'cgc' ) . '</h5>';
+		echo '<h4>' . esc_html__( 'Cancel or suspend', 'cgc' ) . '</h4>';
 		echo '<p class="cgc-portal__help">' . esc_html__( 'Cancelling with less than 24 hours notice, without a valid emergency, may forfeit the match. The organiser decides.', 'cgc' ) . '</p>';
 		self::form_open( 'cgc_match_cancel', (int) $fixture['id'] );
-		echo '<label>' . esc_html__( 'Reason', 'cgc' ) . ' <input type="text" name="reason" required maxlength="500"></label> <label><input type="checkbox" name="emergency" value="1"> ' . esc_html__( 'It is an emergency', 'cgc' ) . '</label> <button type="submit" class="cgc-portal__button cgc-portal__button--secondary">' . esc_html__( 'Cancel the match date', 'cgc' ) . '</button></form>';
+		echo '<label>' . esc_html__( 'Reason', 'cgc' ) . ' <input type="text" name="reason" required maxlength="500"></label> <span class="cgc-tick"><label><input type="checkbox" name="emergency" value="1"> ' . esc_html__( 'It is an emergency', 'cgc' ) . '</label></span> <button type="submit" class="cgc-portal__button cgc-portal__button--secondary">' . esc_html__( 'Cancel the match date', 'cgc' ) . '</button></form>';
 		self::form_open( 'cgc_match_suspend', (int) $fixture['id'] );
 		echo '<label>' . esc_html__( 'Hole play stopped on', 'cgc' ) . ' <input type="number" name="hole" min="1" max="18" required></label> <label>' . esc_html__( 'Score at that point', 'cgc' ) . ' <input type="text" name="score" required maxlength="100"></label> <button type="submit" class="cgc-portal__button cgc-portal__button--secondary">' . esc_html__( 'Suspend play', 'cgc' ) . '</button></form>';
 	}
@@ -345,10 +318,10 @@ final class PortalMatches {
 	 */
 	private static function lineup_form( array $fixture, int $team ): void {
 		$chosen = ScheduleService::lineup( (int) $fixture['id'], $team );
-		echo '<h5>' . esc_html__( 'Lineup', 'cgc' ) . '</h5><p class="cgc-portal__help">' . esc_html__( 'The captain or the second player must play every match. Reserves can step in for the other place.', 'cgc' ) . '</p>';
+		echo '<h3 class="cgc-card__title">' . esc_html__( 'Lineup', 'cgc' ) . '</h3><p class="cgc-portal__help">' . esc_html__( 'The captain or the second player must play every match. Reserves can step in for the other place.', 'cgc' ) . '</p>';
 		self::form_open( 'cgc_match_lineup', (int) $fixture['id'] );
 		foreach ( TeamRepository::members( $team, true ) as $member ) {
-			echo '<p><label><input type="checkbox" name="players[]" value="' . esc_attr( (string) $member['player_id'] ) . '"' . ( in_array( (int) $member['player_id'], $chosen, true ) ? ' checked' : '' ) . '> ' . esc_html( (string) $member['display_name'] ) . ' <span class="cgc-portal__badge">' . esc_html( (string) $member['role'] ) . '</span></label></p>';
+			echo '<p class="cgc-tick"><label><input type="checkbox" name="players[]" value="' . esc_attr( (string) $member['player_id'] ) . '"' . ( in_array( (int) $member['player_id'], $chosen, true ) ? ' checked' : '' ) . '> ' . esc_html( (string) $member['display_name'] ) . ' <span class="cgc-portal__badge">' . esc_html( PortalScreens::place( (string) $member['role'] ) ) . '</span></label></p>';
 		}
 		echo '<button type="submit" class="cgc-portal__button">' . esc_html__( 'Save lineup', 'cgc' ) . '</button></form>';
 	}
@@ -363,7 +336,7 @@ final class PortalMatches {
 		if ( array() === $history ) {
 			return;
 		}
-		echo '<h5>' . esc_html__( 'Proposal history', 'cgc' ) . '</h5><ul class="cgc-portal__members" data-cgc-history>';
+		echo '<h4>' . esc_html__( 'Proposal history', 'cgc' ) . '</h4><ul class="cgc-portal__members" data-cgc-history>';
 		foreach ( $history as $proposal ) {
 			$dates = implode( ', ', array_map( static fn( $slot ): string => Admin::date_long( (string) $slot ), $proposal['slots'] ) );
 			echo '<li>' . esc_html( (string) $proposal['team_name'] ) . ': ' . esc_html( $dates ) . ' <span class="cgc-portal__badge">' . esc_html( (string) $proposal['status'] ) . '</span></li>';
@@ -374,25 +347,39 @@ final class PortalMatches {
 	/**
 	 * The match chat.
 	 *
-	 * @param array<string, mixed> $fixture Match row.
-	 * @param int                  $user  Signed-in user.
+	 * @param array<string, mixed> $fixture   Match row with names.
+	 * @param int                  $user      Signed-in user.
+	 * @param string               $title     Heading.
+	 * @param bool                 $messaging Whether it is on the Messaging screen, so sending comes back there.
 	 */
-	private static function chat( array $fixture, int $user ): void {
+	public static function chat( array $fixture, int $user, string $title, bool $messaging = false ): void {
 		$match_id = (int) $fixture['id'];
 		$messages = ChatService::messages( $match_id, $user );
 		$messages = is_wp_error( $messages ) ? array() : $messages;
 		$last     = 0;
+		$mine     = MatchRepository::team_of_user( $fixture, $user, false );
+		$other    = MatchRepository::opponent( $fixture, $mine );
 		// The file's own change time is the version, so a changed script is never served from a browser's old copy.
 		wp_enqueue_script( 'cgc-chat', plugins_url( 'assets/cgc-chat.js', CGC_PLUGIN_FILE ), array(), CGC_VERSION . '.' . (string) filemtime( dirname( CGC_PLUGIN_FILE ) . '/assets/cgc-chat.js' ), true );
-		echo '<h5>' . esc_html__( 'Match chat', 'cgc' ) . '</h5><p class="cgc-portal__help">' . esc_html__( 'Both teams, their reserves and the organisers can read this chat. Flag a message that breaks the rules.', 'cgc' ) . '</p>';
-		echo '<div class="cgc-chat" data-cgc-chat data-match="' . esc_attr( (string) $match_id ) . '" data-ajax="' . esc_url( admin_url( 'admin-ajax.php' ) ) . '" data-nonce="' . esc_attr( wp_create_nonce( 'cgc_chat_poll' ) ) . '" data-interval="30000" aria-live="polite"><div class="cgc-chat__messages" data-cgc-chat-messages>';
+		echo '<section class="cgc-card cgc-chatcard" id="cgc-chat"><div class="cgc-chatcard__head">' . FrontViews::pair( $other, MatchRepository::team_name( $other ), false ) . '<div><h3 class="cgc-chatcard__title">' . esc_html( $title ) . '</h3><p>' . esc_html( (string) $fixture['team_a_name'] . ' vs ' . (string) $fixture['team_b_name'] . ' · ' . FrontViews::short_code( (string) $fixture['code'] ) ) . '</p></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- FrontViews::pair() returns escaped HTML.
+		if ( $messaging ) {
+			echo '<a class="cgc-chip" href="' . esc_url( Portal::url( array( 'cgc_match' => (string) $match_id ) ) . '#cgc-match' ) . '">' . esc_html__( 'Open the match', 'cgc' ) . '</a>';
+		}
+		echo '</div><div class="cgc-chat" data-cgc-chat data-match="' . esc_attr( (string) $match_id ) . '" data-ajax="' . esc_url( admin_url( 'admin-ajax.php' ) ) . '" data-nonce="' . esc_attr( wp_create_nonce( 'cgc_chat_poll' ) ) . '" data-interval="30000" aria-live="polite"><div class="cgc-chat__messages" data-cgc-chat-messages tabindex="0" role="region" aria-label="' . esc_attr__( 'Messages', 'cgc' ) . '">';
 		foreach ( $messages as $message ) {
 			$last = max( $last, $message['id'] );
 			echo self::message_html( $message, $match_id ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- message_html() escapes each value.
 		}
+		if ( array() === $messages ) {
+			echo '<p class="cgc-note">' . esc_html__( 'No messages yet. Say hello and suggest some dates.', 'cgc' ) . '</p>';
+		}
 		echo '</div><span data-cgc-chat-last="' . esc_attr( (string) $last ) . '" hidden></span></div>';
-		self::form_open( 'cgc_chat_post', $match_id );
-		echo '<label>' . esc_html__( 'Message', 'cgc' ) . ' <textarea name="body" rows="2" required maxlength="1000"></textarea></label> <button type="submit" class="cgc-portal__button">' . esc_html__( 'Send', 'cgc' ) . '</button></form>';
+		self::form_open( 'cgc_chat_post', $match_id, 'cgc-chatcard__form' );
+		if ( $messaging ) {
+			echo '<input type="hidden" name="cgc_from" value="messages">';
+		}
+		echo '<label class="cgc-sr" for="cgc-chat-body">' . esc_html__( 'Message', 'cgc' ) . '</label><textarea id="cgc-chat-body" name="body" rows="1" required maxlength="1000" placeholder="' . esc_attr__( 'Message both teams…', 'cgc' ) . '"></textarea><button type="submit" class="cgc-send" aria-label="' . esc_attr__( 'Send', 'cgc' ) . '">' . AppShell::icon( 'send', 16 ) . '</button></form>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- AppShell::icon() returns escaped HTML.
+		echo '<p class="cgc-portal__help cgc-chatcard__help">' . esc_html__( 'Both teams, their reserves and the organisers can read this chat. Flag a message that breaks the rules.', 'cgc' ) . '</p></section>';
 	}
 
 	/**
@@ -403,17 +390,17 @@ final class PortalMatches {
 	 */
 	private static function message_html( array $message, int $match_id ): string {
 		$html  = '<div class="cgc-chat__message' . ( $message['mine'] ? ' cgc-chat__message--mine' : '' ) . '" data-message="' . esc_attr( (string) $message['id'] ) . '">';
-		$html .= '<strong>' . esc_html( $message['author'] ) . '</strong> <span class="cgc-portal__help">' . esc_html( Admin::date_long( $message['created_at'] ) ) . '</span>';
-		$html .= '<p>' . esc_html( $message['body'] ) . '</p>';
+		$html .= '<div class="cgc-chat__bubble"><strong>' . esc_html( $message['author'] . ( $message['mine'] ? ' ' . __( '(you)', 'cgc' ) : '' ) ) . '</strong><p>' . esc_html( $message['body'] ) . '</p></div>';
+		$html .= '<div class="cgc-chat__foot"><span>' . esc_html( Admin::date( $message['created_at'] ) ) . '</span>';
 		if ( $message['hidden'] ) {
-			return $html . '</div>';
+			return $html . '</div></div>';
 		}
 		if ( $message['flagged'] ) {
-			return $html . '<span class="cgc-portal__badge">' . esc_html__( 'Flagged', 'cgc' ) . '</span></div>';
+			return $html . '<span class="cgc-portal__badge">' . esc_html__( 'Flagged', 'cgc' ) . '</span></div></div>';
 		}
 		$html .= '<form method="post" class="cgc-portal__inline" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="cgc_chat_flag"><input type="hidden" name="message_id" value="' . esc_attr( (string) $message['id'] ) . '"><input type="hidden" name="match_id" value="' . esc_attr( (string) $match_id ) . '">';
 		$html .= wp_nonce_field( 'cgc_chat_flag', '_cgc_nonce', false, false );
-		return $html . '<button type="submit" class="cgc-portal__button cgc-portal__button--link">' . esc_html__( 'Flag', 'cgc' ) . '</button></form></div>';
+		return $html . '<button type="submit" class="cgc-portal__button cgc-portal__button--link">' . esc_html__( 'Flag', 'cgc' ) . '</button></form></div></div>';
 	}
 
 	/**
@@ -421,9 +408,10 @@ final class PortalMatches {
 	 *
 	 * @param string $action   Handler name.
 	 * @param int    $match_id Match the form is about.
+	 * @param string $extra    More CSS classes.
 	 */
-	public static function form_open( string $action, int $match_id ): void {
-		echo '<form method="post" class="cgc-portal__form" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" data-cgc-form="' . esc_attr( $action ) . '">';
+	public static function form_open( string $action, int $match_id, string $extra = '' ): void {
+		echo '<form method="post" class="' . esc_attr( trim( 'cgc-portal__form ' . $extra ) ) . '" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" data-cgc-form="' . esc_attr( $action ) . '">';
 		echo '<input type="hidden" name="action" value="' . esc_attr( $action ) . '"><input type="hidden" name="match_id" value="' . esc_attr( (string) $match_id ) . '">';
 		wp_nonce_field( $action, '_cgc_nonce', false );
 	}
@@ -446,8 +434,13 @@ final class PortalMatches {
 	 */
 	private static function finish( ?WP_Error $error, string $success, int $match_id ): never {
 		$flash = null === $error ? Portal::flash( 'success', $success ) : Portal::flash( 'error', $error->get_error_message() );
-		$url   = Portal::url( $match_id > 0 ? array( 'cgc_match' => (string) $match_id ) : array() );
-		wp_safe_redirect( add_query_arg( 'cgc_f', $flash, $url ) . ( $match_id > 0 ? '#cgc-match' : '' ) );
+		$args  = $match_id > 0 ? array( 'cgc_match' => (string) $match_id ) : array();
+		// A message sent from the Messaging screen comes back there.
+		$chat = isset( $_POST['cgc_from'] ) && 'messages' === $_POST['cgc_from']; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce checked in dispatch(); compared with a fixed word.
+		if ( $chat ) {
+			$args['cgc_tab'] = 'messages';
+		}
+		wp_safe_redirect( add_query_arg( 'cgc_f', $flash, Portal::url( $args ) ) . ( $match_id > 0 && ! $chat ? '#cgc-match' : '' ) );
 		exit;
 	}
 }

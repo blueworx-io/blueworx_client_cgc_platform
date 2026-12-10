@@ -532,7 +532,7 @@ final class Admin {
 	 */
 	public static function date_long( string $mysql ): string {
 		$stamp = strtotime( $mysql . ' UTC' );
-		return false === $stamp ? $mysql : wp_date( 'j M Y H:i T', $stamp );
+		return false === $stamp ? $mysql : str_replace( 'GMT+0000', 'GMT', (string) wp_date( 'j M Y H:i T', $stamp ) );
 	}
 
 	/**

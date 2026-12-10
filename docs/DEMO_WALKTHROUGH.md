@@ -10,7 +10,7 @@ wp cgc snapshot build-presets      # plays the whole season once and saves a sna
 
 Without WP-CLI: `php tests/integration/demo-run.php <path-to-wordpress> reset seed:42` and then the `sim:` and `snapshot:` steps (see HANDOVER.md). With the snapshots in place, every jump below takes about 30 seconds. Without them a jump plays the season on from where it is and can take minutes.
 
-Open **CGC > Demo console**. The date slider and the ten presets are at the top. The sign-in bar at the bottom of every screen switches between Super Admin, Tournament Admin and Player.
+Open **CGC > Demo console**. The date slider and the ten presets are at the top. "Viewing as" at the top of every screen switches between Super Admin, Tournament Admin, Player and the public site.
 
 | Min | Moment | Preset | What to open and say |
 |---|---|---|---|

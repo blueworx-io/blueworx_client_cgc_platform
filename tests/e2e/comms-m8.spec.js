@@ -48,6 +48,9 @@ async function portalAs( browser, baseURL, team, role = 'captain' ) {
 	const page = await context.newPage();
 	await login( page, team.logins[ role ], PASSWORD );
 	await page.goto( S.portal );
+	// The bell opens the list of notifications.
+	await page.locator( '[data-cgc-bell]' ).click();
+	await page.waitForURL( /cgc_tab=alerts/ );
 	await noPhpProblems( page );
 	return page;
 }

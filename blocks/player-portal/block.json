@@ -19,7 +19,6 @@
 		"customClassName": false
 	},
 	"editorScript": "file:./edit.js",
-	"style": "file:./style.css",
 	"viewScript": "file:./view.js",
 	"render": "file:./render.php"
 }
