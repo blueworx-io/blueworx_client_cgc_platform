@@ -47,7 +47,7 @@ final class Presets {
 			array(
 				'key'   => 'main-r1-mid',
 				'label' => __( 'Main R1 mid-way', 'cgc' ),
-				'at'    => '2027-05-10 12:00',
+				'at'    => '2027-05-08 12:00',
 			),
 			array(
 				'key'   => 'second-chance-populated',

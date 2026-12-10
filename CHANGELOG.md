@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.3
+
+- The "Main R1 mid-way" preset is now Saturday 8 May at noon, so there are matches to score and a dispute to rule on during the walkthrough. The walkthrough matches what each screen shows.
+
 ## 0.12.2
 
 - The presets on the Demo console have their own card, in the shared admin style.

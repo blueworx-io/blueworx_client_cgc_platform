@@ -96,6 +96,11 @@ final class DemoRngTest extends TestCase {
 		$this->assertCount( 10, Presets::all() );
 	}
 
+	public function test_round_one_mid_way_is_a_saturday_at_noon(): void {
+		// The bots play in the evening, so on a Saturday at noon the walkthrough still has matches to score by hand.
+		$this->assertSame( 'Saturday 12:00', gmdate( 'l H:i', (int) strtotime( (string) ( Presets::get( 'main-r1-mid' )['at'] ?? '' ) . ' UTC' ) ) );
+	}
+
 	public function test_only_presets_still_to_come_are_built(): void {
 		$this->assertCount( 10, Presets::due( '2027-01-15 09:00' ) );
 		$this->assertSame( 'regional-finals-week', Presets::due( '2027-10-05 08:00' )[0]['key'] );
