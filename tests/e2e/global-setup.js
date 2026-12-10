@@ -912,6 +912,12 @@ add_action( 'init', function () {
 		);
 		$wpdb->insert( $p . 'courses', $base + array( 'name' => 'M4 Test Course', 'club' => 'M4 Club' ) );
 		$out = array( 'group' => $gid, 'matches' => $m, 'teams' => $t, 'ui_a' => $ui_a, 'ui_b' => $ui_b, 'course' => (int) $wpdb->insert_id );
+	} elseif ( 'early' === $mode ) {
+		// A round 2 match whose two teams are both known while round 1 is still being played.
+		$like = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$p}matches WHERE id = %d", absint( $_GET['like'] ?? 0 ) ), ARRAY_A );
+		$wpdb->insert( $p . 'matches', array( 'tenant_id' => 1, 'created_at' => $now, 'updated_at' => $now, 'stage_id' => $like['stage_id'], 'group_id' => $like['group_id'], 'bracket' => 'main', 'round_no' => 2, 'slot' => 3, 'code' => 'M4-M11', 'team_a_id' => $like['team_a_id'], 'team_b_id' => $like['team_b_id'], 'home_team_id' => $like['team_a_id'], 'status' => 'pending_opponent', 'deadline_at' => '2027-06-20 23:59:00', 'source' => 'admin' ) );
+		$out = array( 'id' => (int) $wpdb->insert_id );
+		\CGC\Championship\Infrastructure\MatchAdvancer::settle( $out['id'], 1 );
 	} elseif ( 'sweep' === $mode ) {
 		$out = \CGC\Championship\Jobs\MatchJobs::sweep();
 	} elseif ( 'state' === $mode ) {

@@ -98,6 +98,16 @@ final class MatchRepository {
 	}
 
 	/**
+	 * When the round of a match opens, or null when it has no opening time.
+	 *
+	 * @param array<string, mixed> $fixture   Match row.
+	 * @param int                  $tenant_id Tenant.
+	 */
+	public static function opens_at( array $fixture, int $tenant_id = 1 ): ?DateTimeImmutable {
+		return self::time( self::window( $fixture, $tenant_id )['opens_at'] );
+	}
+
+	/**
 	 * Matches of a team that are drawn against a known opponent, soonest deadline first.
 	 *
 	 * @param int $team_id   Team.

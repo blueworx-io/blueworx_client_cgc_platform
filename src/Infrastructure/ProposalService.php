@@ -438,7 +438,7 @@ final class ProposalService {
 			return new WP_Error( 'cgc_not_arranging', __( 'This match is not waiting for dates.', 'cgc' ) );
 		}
 		// Dates can be proposed once the round has opened, so the opening job (and the 48-hour clock) starts from the same moment for everyone.
-		$opens = MatchRepository::time( MatchRepository::window( $fixture, $tenant_id )['opens_at'] );
+		$opens = MatchRepository::opens_at( $fixture, $tenant_id );
 		if ( null !== $opens && $opens > Clock::now() ) {
 			return new WP_Error( 'cgc_round_not_open', __( 'This round has not opened yet. You can propose dates once it does.', 'cgc' ) );
 		}

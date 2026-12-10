@@ -293,7 +293,8 @@ final class EscalationService {
 	}
 
 	/**
-	 * Start of the silence: the later of when the match opened and the last proposal.
+	 * Start of the silence: the latest of when the match was drawn, when its round opened and the last proposal. Nobody
+	 * can propose before the round opens, so nobody is silent until then.
 	 *
 	 * @param int $match_id  Match.
 	 * @param int $tenant_id Tenant.
@@ -303,6 +304,11 @@ final class EscalationService {
 		foreach ( MatchRepository::events( $match_id, 'activated', $tenant_id ) as $event ) {
 			$at   = MatchRepository::time( (string) ( $event['payload']['at'] ?? '' ) );
 			$base = null !== $at && ( null === $base || $at > $base ) ? $at : $base;
+		}
+		$fixture = null === $base ? null : MatchRepository::get( $match_id, $tenant_id );
+		$opens   = null === $fixture ? null : MatchRepository::opens_at( $fixture, $tenant_id );
+		if ( null !== $base && null !== $opens && $opens > $base ) {
+			$base = $opens;
 		}
 		$proposed = MatchRepository::time( ProposalService::last_proposed_at( $match_id, $tenant_id ) );
 		if ( null !== $proposed && ( null === $base || $proposed > $base ) ) {

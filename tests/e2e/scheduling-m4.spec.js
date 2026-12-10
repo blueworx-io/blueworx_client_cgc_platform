@@ -428,3 +428,26 @@ test( 'coin_toss_mode date makes the toss decide the date instead of the winner'
 	expect( m7.match.deadline_at ).toBe( '2027-05-30 23:59:00' );
 	await probe( 'setting', { value: 'winner' } );
 } );
+
+test( 'a match drawn before its round opens is not chased until 48 hours after the opening', async () => {
+	await clock( '2027-05-10 12:00:00' );
+	const { id } = await probe( 'early', { like: String( S.m.m8 ) } );
+	const drawn = await state( id );
+	expect( drawn.match.status ).toBe( 'open' );
+	expect( drawn.messages.join( ' ' ) ).toContain( 'You can propose dates from' );
+
+	// Nobody is able to propose yet, so nobody is told off for being silent, and the screen says when it opens.
+	await clock( '2027-05-20 12:00:00' );
+	expect( ( await probe( 'escalate', { id: String( id ) } ) ).steps ).toEqual( [] );
+	await openMatch( S.pages.a, id );
+	await expect( S.pages.a.locator( '[data-cgc-opens]' ) ).toContainText( 'You can propose dates from' );
+	await expect( S.pages.a.locator( '[data-cgc-form="cgc_match_propose"]' ) ).toHaveCount( 0 );
+
+	// The round opens on 24 May at 00:00.
+	await clock( '2027-05-25 23:59:00' );
+	expect( ( await probe( 'escalate', { id: String( id ) } ) ).steps ).toEqual( [] );
+	await openMatch( S.pages.a, id );
+	await expect( S.pages.a.locator( '[data-cgc-form="cgc_match_propose"]' ) ).toBeVisible();
+	await clock( '2027-05-26 00:00:00' );
+	expect( ( await probe( 'escalate', { id: String( id ) } ) ).steps ).toEqual( [ 1 ] );
+} );

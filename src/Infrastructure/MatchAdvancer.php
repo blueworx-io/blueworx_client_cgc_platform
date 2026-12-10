@@ -639,16 +639,25 @@ final class MatchAdvancer {
 			if ( array() !== $basis && false === MatchRepository::add_event( $target, 'home_set', $home, 0, $basis, $tenant_id ) ) {
 				return MatchTransaction::db_error();
 			}
+			$opens = MatchRepository::opens_at( $row, $tenant_id );
+			$early = null !== $opens && $opens > Clock::now();
 			foreach ( array( $a, $b ) as $team ) {
+				$opponent = MatchRepository::team_name( MatchRepository::opponent( $row, $team ) );
 				NotificationService::team(
 					$team,
 					'match.opened',
-					__( 'Your next match is open', 'cgc' ),
-					sprintf(
+					$early ? __( 'You know your next opponent', 'cgc' ) : __( 'Your next match is open', 'cgc' ),
+					$early ? sprintf(
+						/* translators: 1: match code, 2: opponent, 3: when the round opens (UTC). */
+						__( 'Your opponent for match %1$s is %2$s. You can propose dates from %3$s UTC, when the round opens.', 'cgc' ),
+						(string) $row['code'],
+						$opponent,
+						$opens->format( 'Y-m-d H:i' )
+					) : sprintf(
 						/* translators: 1: match code, 2: opponent. */
 						__( 'Your opponent for match %1$s is %2$s. Propose at least 3 dates, 2 on separate weekends.', 'cgc' ),
 						(string) $row['code'],
-						MatchRepository::team_name( MatchRepository::opponent( $row, $team ) )
+						$opponent
 					),
 					$target,
 					array(),
