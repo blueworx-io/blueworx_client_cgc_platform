@@ -4,12 +4,10 @@
 
 	var slider = document.querySelector( '[data-cgc-slider]' );
 	if ( slider ) {
-		var target = document.querySelector( '[data-cgc-slider-target]' );
 		var label = document.querySelector( '[data-cgc-slider-value]' );
 		var first = new Date( slider.getAttribute( 'data-first' ) + 'T00:00:00Z' );
 		var update = function () {
 			var day = new Date( first.getTime() + parseInt( slider.value, 10 ) * 86400000 );
-			target.value = day.toISOString().slice( 0, 10 );
 			label.textContent = day.toLocaleDateString( 'en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' } );
 		};
 		slider.addEventListener( 'input', update );

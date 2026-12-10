@@ -15,6 +15,7 @@ use CGC\Championship\Clock;
 use CGC\Championship\DemoMode;
 use CGC\Championship\Http\Admin;
 use CGC\Championship\Http\Portal;
+use CGC\Championship\Http\RoleSwitcher;
 use CGC\Championship\Infrastructure\Notifier;
 use CGC\Championship\Infrastructure\Schema;
 use WP_Error;
@@ -97,7 +98,6 @@ final class Console {
 		$seeded   = is_array( $seeded ) ? $seeded : array();
 		$now      = Clock::now();
 		$snaps    = Snapshots::all();
-		$have     = array_column( $snaps, 'name' );
 		$report   = isset( $seeded['seed'] ) ? Report::summary() : array();
 		$first    = new \DateTimeImmutable( self::FIRST, new \DateTimeZone( 'UTC' ) );
 		$last     = new \DateTimeImmutable( self::LAST, new \DateTimeZone( 'UTC' ) );
@@ -132,14 +132,13 @@ final class Console {
 		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" data-cgc-demo-form>';
 		echo '<input type="hidden" name="action" value="' . esc_attr( self::ACTION ) . '"><input type="hidden" name="op" value="jump">';
 		wp_nonce_field( self::ACTION, '_cgc_nonce' );
-		echo '<div class="bw-field"><label class="bw-field__label" for="cgc-demo-slider">' . esc_html__( 'Date', 'cgc' ) . '</label><div class="bw-range"><input type="range" id="cgc-demo-slider" min="0" max="' . esc_attr( (string) $days ) . '" value="' . esc_attr( (string) $position ) . '" data-first="' . esc_attr( self::FIRST ) . '" data-cgc-slider><span class="bw-range__value" data-cgc-slider-value>' . esc_html( $first->modify( '+' . $position . ' days' )->format( 'j M Y' ) ) . '</span></div>';
-		echo '<input type="hidden" name="target" value="' . esc_attr( $first->modify( '+' . $position . ' days' )->format( 'Y-m-d' ) ) . '" data-cgc-slider-target>';
+		echo '<div class="bw-field"><label class="bw-field__label" for="cgc-demo-slider">' . esc_html__( 'Date', 'cgc' ) . '</label><div class="bw-range"><input type="range" id="cgc-demo-slider" name="day" min="0" max="' . esc_attr( (string) $days ) . '" value="' . esc_attr( (string) $position ) . '" data-first="' . esc_attr( self::FIRST ) . '" data-cgc-slider><span class="bw-range__value" data-cgc-slider-value>' . esc_html( $first->modify( '+' . $position . ' days' )->format( 'j M Y' ) ) . '</span></div>';
 		echo '<p class="bw-field__help">' . esc_html__( 'Going forward plays the season on from now. Going back restores the nearest earlier snapshot and plays forward from it.', 'cgc' ) . '</p></div>';
 		echo '<button type="submit" class="bw-btn bw-btn--primary">' . esc_html__( 'Go to this date', 'cgc' ) . '</button></form>';
 
 		echo '<h3 class="bw-card__title" style="margin-top:20px">' . esc_html__( 'Presets', 'cgc' ) . '</h3><div class="bw-toolbar" data-cgc-presets>';
 		foreach ( Presets::all() as $preset ) {
-			$label = $preset['label'] . ' (' . gmdate( 'j M', (int) strtotime( $preset['at'] . ' UTC' ) ) . ')' . ( in_array( $preset['key'], $have, true ) ? '' : '' );
+			$label = $preset['label'] . ' (' . gmdate( 'j M', (int) strtotime( $preset['at'] . ' UTC' ) ) . ')';
 			echo self::button( 'preset', $label, array( 'preset' => $preset['key'] ), 'bw-btn bw-btn--secondary bw-btn--sm' ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Built and escaped in button().
 		}
 		echo '</div><p class="bw-field__help" data-cgc-working hidden>' . esc_html__( 'Working. Playing a stretch of the season can take a few minutes the first time. Leave this page open.', 'cgc' ) . '</p>';
@@ -179,7 +178,7 @@ final class Console {
 		echo '<div class="bw-card__body"><form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" class="bw-toolbar" data-cgc-demo-form><input type="hidden" name="action" value="' . esc_attr( self::ACTION ) . '"><input type="hidden" name="op" value="save">';
 		wp_nonce_field( self::ACTION, '_cgc_nonce' );
 		echo '<label class="bw-field__label" for="cgc-snap-name">' . esc_html__( 'Name', 'cgc' ) . '</label> <input type="text" id="cgc-snap-name" name="name" class="bw-input bw-input--sm" required pattern="[a-z0-9-]+" placeholder="before-round-3"> <button type="submit" class="bw-btn bw-btn--secondary bw-btn--sm">' . esc_html__( 'Save a snapshot now', 'cgc' ) . '</button></form> ';
-		echo self::button( 'build', __( 'Build a snapshot for every preset', 'cgc' ), array(), 'bw-btn bw-btn--secondary bw-btn--sm', __( 'This plays the whole season from the current date and can take 20 minutes or more. Run wp cgc snapshot build-presets instead if you can. Go on?', 'cgc' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Built and escaped in button().
+		echo self::button( 'build', __( 'Build a snapshot for every preset still to come', 'cgc' ), array(), 'bw-btn bw-btn--secondary bw-btn--sm', __( 'This plays the whole season from the current date and can take 20 minutes or more. Run wp cgc snapshot build-presets instead if you can. Go on?', 'cgc' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Built and escaped in button().
 		echo '</div></div></section>';
 	}
 
@@ -259,6 +258,9 @@ final class Console {
 		set_time_limit( 0 );
 		wp_raise_memory_limit( 'admin' );
 
+		// The demo Super Admin has no password to sign in again with, and a reset or restore can replace the account.
+		$as_demo = RoleSwitcher::is_demo_account( get_current_user_id() );
+
 		$op     = isset( $_POST['op'] ) ? sanitize_key( wp_unslash( (string) $_POST['op'] ) ) : '';
 		$name   = isset( $_POST['name'] ) ? sanitize_key( wp_unslash( (string) $_POST['name'] ) ) : '';
 		$result = true;
@@ -271,7 +273,8 @@ final class Console {
 				$done   = __( 'The season is seeded. The clock is at 15 January 2027.', 'cgc' );
 				break;
 			case 'jump':
-				$moved  = Presets::jump( isset( $_POST['target'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['target'] ) ) : '' );
+				// The slider sends its own position (days after the first day), so the date never depends on the page's script.
+				$moved  = isset( $_POST['day'] ) ? Presets::jump( ( new \DateTimeImmutable( self::FIRST ) )->modify( '+' . absint( $_POST['day'] ) . ' days' )->format( 'Y-m-d' ) ) : new WP_Error( 'cgc_no_date', __( 'Choose a date first.', 'cgc' ) );
 				$result = is_wp_error( $moved ) ? $moved : true;
 				$done   = __( 'The clock has moved.', 'cgc' );
 				break;
@@ -298,7 +301,7 @@ final class Console {
 			case 'build':
 				$built  = Presets::build_snapshots();
 				$result = is_wp_error( $built ) ? $built : true;
-				$done   = __( 'A snapshot was saved for every preset.', 'cgc' );
+				$done   = __( 'A snapshot was saved for every preset from the current date on.', 'cgc' );
 				break;
 			case 'reset':
 				$reset  = Reset::run();
@@ -318,6 +321,11 @@ final class Console {
 				exit;
 			default:
 				$result = new WP_Error( 'cgc_bad_op', __( 'That button is not known.', 'cgc' ) );
+		}
+		$super = $as_demo ? RoleSwitcher::seeded_user( 'super' ) : null;
+		if ( null !== $super ) {
+			wp_set_current_user( $super->ID );
+			wp_set_auth_cookie( $super->ID, false );
 		}
 		Admin::back( self::PAGE, $result, $done );
 	}

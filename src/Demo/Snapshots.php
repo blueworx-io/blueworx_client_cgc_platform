@@ -56,12 +56,13 @@ final class Snapshots {
 	}
 
 	/**
-	 * Path of a snapshot.
+	 * Path of a snapshot. The file name ends in a code made from the site's secret keys, because an Nginx server ignores
+	 * the .htaccess above and would hand the file to anyone who guessed its name.
 	 *
 	 * @param string $name Snapshot name.
 	 */
 	public static function path( string $name ): string {
-		return self::directory() . '/' . sanitize_file_name( $name ) . '.json.gz';
+		return self::directory() . '/' . sanitize_file_name( $name ) . '-' . substr( wp_hash( 'cgc-snapshot-' . $name ), 0, 20 ) . '.json.gz';
 	}
 
 	/**
@@ -98,7 +99,7 @@ final class Snapshots {
 		}
 		$in      = '' === implode( ',', $ids ) ? '0' : implode( ',', $ids );
 		$rows   += self::dump( $file, $wpdb->users, "WHERE ID IN ({$in})" );
-		$rows   += self::dump( $file, $wpdb->usermeta, "WHERE user_id IN ({$in})" );
+		$rows   += self::dump( $file, $wpdb->usermeta, "WHERE user_id IN ({$in}) AND meta_key <> 'session_tokens'" );
 		$options = array();
 		foreach ( self::OPTIONS as $option ) {
 			$options[ $option ] = get_option( $option, null );
@@ -166,6 +167,7 @@ final class Snapshots {
 		if ( false === $file ) {
 			return new WP_Error( 'cgc_snapshot_read', __( 'The snapshot file could not be read.', 'cgc' ) );
 		}
+		$sessions = self::sessions();
 		// Emptied first: the snapshot holds the whole of every table.
 		foreach ( Schema::table_names() as $short ) {
 			$wpdb->query( 'DELETE FROM `' . Schema::table( $short ) . '`' ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
@@ -198,7 +200,28 @@ final class Snapshots {
 		gzclose( $file );
 		Reset::cancel_jobs();
 		wp_cache_flush();
+		foreach ( $sessions as $login => $tokens ) {
+			$user = get_user_by( 'login', (string) $login );
+			if ( $user instanceof \WP_User ) {
+				update_user_meta( $user->ID, 'session_tokens', $tokens );
+			}
+		}
 		return $meta + array( 'rows' => $rows );
+	}
+
+	/**
+	 * Who is signed in to a demo account, by login. A restore replaces the demo accounts, and without this everyone
+	 * using one would be signed out by a jump in time.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private static function sessions(): array {
+		global $wpdb;
+
+		$ids  = self::demo_user_ids();
+		$in   = array() === $ids ? '0' : implode( ',', $ids );
+		$rows = (array) $wpdb->get_results( "SELECT u.user_login, m.meta_value FROM {$wpdb->usermeta} m JOIN {$wpdb->users} u ON u.ID = m.user_id WHERE m.meta_key = 'session_tokens' AND m.user_id IN ({$in})", ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Integers only.
+		return array_map( 'maybe_unserialize', array_column( $rows, 'meta_value', 'user_login' ) );
 	}
 
 	/**

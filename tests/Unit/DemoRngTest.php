@@ -95,4 +95,12 @@ final class DemoRngTest extends TestCase {
 		$this->assertNull( Presets::parse( 'next Tuesday' ) );
 		$this->assertCount( 10, Presets::all() );
 	}
+
+	public function test_only_presets_still_to_come_are_built(): void {
+		$this->assertCount( 10, Presets::due( '2027-01-15 09:00' ) );
+		$this->assertSame( 'regional-finals-week', Presets::due( '2027-10-05 08:00' )[0]['key'] );
+		// With the season played out, the earlier snapshots must not be overwritten with the Grand Final.
+		$this->assertSame( array( 'grand-final' ), array_column( Presets::due( '2027-11-26 12:00' ), 'key' ) );
+		$this->assertSame( array(), Presets::due( '2027-11-27 12:00' ) );
+	}
 }

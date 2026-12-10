@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.1
+
+- Moving the date on the Demo console no longer signs out the demo Super Admin or Jordan.
+- "Go to this date" always uses the date on the slider, even if it is pressed before the page has finished loading.
+- Building the preset snapshots late in the season no longer overwrites the earlier ones.
+- Saved snapshots can no longer be downloaded by guessing their name.
+- The browser tests pass on WordPress 7.2.
+
 ## 0.12.0
 
 - M10 Demo console, time travel and handover. New WP-CLI commands (demo mode only): `wp cgc seed` (a whole 2027 season: 12 groups, about 600 teams, players, payments, courses and the hero team Jordan & Riley, or about 2,500 teams with `--scale=full`), `wp cgc simulate --to=<date>` (the draw, proposals, matches, Wedge and typed results, disputes, forfeits, Regional Finals and the Grand Final, all through the plugin's own code, and the same every time for the same seed), `wp cgc time now|set`, `wp cgc golden-tickets draw`, `wp cgc snapshot save|restore|list|build-presets` and `wp cgc reset --yes`.

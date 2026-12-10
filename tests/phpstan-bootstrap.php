@@ -21,8 +21,9 @@ if ( ! class_exists( 'WP_CLI' ) ) {
 	 * Stand-in for WP-CLI's own class (static analysis only).
 	 */
 	class WP_CLI {
-		public static function add_command( string $name, mixed $callable ): void {}
+		public static function add_command( string $name, mixed $handler ): void {}
 		public static function error( string $message ): never {
+			unset( $message );
 			exit( 1 );
 		}
 		public static function success( string $message ): void {}

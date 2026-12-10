@@ -150,14 +150,29 @@ final class Presets {
 	}
 
 	/**
-	 * Builds a snapshot for each preset, from the beginning: restores the first one saved, or simulates on from now.
-	 * Run it once after seeding (slow: it plays the whole season), so the console's jumps are instant.
+	 * The presets that are not in the past yet. A snapshot of an earlier one cannot be made any more: saving it now
+	 * would put today's state under its name.
+	 *
+	 * @param string $now Demo time, Y-m-d H:i.
+	 * @return list<array{key: string, label: string, at: string}>
+	 */
+	public static function due( string $now ): array {
+		return array_values( array_filter( self::all(), static fn( array $preset ): bool => $preset['at'] >= $now ) );
+	}
+
+	/**
+	 * Builds a snapshot for each preset still to come, playing the season on from now. Snapshots of earlier presets are
+	 * left as they are. Run it once after seeding (slow: it plays the whole season), so the console's jumps are quick.
 	 *
 	 * @return list<string>|WP_Error Names of the snapshots saved.
 	 */
 	public static function build_snapshots(): array|WP_Error {
 		$saved = array();
-		foreach ( self::all() as $preset ) {
+		$due   = self::due( Clock::now()->format( 'Y-m-d H:i' ) );
+		if ( array() === $due ) {
+			return new WP_Error( 'cgc_presets_past', __( 'The season is past every preset. Go back to an earlier date first.', 'cgc' ) );
+		}
+		foreach ( $due as $preset ) {
 			$now = Clock::now()->format( 'Y-m-d H:i' );
 			if ( $preset['at'] > $now ) {
 				$result = Simulator::to( $preset['at'] );

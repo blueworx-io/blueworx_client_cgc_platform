@@ -305,7 +305,7 @@ All demo-only code is in `src/Demo` (seed, simulator, snapshots, reset, presets,
 | `wp cgc time now` / `wp cgc time set 2027-06-10T12:00` | Reads or sets the demo clock (`cgc_demo_now`) without running any job. |
 | `wp cgc simulate --to=<date> [--dispute-rate=0.04 --forfeit-rate=0.03 --late-submit-rate=0.05 --wedge-share=0.7]` | Plays the season on to the date (a date alone means noon UTC). It cannot go backwards: use a snapshot. |
 | `wp cgc golden-tickets draw [--seed=]` | Runs the Golden Ticket draw (the clock must be past the cut-off, 8 April) and assigns each ticket to its team's Regional Final. |
-| `wp cgc snapshot save <name>` / `restore <name>` / `list` / `build-presets` | Snapshots (below). `build-presets` plays the season on from the clock and saves one snapshot per preset. |
+| `wp cgc snapshot save <name>` / `restore <name>` / `list` / `build-presets` | Snapshots (below). `build-presets` plays the season on from the clock and saves one snapshot per preset still to come; snapshots of earlier presets are left as they are. |
 | `wp cgc reset --yes` | Removes all demo data (below). |
 | `wp cgc presets` | Lists the presets. |
 
@@ -346,7 +346,7 @@ Every random choice comes from `Demo/Rng`, a hash of the seed and a text key bui
 
 ### Snapshots and time travel
 
-`Snapshots::save()` writes every `cgc_*` table, the demo users and their meta, and the demo options to `uploads/cgc-snapshots/<name>.json.gz` (the folder has an `index.php` and a deny `.htaccess`). `restore()` empties every `cgc_*` table, removes the demo users, loads the file and unschedules the `cgc` jobs. A restore takes about 30 seconds on SQLite for 18,000 rows and far less on MySQL. `Presets::jump($date)`: forwards, it restores a snapshot that lies between now and the date if there is one, then simulates on; backwards, it restores the latest snapshot at or before the date and simulates on; with no such snapshot it says so.
+`Snapshots::save()` writes every `cgc_*` table, the demo users and their meta (not their sign-in sessions), and the demo options to `uploads/cgc-snapshots/<name>-<code>.json.gz`. The folder has an `index.php` and a deny `.htaccess`; Nginx ignores the latter, so the code, made from the site's secret keys, keeps the file name from being guessed. It also means a snapshot only works on the site that made it. A restore keeps everyone who is using a demo account signed in. `restore()` empties every `cgc_*` table, removes the demo users, loads the file and unschedules the `cgc` jobs. A restore takes about 30 seconds on SQLite for 18,000 rows and far less on MySQL. `Presets::jump($date)`: forwards, it restores a snapshot that lies between now and the date if there is one, then simulates on; backwards, it restores the latest snapshot at or before the date and simulates on; with no such snapshot it says so.
 
 ### Reset
 

@@ -80,7 +80,6 @@ test( 'the slider shows the chosen date and the ten presets are there', async ()
 	await S.admin.goto( CONSOLE );
 	await setSlider( S.admin, '2027-06-10' );
 	await expect( S.admin.locator( '[data-cgc-slider-value]' ) ).toHaveText( '10 Jun 2027' );
-	await expect( S.admin.locator( '[data-cgc-slider-target]' ) ).toHaveValue( '2027-06-10' );
 	await expect( S.admin.locator( '[data-cgc-presets] button' ) ).toHaveCount( 10 );
 	await expect( S.admin.getByRole( 'button', { name: /Draw published/ } ) ).toBeVisible();
 	await expect( S.admin.getByRole( 'button', { name: /Grand Final/ } ) ).toBeVisible();
@@ -158,6 +157,43 @@ test( 'a snapshot can be saved, the clock moved on, and the snapshot put back', 
 	await expect( S.admin.locator( '.bw-notice--danger' ) ).toContainText( 'no snapshot from before that date', { timeout: 60000 } );
 } );
 
+test( 'the date sent is the one on the slider, even before the page script has loaded', async ( { browser } ) => {
+	const context = await browser.newContext( { javaScriptEnabled: false, storageState: await S.context.storageState() } );
+	const page = await context.newPage();
+	await page.goto( CONSOLE );
+	// The keyboard moves a slider without any script: End is 26 November, before which nothing has been played.
+	const sent = page.waitForRequest( ( request ) => request.url().includes( 'admin-post.php' ) );
+	await page.route( '**/admin-post.php', ( route ) => route.abort() );
+	await page.locator( '[data-cgc-slider]' ).press( 'End' );
+	await page.getByRole( 'button', { name: 'Go to this date' } ).click( { noWaitAfter: true } );
+	const form = new URLSearchParams( ( await sent ).postData() );
+	expect( form.get( 'day' ) ).toBe( '315' );
+	await context.close();
+} );
+
+test( 'restoring a snapshot keeps the demo Super Admin and Jordan signed in', async ( { browser } ) => {
+	test.setTimeout( 300000 );
+	const superContext = await browser.newContext();
+	const boss = await superContext.newPage();
+	await loginAsAdmin( boss );
+	await boss.locator( '[data-cgc-switcher] button[data-as="super"]' ).click();
+	await boss.waitForURL( /page=cgc-tournaments/ );
+	const playerContext = await browser.newContext();
+	const jordan = await playerContext.newPage();
+	await loginAsAdmin( jordan );
+	await jordan.goto( CONSOLE );
+	await jordan.getByRole( 'button', { name: 'Sign in as Jordan' } ).click();
+	await expect( jordan.locator( '[data-cgc-switcher] button[data-as="player"]' ) ).toHaveAttribute( 'aria-pressed', 'true' );
+
+	await boss.goto( CONSOLE );
+	await boss.locator( '[data-cgc-snapshots] tr', { hasText: 'e2e-draw' } ).getByRole( 'button', { name: 'Restore' } ).click();
+	await expect( boss.locator( '.bw-notice--success' ) ).toContainText( 'Snapshot restored', { timeout: 240000 } );
+	await jordan.reload();
+	await expect( jordan.locator( '[data-cgc-switcher] button[data-as="player"]' ) ).toHaveAttribute( 'aria-pressed', 'true' );
+	await superContext.close();
+	await playerContext.close();
+} );
+
 test( 'the exporter lists a player and the eraser anonymises without breaking the bracket', async () => {
 	const hero = await probe( 'hero' );
 	const exported = await probe( 'export', { email: hero.email } );
@@ -190,7 +226,8 @@ test( 'reset removes every demo row, user and the clock', async () => {
 	await S.admin.getByRole( 'button', { name: 'Reset the demo' } ).click();
 	await expect( S.admin.locator( '.bw-notice--success' ) ).toContainText( 'The demo data is gone', { timeout: 240000 } );
 	const left = await probe( 'demo_rows' );
-	expect( left.rows ).toEqual( {} );
+	// PHP sends an empty list as [] and a filled one as an object.
+	expect( Object.entries( left.rows ) ).toEqual( [] );
 	expect( left.users ).toBe( 0 );
 	expect( left.clock ).toBe( '' );
 	await expect( S.admin.getByRole( 'button', { name: 'Seed the season' } ) ).toBeVisible();
