@@ -9,6 +9,8 @@ declare(strict_types=1);
 
 namespace CGC\Championship;
 
+use CGC\Championship\Cli\DemoCommand;
+use CGC\Championship\Demo\Console;
 use CGC\Championship\Http\Admin;
 use CGC\Championship\Http\AnnouncementsAdmin;
 use CGC\Championship\Http\DrawAdmin;
@@ -27,6 +29,7 @@ use CGC\Championship\Infrastructure\AdminScope;
 use CGC\Championship\Infrastructure\GoldenTicketService;
 use CGC\Championship\Infrastructure\Installer;
 use CGC\Championship\Infrastructure\Notifier;
+use CGC\Championship\Infrastructure\Privacy;
 use CGC\Championship\Infrastructure\QualificationService;
 use CGC\Championship\Jobs\MatchJobs;
 
@@ -60,5 +63,12 @@ final class Plugin {
 		WedgeController::register();
 		MatchJobs::register();
 		Notifier::register();
+		Privacy::register();
+		if ( DemoMode::enabled() ) {
+			Console::register();
+		}
+		if ( defined( 'WP_CLI' ) && WP_CLI ) {
+			DemoCommand::register();
+		}
 	}
 }

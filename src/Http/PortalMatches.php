@@ -235,6 +235,14 @@ final class PortalMatches {
 	 * @param int                  $team  The signed-in person's team.
 	 */
 	private static function proposal_forms( array $fixture, int $team ): void {
+		$opens = MatchRepository::opens_at( $fixture );
+		if ( null !== $opens && $opens > Clock::now() ) {
+			echo '<p class="cgc-portal__help" data-cgc-opens>' . esc_html(
+				/* translators: %s: when the round opens. */
+				sprintf( __( 'You can propose dates from %s, when this round opens. Until then you can use the match chat.', 'cgc' ), Admin::date_long( $opens->format( 'Y-m-d H:i:s' ) ) )
+			) . '</p>';
+			return;
+		}
 		$is_home = MatchRepository::home_team( $fixture ) === $team;
 		$courses = CourseRepository::list_courses( 1, 1, 200 );
 		foreach ( ProposalService::history( (int) $fixture['id'] ) as $proposal ) {

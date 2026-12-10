@@ -228,6 +228,14 @@ final class MatchJobs {
 		if ( ! function_exists( 'as_schedule_single_action' ) || ! function_exists( 'as_get_scheduled_actions' ) ) {
 			return;
 		}
+		/**
+		 * Lets the demo simulator switch off single actions: it runs the sweeper at every step instead.
+		 *
+		 * @param bool $schedule Whether to schedule the action.
+		 */
+		if ( ! apply_filters( 'cgc_schedule_jobs', true ) ) {
+			return;
+		}
 		$waiting = as_get_scheduled_actions(
 			array(
 				'hook'         => $hook,

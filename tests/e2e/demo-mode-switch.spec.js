@@ -9,6 +9,8 @@ test.describe.configure( { mode: 'serial' } );
 const SETTINGS = '/wp-admin/admin.php?page=cgc-settings';
 const SAVED = 'Saved. The site is showing these changes now.';
 const TOGGLE = '#demo_mode';
+// A screen that is not in the menu: WordPress answers 403 up to 7.1 and 404 from 7.2.
+const HIDDEN = [ 403, 404 ];
 
 // The screen is built by the shared page editor: wait for its switch, then save with its own save bar.
 async function openSettings() {
@@ -70,7 +72,7 @@ test( 'a site without a wp-config value starts with demo mode off and the switch
 	await expect( page.locator( '[data-cgc-demo-banner]' ) ).toHaveCount( 0 );
 	await expect( page.locator( '#adminmenu a[href="admin.php?page=cgc-emails"]' ) ).toHaveCount( 0 );
 	const outbox = await page.goto( '/wp-admin/admin.php?page=cgc-emails' );
-	expect( outbox.status() ).toBe( 403 );
+	expect( HIDDEN ).toContain( outbox.status() );
 	await page.goto( '/wp-admin/admin.php?page=cgc-results' );
 	await expect( page.locator( '[data-cgc-simulate]' ) ).toHaveCount( 0 );
 	await expect( page.getByText( 'No match is ready for a simulated result.' ) ).toHaveCount( 0 );
@@ -94,7 +96,7 @@ test( 'with demo mode off, the "Log only" email setting shows the Email outbox, 
 	await emailMode( 'wp_mail' );
 	await expect( page.locator( '#adminmenu a[href="admin.php?page=cgc-emails"]' ) ).toHaveCount( 0 );
 	const closed = await page.goto( '/wp-admin/admin.php?page=cgc-emails' );
-	expect( closed.status() ).toBe( 403 );
+	expect( HIDDEN ).toContain( closed.status() );
 } );
 
 test( 'an admin turns demo mode on: banner, Email outbox and the Wedge simulator appear, and it is audited', async () => {
@@ -138,7 +140,7 @@ test( 'turning it off hides the banner, the Email outbox and the simulator, and 
 	await expect( page.locator( '[data-cgc-demo-banner]' ) ).toHaveCount( 0 );
 	await expect( page.locator( '#adminmenu a[href="admin.php?page=cgc-emails"]' ) ).toHaveCount( 0 );
 	const outbox = await page.goto( '/wp-admin/admin.php?page=cgc-emails' );
-	expect( outbox.status() ).toBe( 403 );
+	expect( HIDDEN ).toContain( outbox.status() );
 	await page.goto( '/wp-admin/admin.php?page=cgc-results' );
 	await expect( page.locator( '[data-cgc-simulate]' ) ).toHaveCount( 0 );
 	await expect( page.getByText( 'No match is ready for a simulated result.' ) ).toHaveCount( 0 );

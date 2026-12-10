@@ -82,6 +82,7 @@ final class Admin {
 		ProgressionAdmin::add_menu( self::SLUG );
 		FinalsAdmin::add_menu( self::SLUG );
 		PlatformAdmin::add_menu( self::SLUG );
+		\CGC\Championship\Demo\Console::add_menu( self::SLUG );
 		AnnouncementsAdmin::add_menu( self::SLUG );
 		if ( self::outbox_on() ) {
 			self::$screens[] = (string) add_submenu_page( self::SLUG, __( 'Email outbox', 'cgc' ), __( 'Email outbox', 'cgc' ), 'cgc_manage_platform', 'cgc-emails', array( self::class, 'page_emails' ) );

@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.12.4
+
+- Teams who know their next opponent early are no longer chased for dates before the round opens. The notice and the match page say when they can start proposing.
+
+## 0.12.3
+
+- The "Main R1 mid-way" preset is now Saturday 8 May at noon, so there are matches to score and a dispute to rule on during the walkthrough. The walkthrough matches what each screen shows.
+
+## 0.12.2
+
+- The presets on the Demo console have their own card, in the shared admin style.
+
+## 0.12.1
+
+- Moving the date on the Demo console no longer signs out the demo Super Admin or Jordan.
+- "Go to this date" always uses the date on the slider, even if it is pressed before the page has finished loading.
+- Building the preset snapshots late in the season no longer overwrites the earlier ones.
+- Saved snapshots can no longer be downloaded by guessing their name.
+- The browser tests pass on WordPress 7.2.
+
+## 0.12.0
+
+- M10 Demo console, time travel and handover. New WP-CLI commands (demo mode only): `wp cgc seed` (a whole 2027 season: 12 groups, about 600 teams, players, payments, courses and the hero team Jordan & Riley, or about 2,500 teams with `--scale=full`), `wp cgc simulate --to=<date>` (the draw, proposals, matches, Wedge and typed results, disputes, forfeits, Regional Finals and the Grand Final, all through the plugin's own code, and the same every time for the same seed), `wp cgc time now|set`, `wp cgc golden-tickets draw`, `wp cgc snapshot save|restore|list|build-presets` and `wp cgc reset --yes`.
+- New CGC > Demo console (demo mode only): a date slider, ten presets from Entries open to the Grand Final, saved snapshots (going back restores the nearest earlier one), the latest emails, the hero team's story with a sign-in as Jordan, and a reset button.
+- Personal data export and erase: Tools > Export / Erase Personal Data now covers CGC players. Erasing anonymises (the player becomes "Deleted player #id") and keeps teams, results and brackets.
+- HANDOVER.md is finished: real versus mocked, each mock's interface, shortcuts, data model, how to run the demo and the tests, and the open questions with the default used.
+
 ## 0.11.6
 
 - Review fixes. Suspending a tournament now stops sign-ups, payments and match changes, and Open puts back the status it had. No admin can be invited while demo mode is on or from a demo account, and a demo account cannot switch demo mode. The region or tournament an admin looks after is now enforced on approvals, refunds, regions, reserves, groups and the draw. Platform settings save all or nothing. Money totals no longer count payments the provider refunded. The CSV export reads routes in a few queries, so it stays quick at 2,500 teams. Reserves already on entered teams before this version count as approved. Entrants and teams keeps your search, filters and page after a save. Venue dates must be real days, and Venues lists only the chosen tournament. Email set to "Log only" now shows the Email outbox outside demo mode.
