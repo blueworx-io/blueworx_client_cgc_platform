@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.2
+
+- The presets on the Demo console have their own card, in the shared admin style.
+
 ## 0.12.1
 
 - Moving the date on the Demo console no longer signs out the demo Super Admin or Jordan.

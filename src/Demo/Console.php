@@ -78,7 +78,7 @@ final class Console {
 	 * @param string                $confirm Question to ask first ('' for none).
 	 */
 	private static function button( string $op, string $label, array $fields = array(), string $classes = 'bw-btn bw-btn--secondary bw-btn--sm', string $confirm = '' ): string {
-		$html  = '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" class="bw-inline-form" data-cgc-demo-form' . ( '' === $confirm ? '' : ' data-cgc-confirm="' . esc_attr( $confirm ) . '"' ) . '>';
+		$html  = '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" data-cgc-demo-form' . ( '' === $confirm ? '' : ' data-cgc-confirm="' . esc_attr( $confirm ) . '"' ) . '>';
 		$html .= '<input type="hidden" name="action" value="' . esc_attr( self::ACTION ) . '"><input type="hidden" name="op" value="' . esc_attr( $op ) . '">';
 		$html .= wp_nonce_field( self::ACTION, '_cgc_nonce', true, false );
 		foreach ( $fields as $name => $value ) {
@@ -135,13 +135,13 @@ final class Console {
 		echo '<div class="bw-field"><label class="bw-field__label" for="cgc-demo-slider">' . esc_html__( 'Date', 'cgc' ) . '</label><div class="bw-range"><input type="range" id="cgc-demo-slider" name="day" min="0" max="' . esc_attr( (string) $days ) . '" value="' . esc_attr( (string) $position ) . '" data-first="' . esc_attr( self::FIRST ) . '" data-cgc-slider><span class="bw-range__value" data-cgc-slider-value>' . esc_html( $first->modify( '+' . $position . ' days' )->format( 'j M Y' ) ) . '</span></div>';
 		echo '<p class="bw-field__help">' . esc_html__( 'Going forward plays the season on from now. Going back restores the nearest earlier snapshot and plays forward from it.', 'cgc' ) . '</p></div>';
 		echo '<button type="submit" class="bw-btn bw-btn--primary">' . esc_html__( 'Go to this date', 'cgc' ) . '</button></form>';
+		echo '<p class="bw-field__help" data-cgc-working hidden>' . esc_html__( 'Working. Playing a stretch of the season can take a few minutes the first time. Leave this page open.', 'cgc' ) . '</p></div></section>';
 
-		echo '<h3 class="bw-card__title" style="margin-top:20px">' . esc_html__( 'Presets', 'cgc' ) . '</h3><div class="bw-toolbar" data-cgc-presets>';
+		echo '<section class="bw-card"><div class="bw-card__head"><div class="bw-card__titles"><p class="bw-card__eyebrow">' . esc_html__( 'Time travel', 'cgc' ) . '</p><h2 class="bw-card__title">' . esc_html__( 'Presets', 'cgc' ) . '</h2></div></div><div class="bw-toolbar" data-cgc-presets>';
 		foreach ( Presets::all() as $preset ) {
 			$label = $preset['label'] . ' (' . gmdate( 'j M', (int) strtotime( $preset['at'] . ' UTC' ) ) . ')';
 			echo self::button( 'preset', $label, array( 'preset' => $preset['key'] ), 'bw-btn bw-btn--secondary bw-btn--sm' ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Built and escaped in button().
 		}
-		echo '</div><p class="bw-field__help" data-cgc-working hidden>' . esc_html__( 'Working. Playing a stretch of the season can take a few minutes the first time. Leave this page open.', 'cgc' ) . '</p>';
 		echo '</div></section>';
 
 		self::snapshots_card( $snaps );
@@ -168,10 +168,10 @@ final class Console {
 		} else {
 			echo '<div class="bw-tablescroll"><table class="bw-table" data-cgc-snapshots><thead><tr><th>' . esc_html__( 'Name', 'cgc' ) . '</th><th>' . esc_html__( 'Demo clock', 'cgc' ) . '</th><th>' . esc_html__( 'Size', 'cgc' ) . '</th><th></th></tr></thead><tbody>';
 			foreach ( $snaps as $snap ) {
-				echo '<tr><td>' . esc_html( $snap['name'] ) . '</td><td>' . esc_html( Admin::date( $snap['clock'] ) ) . '</td><td>' . esc_html( size_format( $snap['size'] ) ) . '</td><td>';
+				echo '<tr><td>' . esc_html( $snap['name'] ) . '</td><td>' . esc_html( Admin::date( $snap['clock'] ) ) . '</td><td>' . esc_html( size_format( $snap['size'] ) ) . '</td><td><div class="bw-rowactions">';
 				echo self::button( 'restore', __( 'Restore', 'cgc' ), array( 'name' => $snap['name'] ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Built and escaped in button().
 				echo self::button( 'delete_snapshot', __( 'Delete', 'cgc' ), array( 'name' => $snap['name'] ), 'bw-btn bw-btn--ghost bw-btn--sm', __( 'Delete this snapshot?', 'cgc' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Built and escaped in button().
-				echo '</td></tr>';
+				echo '</div></td></tr>';
 			}
 			echo '</tbody></table></div>';
 		}
