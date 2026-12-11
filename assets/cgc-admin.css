@@ -3,6 +3,3 @@
 body.cgc-admin #wpcontent { padding-left: 0; }
 body.cgc-admin #wpbody-content { padding-bottom: 0; }
 body.cgc-admin #wpfooter { display: none; }
-/* The override drawer. The BlueWorx theme uses the same class for its phone menu's cover, in a layer above the drawer, so the cover hid the form. Both go above the theme's bars here, the drawer on top. */
-[data-cgc-drawer-wrap] [data-cgc-scrim] { z-index: 100001; }
-[data-cgc-drawer-wrap] [data-cgc-drawer] { z-index: 100002; }

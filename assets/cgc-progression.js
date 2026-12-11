@@ -53,7 +53,12 @@
 		}
 	} );
 	method.addEventListener( 'change', syncWinner );
-	scrim.addEventListener( 'click', close );
+	// The drawer is inside the scrim: only a press on the scrim itself closes it.
+	scrim.addEventListener( 'click', function ( event ) {
+		if ( event.target === scrim ) {
+			close();
+		}
+	} );
 	drawer.querySelectorAll( '[data-cgc-drawer-close]' ).forEach( function ( el ) {
 		el.addEventListener( 'click', close );
 	} );
