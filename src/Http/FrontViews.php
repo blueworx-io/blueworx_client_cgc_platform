@@ -178,25 +178,25 @@ final class FrontViews {
 	/**
 	 * One match of a bracket: two teams, the score of the winner, the match code and the date.
 	 *
-	 * @param array<string, mixed> $match     Match row (see BracketQueries::rounds()).
+	 * @param array<string, mixed> $fixture   Match row (see BracketQueries::rounds()).
 	 * @param int                  $highlight Team id to mark as "your team" (0 for none).
 	 */
-	private static function bracket_match( array $match, int $highlight ): string {
-		$status = (string) $match['status'];
+	private static function bracket_match( array $fixture, int $highlight ): string {
+		$status = (string) $fixture['status'];
 		$bye    = 'bye' === $status;
-		$winner = (int) $match['winner_team_id'];
+		$winner = (int) $fixture['winner_team_id'];
 		$done   = 'completed' === $status && $winner > 0;
-		$mine   = $highlight > 0 && in_array( $highlight, array( (int) $match['team_a_id'], (int) $match['team_b_id'] ), true );
-		$html   = '<div class="cgc-match' . ( $bye ? ' cgc-match--bye' : '' ) . ( $mine ? ' cgc-match--mine' : '' ) . '" data-match="' . esc_attr( (string) $match['id'] ) . '">';
+		$mine   = $highlight > 0 && in_array( $highlight, array( (int) $fixture['team_a_id'], (int) $fixture['team_b_id'] ), true );
+		$html   = '<div class="cgc-match' . ( $bye ? ' cgc-match--bye' : '' ) . ( $mine ? ' cgc-match--mine' : '' ) . '" data-match="' . esc_attr( (string) $fixture['id'] ) . '">';
 		foreach ( array( 'a', 'b' ) as $side ) {
-			$team_id = (int) ( $match[ 'team_' . $side . '_id' ] ?? 0 );
-			$name    = (string) ( $match[ $side . '_name' ] ?? '' );
+			$team_id = (int) ( $fixture[ 'team_' . $side . '_id' ] ?? 0 );
+			$name    = (string) ( $fixture[ $side . '_name' ] ?? '' );
 			$own     = $highlight > 0 && $team_id === $highlight;
 			$classes = 'cgc-match__team';
 			$badge   = $bye ? '' : '<span class="cgc-score" aria-hidden="true">&ndash;</span>';
 			if ( $team_id > 0 && $team_id === $winner ) {
 				$classes .= ' cgc-match__team--won';
-				$margin   = trim( (string) ( $match['margin_text'] ?? '' ) );
+				$margin   = trim( (string) ( $fixture['margin_text'] ?? '' ) );
 				$badge    = $bye ? '' : '<span class="cgc-score cgc-score--won"><span class="cgc-sr">' . esc_html__( 'Won', 'cgc' ) . ' </span>' . ( '' === $margin ? AppShell::icon( 'check', 11 ) : esc_html( $margin ) ) . '</span>';
 			} elseif ( $done && $team_id > 0 ) {
 				$classes .= ' cgc-match__team--lost';
@@ -211,16 +211,16 @@ final class FrontViews {
 			$avatar = $team_id > 0 ? self::avatar( $name, $own ? '' : 'muted' ) : '<span class="cgc-avatar cgc-avatar--place" aria-hidden="true"></span>';
 			$html  .= '<div class="' . esc_attr( $classes ) . '">' . $avatar . '<span class="cgc-match__name" title="' . esc_attr( $name ) . '">' . esc_html( $name ) . '</span>' . $badge . '</div>';
 		}
-		return $html . self::match_footer( $match ) . '</div>';
+		return $html . self::match_footer( $fixture ) . '</div>';
 	}
 
 	/**
 	 * The bottom line of a bracket match: its code, and when it was played or has to be played.
 	 *
-	 * @param array<string, mixed> $match Match row.
+	 * @param array<string, mixed> $fixture Match row.
 	 */
-	private static function match_footer( array $match ): string {
-		$status = (string) $match['status'];
+	private static function match_footer( array $fixture ): string {
+		$status = (string) $fixture['status'];
 		$day    = static function ( string $value ): string {
 			$stamp = strtotime( $value . ' UTC' );
 			return '' === $value || false === $stamp ? '' : wp_date( 'j M', $stamp );
@@ -231,19 +231,19 @@ final class FrontViews {
 			$text = __( 'Straight through', 'cgc' );
 			$open = false;
 		} elseif ( 'completed' === $status ) {
-			$date = $day( (string) ( $match['played_at'] ?? '' ) );
-			$date = '' === $date ? $day( (string) ( $match['scheduled_at'] ?? '' ) ) : $date;
-			$date = '' === $date ? $day( (string) ( $match['completed_at'] ?? '' ) ) : $date;
+			$date = $day( (string) ( $fixture['played_at'] ?? '' ) );
+			$date = '' === $date ? $day( (string) ( $fixture['scheduled_at'] ?? '' ) ) : $date;
+			$date = '' === $date ? $day( (string) ( $fixture['completed_at'] ?? '' ) ) : $date;
 			/* translators: %s: day and month. */
 			$text = '' === $date ? __( 'Played', 'cgc' ) : sprintf( __( 'Played %s', 'cgc' ), $date );
 			$open = false;
 		} elseif ( in_array( $status, array( MatchRepository::SUBMITTED, MatchRepository::DISPUTED, MatchRepository::AWAITING_ADMIN ), true ) ) {
 			$text = __( 'Under review', 'cgc' );
-		} elseif ( ! empty( $match['deadline_at'] ) ) {
+		} elseif ( ! empty( $fixture['deadline_at'] ) ) {
 			/* translators: %s: day and month. */
-			$text = sprintf( __( 'By %s', 'cgc' ), $day( (string) $match['deadline_at'] ) );
+			$text = sprintf( __( 'By %s', 'cgc' ), $day( (string) $fixture['deadline_at'] ) );
 		}
-		return '<div class="cgc-match__meta"><span>' . esc_html( self::short_code( (string) ( $match['code'] ?? '' ) ) ) . '</span><span' . ( $open ? ' class="cgc-match__due"' : '' ) . '>' . esc_html( $text ) . '</span></div>';
+		return '<div class="cgc-match__meta"><span>' . esc_html( self::short_code( (string) ( $fixture['code'] ?? '' ) ) ) . '</span><span' . ( $open ? ' class="cgc-match__due"' : '' ) . '>' . esc_html( $text ) . '</span></div>';
 	}
 
 	/**
