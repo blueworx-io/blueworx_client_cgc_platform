@@ -33,23 +33,23 @@ final class PortalNotifications {
 	}
 
 	/**
-	 * The bell: a link to the list with the unread count.
+	 * The bell: a link to the list with the unread count. Returns safe HTML.
 	 *
 	 * @param int $user_id Signed-in user.
 	 */
-	public static function bell( int $user_id ): void {
+	public static function bell( int $user_id ): string {
 		$unread = NotificationService::unread_count( $user_id );
 		$label  = sprintf(
 			/* translators: %d: number of unread notifications. */
 			_n( 'Notifications, %d unread', 'Notifications, %d unread', $unread, 'cgc' ),
 			$unread
 		);
-		echo '<a class="cgc-portal__bell" href="' . esc_url( Portal::url( array( 'cgc_tab' => 'alerts' ) ) . '#cgc-notifications' ) . '" data-cgc-bell data-unread="' . esc_attr( (string) $unread ) . '" aria-label="' . esc_attr( $label ) . '">';
-		echo '<svg class="cgc-portal__bell-icon" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></svg>';
+		$html  = '<a class="cgc-round cgc-portal__bell" href="' . esc_url( Portal::url( array( 'cgc_tab' => 'alerts' ) ) . '#cgc-notifications' ) . '" data-cgc-bell data-unread="' . esc_attr( (string) $unread ) . '" aria-label="' . esc_attr( $label ) . '">';
+		$html .= AppShell::icon( 'alerts' );
 		if ( $unread > 0 ) {
-			echo '<span class="cgc-portal__bell-count" data-cgc-bell-count>' . esc_html( (string) $unread ) . '</span>';
+			$html .= '<span class="cgc-portal__bell-count" data-cgc-bell-count>' . esc_html( (string) $unread ) . '</span>';
 		}
-		echo '</a>';
+		return $html . '</a>';
 	}
 
 	/**
@@ -61,14 +61,16 @@ final class PortalNotifications {
 	public static function list( int $user_id, int $limit = self::LIST_SIZE ): void {
 		$rows   = NotificationService::for_user( $user_id, max( 1, $limit ) );
 		$unread = NotificationService::unread_count( $user_id );
-		echo '<div class="cgc-portal__card" id="cgc-notifications" data-cgc-notifications><h3>' . esc_html__( 'Notifications', 'cgc' ) . '</h3>';
+		echo '<div class="cgc-card" id="cgc-notifications" data-cgc-notifications>';
+		$title = '<h3 class="cgc-card__title">' . esc_html__( 'Notifications', 'cgc' ) . '</h3>';
 		if ( array() === $rows ) {
-			echo '<p class="cgc-portal__help" data-cgc-empty>' . esc_html__( 'Nothing yet. Match news and messages from the organisers appear here.', 'cgc' ) . '</p></div>';
+			echo $title . '<p class="cgc-portal__help" data-cgc-empty>' . esc_html__( 'Nothing yet. Match news and messages from the organisers appear here.', 'cgc' ) . '</p></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped when $title is built.
 			return;
 		}
+		echo $unread > 0 ? '<div class="cgc-card__head">' . $title : $title; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped when $title is built.
 		if ( $unread > 0 ) {
 			self::form_open( 'cgc_notification_read_all' );
-			echo '<button type="submit" class="cgc-portal__button cgc-portal__button--secondary" data-cgc-read-all>' . esc_html__( 'Mark all as read', 'cgc' ) . '</button></form>';
+			echo '<button type="submit" class="cgc-portal__button cgc-portal__button--secondary" data-cgc-read-all>' . esc_html__( 'Mark all as read', 'cgc' ) . '</button></form></div>';
 		}
 		echo '<ul class="cgc-portal__members cgc-portal__notifications">';
 		foreach ( $rows as $row ) {
@@ -133,7 +135,7 @@ final class PortalNotifications {
 	 */
 	private static function finish( bool $ok, string $success ): never {
 		$flash = $ok ? Portal::flash( 'success', $success ) : Portal::flash( 'error', __( 'That did not work. Try again.', 'cgc' ) );
-		wp_safe_redirect( add_query_arg( 'cgc_f', $flash, Portal::url() ) . '#cgc-notifications' );
+		wp_safe_redirect( add_query_arg( 'cgc_f', $flash, Portal::url( array( 'cgc_tab' => 'alerts' ) ) ) . '#cgc-notifications' );
 		exit;
 	}
 }

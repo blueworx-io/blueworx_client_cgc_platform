@@ -55,7 +55,7 @@ final class BracketQueries {
 		$teams   = Schema::table( 'teams' );
 		$rows    = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT m.id, m.round_no, m.slot, m.status, m.team_a_id, m.team_b_id, m.winner_team_id, m.margin_text, m.scheduled_at, m.deadline_at, ta.name AS a_name, tb.name AS b_name
+				"SELECT m.id, m.round_no, m.slot, m.status, m.team_a_id, m.team_b_id, m.winner_team_id, m.margin_text, m.scheduled_at, m.deadline_at, m.played_at, m.completed_at, m.code, m.next_match_id, ta.name AS a_name, tb.name AS b_name
 				FROM {$matches} m LEFT JOIN {$teams} ta ON ta.id = m.team_a_id LEFT JOIN {$teams} tb ON tb.id = m.team_b_id
 				WHERE m.group_id = %d AND m.bracket = %s AND m.tenant_id = %d ORDER BY m.round_no ASC, m.slot ASC, m.id ASC",
 				$group_id,
@@ -69,6 +69,53 @@ final class BracketQueries {
 			$out[ (int) $row['round_no'] ][] = $row;
 		}
 		return $out;
+	}
+
+	/**
+	 * How many matches the round of a match has, which is what names the round.
+	 *
+	 * @param array<string, mixed> $fixture   Match row.
+	 * @param int                  $tenant_id Tenant.
+	 */
+	public static function round_size( array $fixture, int $tenant_id = 1 ): int {
+		global $wpdb;
+
+		$matches = Schema::table( 'matches' );
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$matches} WHERE group_id = %d AND bracket = %s AND round_no = %d AND tenant_id = %d", (int) ( $fixture['group_id'] ?? 0 ), (string) ( $fixture['bracket'] ?? '' ), (int) ( $fixture['round_no'] ?? 0 ), $tenant_id ) );
+	}
+
+	/**
+	 * How many teams a group has, how many are out of it and how many are left.
+	 *
+	 * @param int $group_id  Group.
+	 * @param int $tenant_id Tenant.
+	 * @return array{teams: int, out: int, left: int}
+	 */
+	public static function standings( int $group_id, int $tenant_id = 1 ): array {
+		global $wpdb;
+
+		$teams = Schema::table( 'teams' );
+		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT id, status, group_id FROM {$teams} WHERE group_id = %d AND tenant_id = %d", $group_id, $tenant_id ), ARRAY_A );
+		$rows  = is_array( $rows ) ? array_values( $rows ) : array();
+		$out   = count( array_filter( RouteStatus::for_teams( $rows, $tenant_id ), static fn( array $route ): bool => 'out' === $route['tone'] ) );
+		return array(
+			'teams' => count( $rows ),
+			'out'   => $out,
+			'left'  => count( $rows ) - $out,
+		);
+	}
+
+	/**
+	 * How many teams are in the tournament (entered and paid).
+	 *
+	 * @param int $tournament_id Tournament.
+	 * @param int $tenant_id     Tenant.
+	 */
+	public static function entered_teams( int $tournament_id, int $tenant_id = 1 ): int {
+		global $wpdb;
+
+		$teams = Schema::table( 'teams' );
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$teams} WHERE tournament_id = %d AND tenant_id = %d AND status IN ( 'paid', 'approved', 'active' )", $tournament_id, $tenant_id ) );
 	}
 
 	/**

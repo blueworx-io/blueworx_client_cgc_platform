@@ -13,6 +13,7 @@ use CGC\Championship\Cli\DemoCommand;
 use CGC\Championship\Demo\Console;
 use CGC\Championship\Http\Admin;
 use CGC\Championship\Http\AnnouncementsAdmin;
+use CGC\Championship\Http\AppShell;
 use CGC\Championship\Http\DrawAdmin;
 use CGC\Championship\Http\FinalsAdmin;
 use CGC\Championship\Http\MatchAdmin;
@@ -47,6 +48,7 @@ final class Plugin {
 		AdminScope::register();
 		Portal::register();
 		PublicSite::register();
+		AppShell::register();
 		RoleSwitcher::register();
 		Admin::register();
 		DrawAdmin::register();

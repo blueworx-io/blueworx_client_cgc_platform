@@ -118,6 +118,17 @@ test( 'the public landing page says "Enter your team" with the fee and links to 
 	S.visitor = visitor;
 } );
 
+test( 'a page with a CGC block is shown full screen: one heading, one main part and none of the theme around it', async () => {
+	for ( const page of [ S.pages.landing, S.pages.brackets, S.pages.boards, S.pages.portal ] ) {
+		await S.visitor.goto( page.link );
+		await noPhpProblems( S.visitor );
+		await expect( S.visitor.locator( 'body.cgc-app' ) ).toHaveCount( 1 );
+		await expect( S.visitor.locator( 'h1' ) ).toHaveCount( 1 );
+		await expect( S.visitor.locator( 'main' ) ).toHaveCount( 1 );
+		await expect( S.visitor.locator( 'header.wp-block-template-part, footer.wp-block-template-part' ) ).toHaveCount( 0 );
+	}
+} );
+
 test( 'a public bracket shows the Main draw and the 2nd Chance draw of a published group', async () => {
 	await S.visitor.goto( withArgs( S.pages.brackets.link, { cgc_group: S.group } ) );
 	await noPhpProblems( S.visitor );

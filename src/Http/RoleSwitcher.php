@@ -28,6 +28,13 @@ final class RoleSwitcher {
 	private const SEEDED_META = 'cgc_demo_seeded';
 
 	/**
+	 * Whether a full-screen page has already shown the bar at its top, so the footer does not print a second one.
+	 *
+	 * @var bool
+	 */
+	private static bool $shown = false;
+
+	/**
 	 * Hooks the bar and the handler.
 	 */
 	public static function register(): void {
@@ -66,7 +73,7 @@ final class RoleSwitcher {
 				'name'  => 'Demo Captain',
 			),
 			'public' => array(
-				'label' => __( 'Public', 'cgc' ),
+				'label' => __( 'Public site', 'cgc' ),
 				'role'  => null,
 				'login' => '',
 				'name'  => '',
@@ -117,14 +124,27 @@ final class RoleSwitcher {
 	}
 
 	/**
+	 * The bar for the top of a full-screen page. Returns safe HTML, or nothing outside demo mode.
+	 */
+	public static function in_page(): string {
+		if ( ! DemoMode::enabled() || self::$shown ) {
+			return '';
+		}
+		ob_start();
+		self::render();
+		self::$shown = true;
+		return (string) ob_get_clean();
+	}
+
+	/**
 	 * Prints the bar.
 	 */
 	public static function render(): void {
-		if ( ! DemoMode::enabled() ) {
+		if ( ! DemoMode::enabled() || self::$shown ) {
 			return;
 		}
 		$current = self::current();
-		echo '<nav class="cgc-switcher' . ( is_admin() ? ' cgc-switcher--admin' : '' ) . '" aria-label="' . esc_attr__( 'Demo role switcher', 'cgc' ) . '" data-cgc-switcher><span>' . esc_html__( 'Demo: view as', 'cgc' ) . '</span>';
+		echo '<nav class="cgc-switcher' . ( is_admin() ? ' cgc-switcher--admin' : '' ) . '" aria-label="' . esc_attr__( 'Demo role switcher', 'cgc' ) . '" data-cgc-switcher><span>' . esc_html__( 'Viewing as', 'cgc' ) . '</span>';
 		foreach ( self::roles() as $key => $role ) {
 			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="' . esc_attr( self::ACTION ) . '"><input type="hidden" name="as" value="' . esc_attr( $key ) . '">';
 			wp_nonce_field( self::ACTION, '_cgc_nonce', false );

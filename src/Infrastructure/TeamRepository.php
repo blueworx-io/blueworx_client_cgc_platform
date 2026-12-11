@@ -155,7 +155,7 @@ final class TeamRepository {
 		$holders = implode( ', ', array_fill( 0, count( $states ), '%s' ) );
 		$rows    = $wpdb->get_results(
 			$wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- One %s per status in $states.
-				"SELECT m.*, p.display_name, p.dob, p.is_pro, p.guardian_player_id, p.verification_status, p.tier, p.rounds_12m, u.user_email
+				"SELECT m.*, p.display_name, p.dob, p.is_pro, p.guardian_player_id, p.verification_status, p.tier, p.rounds_12m, p.handicap_index, p.whs_id, p.home_club_name, u.user_email
 				FROM {$members} m
 				LEFT JOIN {$players} p ON p.id = m.player_id
 				LEFT JOIN {$users} u ON u.ID = p.user_id

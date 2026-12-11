@@ -389,6 +389,8 @@ test( 'the override drawer sets a winner and method with a reason', async () => 
 	await S.admin.locator( '[data-cgc-override][data-match="' + m.id + '"]' ).click();
 	await expect( drawer ).toBeVisible();
 	await expect( drawer ).toContainText( m.code );
+	// The drawer sits inside its dark cover, so no theme can put the cover on top of it.
+	await expect( S.admin.locator( '[data-cgc-scrim] > [data-cgc-drawer]' ) ).toHaveCount( 1 );
 	// A double forfeit has no winner, so the winner field goes away.
 	await drawer.locator( '[data-cgc-drawer-method]' ).selectOption( 'double_forfeit' );
 	await expect( drawer.locator( '[data-cgc-drawer-winner-field]' ) ).toBeHidden();

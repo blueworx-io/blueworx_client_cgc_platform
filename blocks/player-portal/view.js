@@ -1,4 +1,11 @@
 ( function () {
+	// On a phone the menu scrolls sideways: bring the open screen's name into view.
+	var tab = document.querySelector( '.cgc-sidebar [aria-current="page"]' );
+	var menu = tab && tab.closest( '.cgc-sidebar' );
+	if ( menu && menu.scrollWidth > menu.clientWidth ) {
+		menu.scrollLeft = tab.offsetLeft - ( menu.clientWidth - tab.offsetWidth ) / 2;
+	}
+
 	// Updates the tier badge as the player types their rounds. The thresholds come from the page (the CGC tier rules).
 	var input = document.getElementById( 'cgc-pf-rounds' );
 	var badge = document.querySelector( '[data-cgc-tier-badge]' );

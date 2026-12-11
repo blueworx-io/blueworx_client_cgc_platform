@@ -112,7 +112,7 @@ final class PortalResults {
 		$match_id = (int) $fixture['id'];
 		if ( in_array( $status, MatchRepository::ARRANGING, true ) ) {
 			if ( $core > 0 ) {
-				echo '<h5>' . esc_html__( 'Enter the scorecard', 'cgc' ) . '</h5><p class="cgc-portal__help">' . esc_html__( 'Enter what each player scored on each hole (the shots taken, not the net score). Use P for a pick-up. The strokes each player gets on a hole are shown in the box. The winner and the margin are worked out for you. Submit within 48 hours of the match. Sending it confirms it for your team; the other team then confirms it too.', 'cgc' ) . '</p>';
+				echo '<h3 class="cgc-card__title">' . esc_html__( 'Enter the scorecard', 'cgc' ) . '</h3><p class="cgc-portal__help">' . esc_html__( 'Enter what each player scored on each hole (the shots taken, not the net score). Use P for a pick-up. The strokes each player gets on a hole are shown in the box. The winner and the margin are worked out for you. Submit within 48 hours of the match. Sending it confirms it for your team; the other team then confirms it too.', 'cgc' ) . '</p>';
 				self::form( $fixture, 'cgc_result_submit', __( 'Submit the scorecard', 'cgc' ), false );
 			}
 			return;
@@ -122,7 +122,7 @@ final class PortalResults {
 			return;
 		}
 		$latest = $results[ count( $results ) - 1 ];
-		echo '<h5>' . esc_html__( 'Result', 'cgc' ) . '</h5>';
+		echo '<h3 class="cgc-card__title">' . esc_html__( 'Result', 'cgc' ) . '</h3>';
 		self::summary( $fixture, $latest );
 		self::confirmations( $fixture, $latest );
 		if ( MatchRepository::SUBMITTED === $status && $core > 0 && (int) ( $latest['computed']['submitted_team_id'] ?? 0 ) !== $core ) {
@@ -135,7 +135,7 @@ final class PortalResults {
 			}
 			PortalMatches::form_open( 'cgc_result_confirm', $match_id );
 			echo '<button type="submit" class="cgc-portal__button">' . esc_html__( 'Confirm this result', 'cgc' ) . '</button></form>';
-			echo '<h5>' . esc_html__( 'Dispute this result', 'cgc' ) . '</h5><p class="cgc-portal__help">' . esc_html__( 'If it is wrong, say why. You can add your own scorecard below. An organiser looks at both and decides. The decision is final.', 'cgc' ) . ' ' . wp_kses_post( self::process_help() ) . '</p>';
+			echo '<h3 class="cgc-card__title">' . esc_html__( 'Dispute this result', 'cgc' ) . '</h3><p class="cgc-portal__help">' . esc_html__( 'If it is wrong, say why. You can add your own scorecard below. An organiser looks at both and decides. The decision is final.', 'cgc' ) . ' ' . wp_kses_post( self::process_help() ) . '</p>';
 			self::form( $fixture, 'cgc_result_dispute', __( 'Dispute the result', 'cgc' ), true );
 		} elseif ( MatchRepository::SUBMITTED === $status && $core > 0 ) {
 			echo '<p class="cgc-portal__help">' . esc_html__( 'Waiting for the other team to confirm or dispute it.', 'cgc' ) . '</p>';
@@ -231,7 +231,7 @@ final class PortalResults {
 		if ( is_array( $computed['holes'] ?? null ) && array() !== $computed['holes'] ) {
 			// The saved scores of every player (P is a pick-up), so the other team can check them before confirming.
 			$players = (array) ( $computed['players'] ?? array() );
-			echo '<p class="cgc-portal__help">' . esc_html__( 'The scorecard, hole by hole: what each player scored (P is a pick-up), the better net score of each team, and the match.', 'cgc' ) . '</p><div class="cgc-portal__scroll"><table class="cgc-portal__scorecard" data-cgc-holes><thead><tr><th>' . esc_html__( 'Hole', 'cgc' ) . '</th>';
+			echo '<p class="cgc-portal__help">' . esc_html__( 'The scorecard, hole by hole: what each player scored (P is a pick-up), the better net score of each team, and the match.', 'cgc' ) . '</p><div class="cgc-portal__scroll" tabindex="0" role="region" aria-label="' . esc_attr__( 'Scorecard', 'cgc' ) . '"><table class="cgc-portal__scorecard" data-cgc-holes><thead><tr><th>' . esc_html__( 'Hole', 'cgc' ) . '</th>';
 			foreach ( $players as $info ) {
 				echo '<th>' . esc_html( (string) $info['name'] ) . '</th>';
 			}
@@ -273,7 +273,7 @@ final class PortalResults {
 			echo '<p><label>' . esc_html__( 'What is wrong?', 'cgc' ) . ' <textarea name="reason" rows="3" required maxlength="1000"></textarea></label></p>';
 		}
 		if ( ! is_wp_error( $sides ) ) {
-			echo '<div class="cgc-portal__scroll"><table class="cgc-portal__scorecard" data-cgc-scorecard><thead><tr><th scope="col">' . esc_html__( 'Hole', 'cgc' ) . '</th><th scope="col">' . esc_html__( 'Par', 'cgc' ) . '</th><th scope="col">' . esc_html__( 'SI', 'cgc' ) . '</th>';
+			echo '<div class="cgc-portal__scroll" tabindex="0" role="region" aria-label="' . esc_attr__( 'Scorecard', 'cgc' ) . '"><table class="cgc-portal__scorecard" data-cgc-scorecard><thead><tr><th scope="col">' . esc_html__( 'Hole', 'cgc' ) . '</th><th scope="col">' . esc_html__( 'Par', 'cgc' ) . '</th><th scope="col">' . esc_html__( 'SI', 'cgc' ) . '</th>';
 			$players = array();
 			foreach ( array( 'a', 'b' ) as $key ) {
 				foreach ( $sides[ $key ] as $player ) {
